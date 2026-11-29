@@ -29,6 +29,8 @@ const {
   formatApprovedNickname,
   checkRegistrationRateLimit,
   recordRegistrationAttempt,
+  acquireMemberOperationLock,
+  releaseMemberOperationLock,
 } = require('../services/registrationService');
 const {
   resolveLang,
@@ -40,9 +42,12 @@ const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer
 const activityTracker = require('../utils/activityTracker');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
-
-// Eşzamanlı onay kilitleri (Aynı kullanıcıya çift tıklamayı engeller)
-const approvalUserLocks = new Set();
+const {
+  MODAL_ID_PREFIX: EDIT_REG_MODAL_PREFIX,
+  RETRY_BTN_PREFIX: EDIT_REG_RETRY_PREFIX,
+  handleEditRetryButton,
+  handleEditModalSubmit,
+} = require('../commands/kayitDuzenle');
 
 // Hata sonrası "Tekrar dene" için girilen modal verilerini 10 dakika saklayan önbellek
 const RETRY_DRAFT_TTL_MS = 10 * 60 * 1000;
@@ -780,6 +785,11 @@ module.exports = {
         ) {
           return handleActivityButton(interaction);
         }
+
+        // [J] KAYIT DÜZENLE: HATA SONRASI TEKRAR DENE BUTONU (ke_retry:<hedefId>)
+        if (interaction.customId.startsWith(EDIT_REG_RETRY_PREFIX)) {
+          return handleEditRetryButton(interaction);
+        }
       }
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
@@ -824,6 +834,11 @@ module.exports = {
         // [A] Çoklu Oyun Kayıt Anketi: reg_form:<mask>:<m|f>:<dil>
         if (interaction.customId.startsWith('reg_form:')) {
           return handleRegistrationModalSubmit(interaction);
+        }
+
+        // [A2] Developer Kayıt Düzenleme Formu: ke_form:<hedefId>
+        if (interaction.customId.startsWith(EDIT_REG_MODAL_PREFIX)) {
+          return handleEditModalSubmit(interaction);
         }
 
         // [B] Yetkili Red Sebebi Formu Gönderimi
@@ -971,14 +986,12 @@ async function handleApprove(interaction, applicantId) {
     });
   }
 
-  if (approvalUserLocks.has(applicantId)) {
+  if (!acquireMemberOperationLock(applicantId)) {
     return interaction.reply({
-      content: '⚠️ Bu başvuru için onay işlemi zaten yürütülüyor, lütfen bekleyin.',
+      content: '⚠️ Bu üye üzerinde başka bir işlem (onay veya düzenleme) zaten yürütülüyor, lütfen bekleyin.',
       ephemeral: true,
     });
   }
-
-  approvalUserLocks.add(applicantId);
 
   try {
     await interaction.deferReply({ ephemeral: true });
@@ -1230,7 +1243,7 @@ async function handleApprove(interaction, applicantId) {
       content: `❌ Kayıt onaylanırken bir hata oluştu: ${err.message}`,
     });
   } finally {
-    approvalUserLocks.delete(applicantId);
+    releaseMemberOperationLock(applicantId);
   }
 }
 

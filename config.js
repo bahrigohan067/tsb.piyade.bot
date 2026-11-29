@@ -33,6 +33,8 @@ module.exports = {
     WARNING_LOG: '1563923439121604720',
     // Web Paneli Denetim Loglarının Gönderileceği Kanal
     WEB_AUDIT_LOG: (process.env.WEB_AUDIT_LOG_CHANNEL_ID || '1570045724580913152').trim(),
+    // Kayıt Düzenleme (/kayıt-düzenle) Detaylı Denetim Log Kanalı
+    REGISTRATION_EDIT_LOG: '1570045724580913152',
     // Web Sitesi Geri Bildirim (Feedback Pill) Kanalı
     FEEDBACK_CHANNEL: (process.env.FEEDBACK_CHANNEL_ID || '1570061735665078392').trim(),
     // Sadece Medya Paylaşım Kanalı
@@ -229,6 +231,7 @@ module.exports = {
     PRIMARY: 0x0099FF,       // Canlı Mavi
     BLUE: 0x0099FF,          // Mavi
     PURPLE: 0x9B59B6,        // Marka Mor Tonu (/profilim vb.)
+    EDIT: 0x9B59B6,          // Mor (/kayıt-düzenle bilgi ve denetim kartları)
     PENDING: 0x0099FF,       // İnceleme / Başvuru Kartı (Mavi)
     SUCCESS: 0x2ECC71,       // Yeşil / Onaylandı
     DANGER: 0xE74C3C,        // Kırmızı / Reddedildi

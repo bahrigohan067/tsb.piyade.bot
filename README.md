@@ -25,7 +25,11 @@ Bu bot, **Piyade** oyuncu topluluğu için geliştirilmiş; **Roblox**, **CS2**,
      - Kullanıcıya onaylandığını, rollerini ve `/profilim` ipucunu içeren TR/EN DM gönderilir, özel başvuru odası temizlenir.
 * **Kayıt Yönetim Komutları:**
   - `/profilim` (İngilizce istemcide `/profile`): Kayıtlı üyelerin oyunlarını ve kopyalanabilir kullanıcı adlarını herkese açık kartta göstermesini sağlar (30 sn bekleme süresi, `allowedMentions` korumalı, gizli kişisel bilgi içermez).
-  - `/kayit-bilgi`: Yetkililer için üyenin tüm kayıt ve oyun bilgilerini sorgular.
+  - `/kayit-bilgi`: Yetkililer için üyenin tüm kayıt ve oyun bilgilerini (varsa son düzenleme tarihi ve düzenleyen bilgisini) sorgular.
+  - `/kayıt-düzenle` (İngilizce istemcide `/edit-registration`, yalnızca **Developer** rolü): Seçilen kayıtlı üyenin mevcut kayıt anketini (Ad/Takma ad + oyun kullanıcı adları) **ön dolu** olarak açar ve kaydedilen değişikliklere göre veritabanını, sunucu takma adını ve kayıt oyun rollerini günceller.
+    - *5 Alan Sınırı:* Discord modal penceresi en fazla **5 alan** desteklediğinden (1 Ad/Takma ad + en fazla 4 oyun) **cinsiyet bu komutta düzenlenmez**.
+    - *Oyun Alanını Boşaltmanın Etkisi:* Bir oyunun alanı tamamen boş bırakılırsa o oyun üyenin kaydından kaldırılır ve ilgili kayıt oyun rolü geri alınır (en az 1 oyun dolu kalmalıdır; Roblox boşaltılırsa `robloxId` / `robloxProfileUrl` / `robloxUsername` temizlenir ve takma ad `<Ad>` biçimine döner; oyun aktiflik rollerine dokunulmaz).
+    - *Bildirimler ve Denetim Logu:* Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (herkese açık, etiketsiz) gider; tüm detaylı değişiklikler (eski → yeni değerler, Roblox doğrulaması, rol değişiklikleri ve kısmi uyarılar) **`1570045724580913152`** (`CHANNELS.REGISTRATION_EDIT_LOG`) denetim kanalına etiketsiz mor embed olarak düşer. Hedef üyeye DM atılmaz; veritabanında düzenleme geçmişi saklanmaz (yalnızca `lastEditedAt` ve `lastEditedBy`).
   - `/kayit-sifirla`: Belirtilen üyenin kaydını ve tüm rollerini sıfırlar, Kayıtsız rolü verir.
 
 ---
@@ -131,7 +135,8 @@ Bot, yalnızca Discord'un yerleşik etkinlik (*Playing / Şunu oynuyor*) verisin
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
-| `/kayit-bilgi` | Kayıt Yetkilisi & Yönetim | Üyenin kayıt, oyun ve Roblox detaylarını sorgular. |
+| `/kayit-bilgi` | Kayıt Yetkilisi & Yönetim | Üyenin kayıt, oyun, Roblox ve (varsa) son düzenleme detaylarını sorgular. |
+| `/kayıt-düzenle` (`/edit-registration`) | Sadece Developer | Seçilen kayıtlı üyenin ad ve oyun bilgilerini ön dolu formla düzenler; takma ad ve oyun rollerini günceller, `1570045724580913152` kanalına detaylı log düşer. |
 | `/kayit-sifirla` | Developer & Community Official | Belirtilen üyenin kaydını ve rollerini sıfırlar, Kayıtsız rolü verir. |
 | `/veri-sifirla` | Developer & Sunucu Sahibi | Güvenli yedek alarak Uyarılar, Kayıtlar veya Hepsi için verileri sıfırlar. |
 | `/uyari-panel` | Developer & Yönetim | Disiplin & Uyarı Verme Panelini kurar. |

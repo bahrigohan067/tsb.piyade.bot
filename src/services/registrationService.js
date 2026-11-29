@@ -23,6 +23,43 @@ const REG_RATE_WINDOW_MS = 10 * 60 * 1000;
 const REG_RATE_MAX_ATTEMPTS = 5;
 const registrationAttempts = new Map();
 
+// Üye başına ortak işlem kilidi (onay akışı ile /kayıt-düzenle arasında eşzamanlı çakışmayı önler)
+const memberOperationLocks = new Set();
+
+/**
+ * Hedef üye üzerinde aktif bir onay/düzenleme kilidi olup olmadığını döner.
+ */
+function isMemberOperationLocked(userId) {
+  if (!userId) return false;
+  return memberOperationLocks.has(String(userId));
+}
+
+/**
+ * Hedef üye için ortak işlem kilidini almaya çalışır (başarılıysa true, zaten kilitliyse false).
+ */
+function acquireMemberOperationLock(userId) {
+  if (!userId) return false;
+  const uid = String(userId);
+  if (memberOperationLocks.has(uid)) return false;
+  memberOperationLocks.add(uid);
+  return true;
+}
+
+/**
+ * Hedef üye için alınan ortak işlem kilidini serbest bırakır.
+ */
+function releaseMemberOperationLock(userId) {
+  if (!userId) return;
+  memberOperationLocks.delete(String(userId));
+}
+
+/**
+ * Testler için tüm üye işlem kilitlerini temizler.
+ */
+function clearMemberOperationLocks() {
+  memberOperationLocks.clear();
+}
+
 /**
  * Kullanıcının kayıt formu gönderme hız sınırını kontrol eder.
  */
@@ -831,6 +868,10 @@ module.exports = {
   checkRegistrationRateLimit,
   recordRegistrationAttempt,
   clearRegistrationRateLimits,
+  isMemberOperationLocked,
+  acquireMemberOperationLock,
+  releaseMemberOperationLock,
+  clearMemberOperationLocks,
   REG_RATE_WINDOW_MS,
   REG_RATE_MAX_ATTEMPTS,
 };

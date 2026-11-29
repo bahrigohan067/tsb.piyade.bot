@@ -5,6 +5,7 @@ const { ensureColorPanelMessage } = require('../utils/colorManager');
 const { ensureRegisterPanelMessage } = require('../utils/panel');
 const { ensureEnglishRole, logLanguageStartupStats } = require('../utils/i18n');
 const { checkFeedbackChannelOnStartup } = require('../utils/feedbackManager');
+const { checkRegistrationEditLogChannelOnStartup } = require('../commands/kayitDuzenle');
 const activityTracker = require('../utils/activityTracker');
 const {
   ensureWarningPanelMessage,
@@ -12,7 +13,54 @@ const {
   checkSuspendedExpirations,
 } = require('../utils/warningManager');
 
+/**
+ * Slash komutlarını kaydeder. Discord 'kayıt-düzenle' (Türkçe Unicode harfler) adını reddederse
+ * otomatik olarak 'kayit-duzenle' (seçenek: 'kisi') adına düşer ve uyarı loglar.
+ */
+async function deploySlashCommandsWithFallback(commandsManager, commandsData, client) {
+  try {
+    await commandsManager.set(commandsData);
+    return { usedAsciiFallback: false };
+  } catch (err) {
+    const hasUnicodeEditCmd = commandsData.some((c) => c && c.name === 'kayıt-düzenle');
+    if (!hasUnicodeEditCmd) {
+      throw err;
+    }
+
+    const errMsg = String(err?.message || err || '');
+    const isNameValidationErr =
+      err?.code === 50035 ||
+      /kayıt-düzenle|kişi|APPLICATION_COMMAND_INVALID_NAME|Invalid Form Body/i.test(errMsg);
+    if (!isNameValidationErr) {
+      throw err;
+    }
+
+    console.warn(
+      `[SLASH KOMUTLAR UYARI] Discord 'kayıt-düzenle' adını reddettiği için 'kayit-duzenle' adına düşülüyor: ${errMsg}`
+    );
+
+    const fallbackData = commandsData.map((cmd) => {
+      if (!cmd || cmd.name !== 'kayıt-düzenle') return cmd;
+      return {
+        ...cmd,
+        name: 'kayit-duzenle',
+        options: Array.isArray(cmd.options)
+          ? cmd.options.map((opt) => (opt && opt.name === 'kişi' ? { ...opt, name: 'kisi' } : opt))
+          : cmd.options,
+      };
+    });
+
+    if (client?.commands && client.commands.has('kayıt-düzenle')) {
+      client.commands.set('kayit-duzenle', client.commands.get('kayıt-düzenle'));
+    }
+
+    await commandsManager.set(fallbackData);
+    return { usedAsciiFallback: true };
+  }
+}
+
 module.exports = {
+  deploySlashCommandsWithFallback,
   name: Events.ClientReady,
   once: true,
   async execute(client) {
@@ -46,10 +94,10 @@ module.exports = {
       if (config.GUILD_ID) {
         const guild = client.guilds.cache.get(config.GUILD_ID);
         if (guild) {
-          await guild.commands.set(commandsData);
+          await deploySlashCommandsWithFallback(guild.commands, commandsData, client);
           console.log(`[SLASH KOMUTLAR] ${commandsData.length} komut '${guild.name}' sunucusuna başarıyla yüklendi.`);
 
-          // Sunucu açılışında Kayıt Paneli, Renk Paneli, Uyarı Paneli, Dil Raporu ve Oyun Etkinliği sistemini başlat
+          // Sunucu açılışında Kayıt Paneli, Renk Paneli, Uyarı Paneli, Dil Raporu, Log Kontrolleri ve Oyun Etkinliği sistemini başlat
           setTimeout(async () => {
             await ensureEnglishRole(guild).catch(() => {});
             logLanguageStartupStats(guild);
@@ -57,6 +105,7 @@ module.exports = {
             ensureColorPanelMessage(guild).catch(() => {});
             ensureWarningPanelMessage(guild).catch(() => {});
             checkFeedbackChannelOnStartup(guild).catch(() => {});
+            checkRegistrationEditLogChannelOnStartup(guild).catch(() => {});
             activityTracker.setPresenceEnabled(!client.activityPresenceDisabled);
             activityTracker.initForGuild(guild, client).catch((err) => {
               console.error('[OYUN ETKİNLİĞİ BAŞLATMA HATASI]:', err.message);
@@ -64,13 +113,15 @@ module.exports = {
           }, 5000);
         } else {
           console.warn(`[SLASH KOMUTLAR] Guild ID (${config.GUILD_ID}) önbellekte bulunamadı. Genel (Global) olarak kaydediliyor...`);
-          await client.application.commands.set(commandsData);
+          await deploySlashCommandsWithFallback(client.application.commands, commandsData, client);
           checkFeedbackChannelOnStartup(null).catch(() => {});
+          checkRegistrationEditLogChannelOnStartup(null).catch(() => {});
         }
       } else {
-        await client.application.commands.set(commandsData);
+        await deploySlashCommandsWithFallback(client.application.commands, commandsData, client);
         console.log(`[SLASH KOMUTLAR] ${commandsData.length} komut genel olarak kaydedildi.`);
         checkFeedbackChannelOnStartup(null).catch(() => {});
+        checkRegistrationEditLogChannelOnStartup(null).catch(() => {});
       }
     } catch (err) {
       console.error('[SLASH KOMUTLAR] Komutlar yüklenirken hata oluştu:', err);

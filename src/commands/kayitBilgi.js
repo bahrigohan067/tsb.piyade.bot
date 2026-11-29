@@ -117,6 +117,18 @@ module.exports = {
       { name: '📅 Kayıt Tarihi', value: record.registeredAt ? `<t:${Math.floor(record.registeredAt / 1000)}:F>` : 'Bilinmiyor', inline: false }
     );
 
+    if (record.lastEditedAt || record.lastEditedBy) {
+      const editedTimeStr = record.lastEditedAt
+        ? `<t:${Math.floor(record.lastEditedAt / 1000)}:F>`
+        : 'Bilinmiyor';
+      const editedByStr = record.lastEditedBy ? `<@${record.lastEditedBy}>` : 'Bilinmiyor';
+      embed.addFields({
+        name: '✏️ Son Düzenleme',
+        value: `${editedTimeStr} • ${editedByStr}`,
+        inline: false,
+      });
+    }
+
     embed.setFooter({ text: `${config.BRAND_NAME} | Kayıt Sistemi` }).setTimestamp();
 
     return interaction.reply({

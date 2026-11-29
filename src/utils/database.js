@@ -746,6 +746,93 @@ class DatabaseManager {
     this.save();
   }
 
+  /**
+   * Mevcut kayıtlı üyenin bilgilerini (/kayıt-düzenle) atomik olarak günceller.
+   * - displayName ve geriye dönük realName alanlarını birlikte günceller.
+   * - games[] ve geriye dönük robloxUsername/robloxId/robloxProfileUrl aynalarını temiz şekilde işler
+   *   (Roblox kaldırıldıysa eski Roblox alanlarını null olarak temizler).
+   * - Yalnızca son düzenleme bilgilerini (lastEditedAt, lastEditedBy) saklar; düzenleme geçmişi tutmaz.
+   * - Cinsiyet, dil, onay tarihi gibi diğer mevcut alanlara dokunmaz.
+   */
+  updateRegistrationRecord(
+    discordId,
+    {
+      displayName,
+      games,
+      robloxDisplayName = undefined,
+      lastEditedAt = Date.now(),
+      lastEditedBy = null,
+    } = {}
+  ) {
+    if (!discordId) return null;
+    if (!Array.isArray(this.data.registrations)) {
+      this.data.registrations = [];
+    }
+
+    const strId = String(discordId);
+    const index = this.data.registrations.findIndex((r) => String(r.discordId) === strId);
+    if (index === -1) return null;
+
+    const existing = this.data.registrations[index];
+    const cleanDisplayName = displayName || existing.displayName || existing.realName || null;
+
+    const gamesToStore = Array.isArray(games)
+      ? games
+          .filter((g) => g && g.id && g.username)
+          .map((g) => {
+            const id = String(g.id).trim().toLowerCase();
+            const rId = g.robloxId ? String(g.robloxId) : null;
+            const profileUrl =
+              g.robloxProfileUrl ||
+              (id === 'roblox' && rId ? `https://www.roblox.com/users/${rId}/profile` : null);
+            return {
+              id,
+              username: String(g.username),
+              verified: id === 'roblox' ? Boolean(g.verified) : Boolean(g.verified),
+              ...(rId ? { robloxId: rId } : {}),
+              ...(profileUrl ? { robloxProfileUrl: profileUrl } : {}),
+            };
+          })
+      : this.normalizeGamesForRead(existing);
+
+    const robloxEntry = gamesToStore.find((g) => g.id === 'roblox') || null;
+    const robloxId = robloxEntry?.robloxId || null;
+    const robloxUsername = robloxEntry?.username || null;
+    const robloxProfileUrl =
+      robloxEntry?.robloxProfileUrl ||
+      (robloxId ? `https://www.roblox.com/users/${robloxId}/profile` : null);
+
+    const resolvedRobloxDisplayName = robloxEntry
+      ? robloxDisplayName !== undefined
+        ? robloxDisplayName
+        : existing.robloxDisplayName || null
+      : null;
+
+    const editedTs =
+      typeof lastEditedAt === 'number' && Number.isFinite(lastEditedAt) && lastEditedAt > 0
+        ? Math.floor(lastEditedAt)
+        : Date.now();
+
+    const updatedRecord = {
+      ...existing,
+      displayName: cleanDisplayName,
+      realName: cleanDisplayName,
+      games: gamesToStore,
+      robloxId,
+      robloxUsername,
+      robloxProfileUrl,
+      robloxDisplayName: resolvedRobloxDisplayName,
+      lastEditedAt: editedTs,
+      lastEditedBy: lastEditedBy ? String(lastEditedBy) : null,
+      updatedAt: editedTs,
+    };
+
+    this.data.registrations[index] = updatedRecord;
+    this.save();
+
+    return this.normalizeRegistrationForRead(updatedRecord);
+  }
+
   // Kayıt silme / sıfırlama (Roblox hesabı, tüm oyun bilgileri ve kayıt geçmişini bellekten kaldırır)
   removeRegistration(discordId) {
     if (!discordId) return { success: false, removedRecord: null };
