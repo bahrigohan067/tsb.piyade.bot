@@ -155,6 +155,7 @@ router.get('/:id/activity', async (req, res) => {
       })),
       families: summary.families,
       totalSeconds: summary.totalSeconds,
+      voiceSeconds: summary.voiceSeconds,
       live: summary.live,
       nextResetAt: summary.nextResetAt,
       nextResetUnix: summary.nextResetUnix,
