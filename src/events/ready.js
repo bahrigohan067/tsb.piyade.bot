@@ -8,6 +8,7 @@ const { checkFeedbackChannelOnStartup } = require('../utils/feedbackManager');
 const { checkRegistrationEditLogChannelOnStartup } = require('../commands/kayitDuzenle');
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
+const voiceStayManager = require('../utils/voiceStayManager');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -113,6 +114,9 @@ module.exports = {
             });
             privateRoomManager.initForGuild(guild, client).catch((err) => {
               console.error('[ÖZEL ODA BAŞLATMA HATASI]:', err.message);
+            });
+            voiceStayManager.initForGuild(guild, client).catch((err) => {
+              console.error('[SABİT SES BAŞLATMA HATASI]:', err.message);
             });
           }, 5000);
         } else {
