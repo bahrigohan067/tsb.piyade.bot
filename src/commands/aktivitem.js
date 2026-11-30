@@ -1,3 +1,4 @@
+const discordJs = require('discord.js');
 const {
   SlashCommandBuilder,
   EmbedBuilder,
@@ -7,7 +8,7 @@ const {
   GatewayIntentBits,
   MessageFlags,
   PermissionFlagsBits,
-} = require('discord.js');
+} = discordJs;
 
 const config = require('../../config');
 const activityConfig = require('../../activity.config');
@@ -17,6 +18,47 @@ const { resolveLang } = require('../utils/i18n');
 const { escapeEmbedText, neutralizeMentions, sanitizeTextInput } = require('../utils/inputSanitizer');
 
 const { TRANSFER_REASONS } = activityConfig;
+
+/**
+ * Kurulu discord.js sürümünün Components V2 bileşenlerini destekleyip desteklemediğini kontrol eder.
+ */
+function supportsComponentsV2(djs = discordJs) {
+  return Boolean(
+    djs &&
+      typeof djs.ContainerBuilder === 'function' &&
+      typeof djs.TextDisplayBuilder === 'function' &&
+      typeof djs.SectionBuilder === 'function' &&
+      typeof djs.ThumbnailBuilder === 'function' &&
+      typeof djs.SeparatorBuilder === 'function' &&
+      djs.SeparatorSpacingSize &&
+      djs.MessageFlags &&
+      typeof djs.MessageFlags.IsComponentsV2 === 'number'
+  );
+}
+
+/**
+ * Ses kanalı süresini TR ("12 sa 40 dk") ve EN ("12h 40m") biçiminde döndürür.
+ */
+function formatVoiceDuration(seconds, lang = 'tr') {
+  const isEn = lang === 'en';
+  const raw = Number(seconds);
+  if (!Number.isFinite(raw) || raw <= 0) {
+    return isEn ? '0m' : '0 dk';
+  }
+  if (raw < 60) {
+    return isEn ? '<1m' : "1 dk'dan az";
+  }
+  const totalMinutes = Math.floor(Math.floor(raw) / 60);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  if (hours === 0) {
+    return isEn ? `${minutes}m` : `${minutes} dk`;
+  }
+  if (minutes === 0) {
+    return isEn ? `${hours}h` : `${hours} sa`;
+  }
+  return isEn ? `${hours}h ${minutes}m` : `${hours} sa ${minutes} dk`;
+}
 
 // Kullanıcı başına /aktivitem bekleme süresi haritası (Map<userId, timestamp>)
 const activityCooldowns = new Map();
@@ -232,6 +274,14 @@ function getReasonExplanation(reason, lang = 'tr') {
       tr: 'Çok sık giriş/çıkış yaptığın için biraz bekliyorum.',
       en: "You've been joining and leaving voice too frequently, so I'm waiting a bit before trying again.",
     },
+    [TRANSFER_REASONS.GLOBAL_TRANSFER_OFF]: {
+      tr: 'Yöneticiler otomatik ses aktarmayı geçici olarak kapattı.',
+      en: 'Administrators have temporarily turned off automatic voice transfer.',
+    },
+    [TRANSFER_REASONS.RETURN_SKIPPED_GLOBAL_OFF]: {
+      tr: 'Yöneticiler otomatik ses aktarmayı geçici olarak kapattı.',
+      en: 'Administrators have temporarily turned off automatic voice transfer.',
+    },
   };
 
   const entry = map[reason];
@@ -291,6 +341,9 @@ function computeUserActivitySummary({
       games: [],
       families: [],
       totalSeconds: 0,
+      voiceSeconds: 0,
+      voiceFormattedDuration: formatVoiceDuration(0, cleanLang),
+      inCountedVoice: false,
       live: null,
       nextResetAt,
       nextResetUnix,
@@ -301,6 +354,20 @@ function computeUserActivitySummary({
     tracker && typeof tracker.getLivePlayingInfo === 'function'
       ? tracker.getLivePlayingInfo(uid)
       : null;
+
+  const liveVoice =
+    tracker && typeof tracker.getLiveVoiceInfo === 'function'
+      ? tracker.getLiveVoiceInfo(uid)
+      : {
+          inCountedVoice: false,
+          unsavedSec: 0,
+          savedSeconds: typeof db.getUserVoiceSeconds === 'function' ? db.getUserVoiceSeconds(uid) : 0,
+          totalSeconds: typeof db.getUserVoiceSeconds === 'function' ? db.getUserVoiceSeconds(uid) : 0,
+        };
+  // Özel db enjekte edilmişse (testler vb.) kayıtlı ses süresini verilen db'den oku + canlı unsavedSec ekle
+  const dbVoiceSeconds = typeof db.getUserVoiceSeconds === 'function' ? db.getUserVoiceSeconds(uid) : 0;
+  const voiceSeconds = Math.max(0, dbVoiceSeconds + (liveVoice?.inCountedVoice ? liveVoice.unsavedSec || 0 : 0));
+  const inCountedVoice = Boolean(liveVoice?.inCountedVoice);
 
   const combinedMap = { ...stats.games };
   if (liveInfo && liveInfo.gameId && liveInfo.unsavedSec > 0) {
@@ -380,6 +447,9 @@ function computeUserActivitySummary({
     games: topEntries,
     families,
     totalSeconds,
+    voiceSeconds,
+    voiceFormattedDuration: formatVoiceDuration(voiceSeconds, cleanLang),
+    inCountedVoice,
     live,
     nextResetAt,
     nextResetUnix,
@@ -387,7 +457,27 @@ function computeUserActivitySummary({
 }
 
 /**
- * /aktivitem herkese açık özet embed ve buton yükünü oluşturur.
+ * Ses kanalı süresi bölümünün TR/EN metin bloğunu üretir (kanal adı ASLA gösterilmez).
+ */
+function buildVoiceSectionText({ voiceSeconds, inCountedVoice, lang = 'tr' }) {
+  const isEn = lang === 'en';
+  const heading = isEn ? '🔊 **In Voice Channels**' : '🔊 **Ses Kanallarında**';
+  const liveTag = inCountedVoice ? (isEn ? ' • 🟢 counting now' : ' • 🟢 şu an sayılıyor') : '';
+
+  if (voiceSeconds > 0) {
+    return `${heading}\n⏱️ ${formatVoiceDuration(voiceSeconds, lang)}${liveTag}`;
+  }
+
+  const emptyLine = isEn
+    ? 'No voice channel time recorded this month yet'
+    : 'Bu ay henüz ses kanalında süre kaydı yok';
+  return `${heading}\n${emptyLine}${liveTag}`;
+}
+
+/**
+ * /aktivitem herkese açık özet yanıt yükünü oluşturur.
+ * - discord.js Components V2 destekliyorsa gerçek SeparatorBuilder (divider) içeren mor ContainerBuilder kullanır.
+ * - Desteklemiyorsa (veya test için useComponentsV2: false verilirse) ince ━ ayırıcılı Embed yedeğini kullanır.
  */
 function buildActivitySummaryPayload({
   user,
@@ -398,6 +488,7 @@ function buildActivitySummaryPayload({
   cfg = activityConfig,
   showBreakdown = null,
   nowDate = new Date(),
+  useComponentsV2 = null,
 }) {
   const isEn = lang === 'en';
   const userId = String(user.id);
@@ -413,36 +504,28 @@ function buildActivitySummaryPayload({
   const displayName = member?.displayName || user.globalName || user.username || 'Oyuncu';
   const safeName = escapeEmbedText(displayName, 64);
   const nextResetUnix = summary.nextResetUnix;
+  const titleText = isEn ? '🎮✨ Activity Summary • This Month' : '🎮✨ Aktivite Özeti • Bu Ay';
 
   const resetLine = isEn
     ? `📅 Durations reset every month • Next reset: <t:${nextResetUnix}:D>`
     : `📅 Süreler her ay sıfırlanır • Sıradaki sıfırlama: <t:${nextResetUnix}:D>`;
 
-  const avatarUrl =
+  const rawAvatarUrl =
     typeof user?.displayAvatarURL === 'function' ? user.displayAvatarURL({ size: 256 }) : null;
+  const avatarUrl =
+    typeof rawAvatarUrl === 'string' && /^https?:\/\//i.test(rawAvatarUrl) ? rawAvatarUrl : null;
 
-  const embed = new EmbedBuilder()
-    .setTitle(isEn ? '🎮✨ Activity Summary • This Month' : '🎮✨ Aktivite Özeti • Bu Ay')
-    .setColor(config.COLORS.PURPLE || config.COLORS.PRIMARY)
-    .setFooter({ text: `${config.BRAND_NAME} • /aktivitem` });
+  const accentColor = config.COLORS.PURPLE || config.COLORS.PRIMARY || 0x9B59B6;
+  const enableV2 =
+    useComponentsV2 !== null && useComponentsV2 !== undefined
+      ? Boolean(useComponentsV2) && supportsComponentsV2()
+      : supportsComponentsV2();
 
-  if (avatarUrl) {
-    embed.setThumbnail(avatarUrl);
-  }
-
-  // 1. Durum: Etkinlik takibi kapalı
+  // 1. Durum: Etkinlik takibi kapalı (mevcut mesaj aynen korunur)
   if (!summary.tracking) {
-    const desc = [
-      `👤 **${safeName}**`,
-      '━━━━━━━━━━━━━━━━━━━━',
-      isEn
-        ? '🔒 You have turned off activity tracking; game roles, voice transfer, and playtime counting are disabled.'
-        : '🔒 Etkinlik takibini kapattın; roller, aktarma ve süre sayımı çalışmıyor.',
-      '━━━━━━━━━━━━━━━━━━━━',
-      resetLine,
-    ].join('\n');
-
-    embed.setDescription(desc.slice(0, 4096));
+    const lockedMsg = isEn
+      ? '🔒 You have turned off activity tracking; game roles, voice transfer, and playtime counting are disabled.'
+      : '🔒 Etkinlik takibini kapattın; roller, aktarma ve süre sayımı çalışmıyor.';
 
     const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
@@ -455,6 +538,59 @@ function buildActivitySummaryPayload({
         .setStyle(ButtonStyle.Secondary)
     );
 
+    if (enableV2) {
+      const {
+        ContainerBuilder,
+        TextDisplayBuilder,
+        SectionBuilder,
+        ThumbnailBuilder,
+        SeparatorBuilder,
+        SeparatorSpacingSize,
+      } = discordJs;
+
+      const container = new ContainerBuilder().setAccentColor(accentColor);
+      const headerContent = `### ${titleText}\n👤 **${safeName}**`;
+      if (avatarUrl) {
+        container.addSectionComponents(
+          new SectionBuilder()
+            .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerContent))
+            .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarUrl))
+        );
+      } else {
+        container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerContent));
+      }
+
+      container
+        .addSeparatorComponents(
+          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+        )
+        .addTextDisplayComponents(new TextDisplayBuilder().setContent(lockedMsg))
+        .addSeparatorComponents(
+          new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+        )
+        .addTextDisplayComponents(
+          new TextDisplayBuilder().setContent(`${resetLine}\n-# ${config.BRAND_NAME} • /aktivitem`)
+        )
+        .addActionRowComponents(row);
+
+      return {
+        components: [container],
+        flags: MessageFlags.IsComponentsV2,
+        allowedMentions: { parse: [] },
+      };
+    }
+
+    const embed = new EmbedBuilder()
+      .setTitle(titleText)
+      .setColor(accentColor)
+      .setFooter({ text: `${config.BRAND_NAME} • /aktivitem` });
+    if (avatarUrl) embed.setThumbnail(avatarUrl);
+    embed.setDescription(
+      [`👤 **${safeName}**`, '━━━━━━━━━━━━━━━━━━━━', lockedMsg, '━━━━━━━━━━━━━━━━━━━━', resetLine]
+        .join('\n')
+        .slice(0, 4096)
+    );
+
     return {
       embeds: [embed],
       components: [row],
@@ -462,14 +598,13 @@ function buildActivitySummaryPayload({
     };
   }
 
-  // 2. Durum: Takip açık -> ortak hesaplayıcıdan gelen oyun listesini ve canlı oturumu yazdır
+  // 2. Durum: Takip açık -> oyun süreleri + bölme çizgisi + ses kanalları süresi
   const topEntries = summary.games;
   const totalSec = summary.totalSeconds;
 
-  const lines = [`👤 **${safeName}**`, '━━━━━━━━━━━━━━━━━━━━'];
-
+  const gameLines = [];
   if (topEntries.length === 0) {
-    lines.push(
+    gameLines.push(
       isEn
         ? "You don't have any recorded playtime this month yet. Play a game and check back later 🎮\n" +
           '💡 *If you are playing a game but no time is recorded, check **⚙️ My Settings > 🔍 Activity Seen by Bot** to see if the bot detects your game.*'
@@ -477,33 +612,33 @@ function buildActivitySummaryPayload({
           '💡 *Oyun oynuyorsan ama süre yazmıyorsa **⚙️ Ayarlarım > 🔍 Botun Gördüğü Etkinlik** ile botun oyunu görüp görmediğini kontrol et.*'
     );
   } else {
-    lines.push(isEn ? '🕹️ **Games Played**' : '🕹️ **Oynadığın Oyunlar**');
+    gameLines.push(isEn ? '🕹️ **Games Played**' : '🕹️ **Oynadığın Oyunlar**');
     for (const item of topEntries) {
-      lines.push(
+      gameLines.push(
         `${item.emoji} **${item.name}** — ⏱️ ${item.formattedDuration}  ${buildProgressBar(item.ratio)}`
       );
       if (item.breakdown && item.breakdown.formattedLine) {
-        lines.push(`   ↳ *${item.breakdown.formattedLine}*`);
+        gameLines.push(`   ↳ *${item.breakdown.formattedLine}*`);
       }
     }
-    lines.push('━━━━━━━━━━━━━━━━━━━━');
-    lines.push(
+    gameLines.push(
       isEn
         ? `⏳ **Total:** ${formatDuration(totalSec, lang)}`
         : `⏳ **Toplam:** ${formatDuration(totalSec, lang)}`
     );
   }
 
-  if (summary.live) {
-    lines.push(
-      isEn
-        ? `🟢 **Currently playing:** ${summary.live.emoji} **${summary.live.name}** (${summary.live.formattedDuration})`
-        : `🟢 **Şu an oynuyor:** ${summary.live.emoji} **${summary.live.name}** (${summary.live.formattedDuration})`
-    );
-  }
+  const voiceSectionText = buildVoiceSectionText({
+    voiceSeconds: summary.voiceSeconds,
+    inCountedVoice: summary.inCountedVoice,
+    lang,
+  });
 
-  lines.push(resetLine);
-  embed.setDescription(lines.join('\n').slice(0, 4096));
+  const liveLine = summary.live
+    ? isEn
+      ? `🟢 **Currently playing:** ${summary.live.emoji} **${summary.live.name}** (${summary.live.formattedDuration})`
+      : `🟢 **Şu an oynuyor:** ${summary.live.emoji} **${summary.live.name}** (${summary.live.formattedDuration})`
+    : null;
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
@@ -511,6 +646,74 @@ function buildActivitySummaryPayload({
       .setLabel(isEn ? '⚙️ My Settings' : '⚙️ Ayarlarım')
       .setStyle(ButtonStyle.Secondary)
   );
+
+  // Components V2 Container (gerçek SeparatorBuilder bölme çizgili)
+  if (enableV2) {
+    const {
+      ContainerBuilder,
+      TextDisplayBuilder,
+      SectionBuilder,
+      ThumbnailBuilder,
+      SeparatorBuilder,
+      SeparatorSpacingSize,
+    } = discordJs;
+
+    const container = new ContainerBuilder().setAccentColor(accentColor);
+    const headerContent = `### ${titleText}\n👤 **${safeName}**`;
+    if (avatarUrl) {
+      container.addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(headerContent))
+          .setThumbnailAccessory(new ThumbnailBuilder().setURL(avatarUrl))
+      );
+    } else {
+      container.addTextDisplayComponents(new TextDisplayBuilder().setContent(headerContent));
+    }
+
+    container
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(gameLines.join('\n').slice(0, 3500)))
+      .addSeparatorComponents(
+        new SeparatorBuilder().setDivider(true).setSpacing(SeparatorSpacingSize.Small)
+      )
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(voiceSectionText));
+
+    const footerBlockLines = [];
+    if (liveLine) footerBlockLines.push(liveLine);
+    footerBlockLines.push(resetLine);
+    footerBlockLines.push(`-# ${config.BRAND_NAME} • /aktivitem`);
+
+    container
+      .addTextDisplayComponents(new TextDisplayBuilder().setContent(footerBlockLines.join('\n')))
+      .addActionRowComponents(row);
+
+    return {
+      components: [container],
+      flags: MessageFlags.IsComponentsV2,
+      allowedMentions: { parse: [] },
+    };
+  }
+
+  // Embed yedeği (Components V2 desteklenmiyorsa ince ━ ayırıcı ile)
+  const embed = new EmbedBuilder()
+    .setTitle(titleText)
+    .setColor(accentColor)
+    .setFooter({ text: `${config.BRAND_NAME} • /aktivitem` });
+  if (avatarUrl) {
+    embed.setThumbnail(avatarUrl);
+  }
+
+  const embedLines = [
+    `👤 **${safeName}**`,
+    '━━━━━━━━━━━━━━━━━━━━',
+    ...gameLines,
+    '━━━━━━━━━━━━━━━━━━━━',
+    voiceSectionText,
+  ];
+  if (liveLine) {
+    embedLines.push(liveLine);
+  }
+  embedLines.push(resetLine);
+  embed.setDescription(embedLines.join('\n').slice(0, 4096));
 
   return {
     embeds: [embed],
@@ -534,6 +737,15 @@ function buildSettingsPanelPayload(
   const prefs = typeof db.getPrefs === 'function' ? db.getPrefs(uid) : db.getActivityPrefs(uid);
 
   const returnDisabled = !prefs.tracking || !prefs.autoMove;
+  const globalTransferEnabled =
+    typeof db.getGlobalTransferState === 'function'
+      ? db.getGlobalTransferState().enabled !== false
+      : db.data?.activityMeta?.globalTransfer?.enabled !== false;
+  const globalPausedHint = !globalTransferEnabled
+    ? isEn
+      ? '\n⏸️ **Automatic voice transfer is currently turned off by administrators.**'
+      : '\n⏸️ **Otomatik ses aktarma şu an yöneticiler tarafından kapatılmış.**'
+    : '';
   const returnDisabledHint = returnDisabled
     ? isEn
       ? '\n🔒 *"Return to Lounge 1 after game" is disabled while Activity Tracking or Auto Voice Transfer is turned off.*'
@@ -545,15 +757,19 @@ function buildSettingsPanelPayload(
       "Your game role is given while you're in a voice channel and playing, and removed when you stop.\n" +
       "If you get disconnected from voice, I'll move you back to your game's voice channel when you rejoin while still playing.\n" +
       "When you close your game your game role is removed, and if you're in a game voice channel you'll be moved to Lounge 1. You can turn this off below.\n" +
+      '🔊 Turning off Activity Tracking also stops voice time counting and deletes your monthly game and voice durations.\n' +
       '📱 Playing on mobile? Use the `/game` command.\n' +
       'ℹ️ *If Discord Settings > Activity Privacy is turned off, the bot cannot see anything.*' +
+      globalPausedHint +
       returnDisabledHint
     : '⚙️ **Oyun Etkinliği Ayarların**\n' +
       'Oyun rolün, bir ses kanalındayken oyun oynadığında verilir; oyunu bırakınca alınır.\n' +
       'Sesten düşersen tekrar girdiğinde, oyun hâlâ sürüyorsa seni oyunun ses kanalına tekrar aktarırım.\n' +
       "Oyunu kapattığında oyun rolün alınır; bir oyun ses kanalındaysan Salon 1'e aktarılırsın. İstemiyorsan aşağıdan kapatabilirsin.\n" +
+      '🔊 Etkinlik Takibini kapatırsan ses kanalı süresi de sayılmaz ve bu ayki oyun ve ses sürelerin silinir.\n' +
       '📱 Mobilden oynuyorsan `/oyun` komutunu kullan.\n' +
       "ℹ️ *Discord'da Ayarlar > Etkinlik Gizliliği kapalıysa bot hiçbir şey göremez.*" +
+      globalPausedHint +
       returnDisabledHint;
 
   const content = noticeText ? `${infoText}\n\n${noticeText}` : infoText;
@@ -998,12 +1214,41 @@ function buildSystemStatusPayload({ guild, client = null, lang = 'tr', tracker =
     (r.RETURN_SKIPPED_NOT_GAME_CHANNEL || 0) +
     (r.RETURN_SKIPPED_OTHER_GAME_ACTIVE || 0) +
     (r.RETURN_SKIPPED_OPTED_OUT || 0) +
-    (r.RETURN_SKIPPED_NO_PRESENCE || 0);
+    (r.RETURN_SKIPPED_NO_PRESENCE || 0) +
+    (r.RETURN_SKIPPED_GLOBAL_OFF || 0);
   const returnErrTotal =
     (r.RETURN_TARGET_NOT_FOUND || 0) +
     (r.RETURN_TARGET_FULL || 0) +
     (r.RETURN_NO_PERMISSION || 0) +
     (r.RETURN_FAILED || 0);
+
+  // Genel /ses-aktarma durumu ve Salon 1 ad eşitleme sağlık satırı (kimliksiz)
+  const globalTransferState =
+    typeof db.getGlobalTransferState === 'function'
+      ? db.getGlobalTransferState()
+      : { enabled: db.data?.activityMeta?.globalTransfer?.enabled !== false };
+  const gtOn = globalTransferState.enabled !== false;
+  const nameSyncStatus = tracker.returnChannelNameSyncStatus || { ok: true, reason: null };
+  const hasManageChannelsForReturn = (() => {
+    if (!retCh || !botMember) return Boolean(retCh);
+    if (typeof retCh.permissionsFor === 'function') {
+      const p = retCh.permissionsFor(botMember);
+      if (p && typeof p.has === 'function') return p.has(PermissionFlagsBits.ManageChannels);
+    }
+    return true;
+  })();
+  const nameSyncProblem =
+    !retCh || !hasManageChannelsForReturn || (nameSyncStatus && nameSyncStatus.ok === false);
+  const nameSyncBadge = nameSyncProblem
+    ? isEn
+      ? `⚠️ NameSync:${!retCh ? 'NO_CH' : !hasManageChannelsForReturn ? 'NO_MANAGE_CH' : nameSyncStatus.reason || 'ERR'}`
+      : `⚠️ AdEşitle:${!retCh ? 'KANAL_YOK' : !hasManageChannelsForReturn ? 'İZİN_YOK' : nameSyncStatus.reason || 'HATA'}`
+    : isEn
+      ? '✅ NameSync:OK'
+      : '✅ AdEşitle:OK';
+  const globalTransferLine = isEn
+    ? `${gtOn ? '🔔' : '🔕'} **Global Transfer (\`/voice-transfer\`):** \`${gtOn ? 'ON' : 'OFF'}\` • \`GLOBAL_TRANSFER_OFF=${r.GLOBAL_TRANSFER_OFF || 0}\` • \`RETURN_SKIPPED_GLOBAL_OFF=${r.RETURN_SKIPPED_GLOBAL_OFF || 0}\` • ${nameSyncBadge}`
+    : `${gtOn ? '🔔' : '🔕'} **Genel Ses Aktarma (\`/ses-aktarma\`):** \`${gtOn ? 'AÇIK' : 'KAPALI'}\` • \`GLOBAL_TRANSFER_OFF=${r.GLOBAL_TRANSFER_OFF || 0}\` • \`RETURN_SKIPPED_GLOBAL_OFF=${r.RETURN_SKIPPED_GLOBAL_OFF || 0}\` • ${nameSyncBadge}`;
 
   const cfgRef = tracker.config || activityConfig;
   const roleRequiresVoice = cfgRef.ROLE_REQUIRES_VOICE !== false;
@@ -1088,6 +1333,7 @@ function buildSystemStatusPayload({ guild, client = null, lang = 'tr', tracker =
     cmdLine,
     voiceSummaryLine,
     returnChannelLine,
+    globalTransferLine,
     manualSummaryLine,
     voiceRoleSettingsLine,
     ...roleLines,
@@ -1268,8 +1514,8 @@ async function handleActivityButton(interaction, { tracker = activityTracker, db
     if (!nextTracking) {
       await tracker.disableTrackingForUser(actorId, interaction.member);
       notice = isEn
-        ? '🛑 **Activity tracking turned off.** Your game activity roles were removed, pending voice transfers were cancelled, and your playtime for this month was deleted.'
-        : '🛑 **Etkinlik takibi kapatıldı.** Oyun aktiflik rollerin alındı, bekleyen ses aktarımı iptal edildi ve bu ayki sürelerin silindi.';
+        ? '🛑 **Activity tracking turned off.** Your game activity roles were removed, pending voice transfers were cancelled, and your monthly game & voice durations were deleted.'
+        : '🛑 **Etkinlik takibi kapatıldı.** Oyun aktiflik rollerin alındı, bekleyen ses aktarımı iptal edildi ve bu ayki oyun ile ses sürelerin silindi.';
     } else {
       tracker.enableTrackingForUser(actorId, interaction.member);
       notice = isEn
@@ -1409,6 +1655,9 @@ module.exports = {
     }),
 
   formatDuration,
+  formatVoiceDuration,
+  supportsComponentsV2,
+  buildVoiceSectionText,
   buildProgressBar,
   getNextIstanbulMonthResetUnix,
   hasSystemStatusAuthority,
@@ -1439,7 +1688,7 @@ module.exports = {
         content: isEn
           ? `Try again in ${remainingSec} sec ⏳`
           : `${remainingSec} sn sonra tekrar dene ⏳`,
-        ephemeral: true,
+        flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
     }
@@ -1451,6 +1700,11 @@ module.exports = {
       member: interaction.member,
       lang,
     });
+
+    // Components V2 yanıtlarında MessageFlags.IsComponentsV2 korunur (ephemeral bayrağı eklenmeden herkese açıktır)
+    if (payload.flags) {
+      return interaction.reply(payload);
+    }
 
     return interaction.reply({
       ...payload,
