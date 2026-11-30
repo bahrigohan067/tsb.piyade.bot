@@ -2963,7 +2963,18 @@ class ActivityTracker {
       return { moved: false, alreadyInReturnChannel: true };
     }
 
-    // 4. Yalnızca yönetilen oyun kanallarındakiler Salon 1'e aktarılır (RETURN_ONLY_FROM_GAME_CHANNELS)
+    // 4. Özel oda lobisi veya dinamik özel odalardan Salon 1'e çekim ASLA yapılmaz
+    if (this.isPrivateRoomOrLobby(currentChannelId)) {
+      return this.recordDecision(uid, {
+        trigger,
+        result: 'skipped',
+        reason: TRANSFER_REASONS.RETURN_SKIPPED_NOT_GAME_CHANNEL,
+        game: displayGameName,
+        fromChannelId: currentChannelId,
+      });
+    }
+
+    // 4b. Yalnızca yönetilen oyun kanallarındakiler Salon 1'e aktarılır (RETURN_ONLY_FROM_GAME_CHANNELS)
     if (this.config.RETURN_ONLY_FROM_GAME_CHANNELS !== false) {
       const managedIds =
         typeof this.config.getManagedGameChannelIds === 'function'
@@ -3385,12 +3396,30 @@ class ActivityTracker {
   // 6. TEK MERKEZİ SES KANALI AKTARIM KARAR FONKSİYONU (evaluateTransfer)
   // =========================================================================
 
+  /**
+   * Kanalın Özel Oda lobisi veya açık bir dinamik özel oda olup olmadığını kontrol eder.
+   */
+  isPrivateRoomOrLobby(channelId) {
+    if (!channelId) return false;
+    const cid = String(channelId);
+    const lobbyId = config.PRIVATE_ROOMS?.LOBBY_CHANNEL_ID;
+    if (lobbyId && String(lobbyId) === cid) return true;
+    if (typeof this.db?.isPrivateRoomChannel === 'function' && this.db.isPrivateRoomChannel(cid)) {
+      return true;
+    }
+    return false;
+  }
+
   isChannelBlockedForMove(guild, channel) {
     if (!channel) return true;
     const cid = String(channel.id);
     if (guild?.afkChannelId && cid === String(guild.afkChannelId)) return true;
     if (channel.type === ChannelType.GuildStageVoice) return true;
     if (Array.isArray(this.config.NO_MOVE_CHANNEL_IDS) && this.config.NO_MOVE_CHANNEL_IDS.includes(cid)) {
+      return true;
+    }
+    // Özel oda lobisi ve tüm dinamik özel odalar otomatik ses aktarmadan muaftır (EXCLUDED_CHANNEL)
+    if (this.isPrivateRoomOrLobby(cid)) {
       return true;
     }
     return false;
