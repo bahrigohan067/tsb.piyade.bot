@@ -365,12 +365,15 @@ test.beforeEach(() => {
   const curDay = database.getCurrentIstanbulDay();
   database.data.activityPrefs = {};
   database.data.activityStats = { month: curMonth, users: {} };
+  database.data.activityVoice = { month: curMonth, users: {} };
   database.data.activityMeta = {
     announcedAt: Date.now(),
     returnAnnouncedAt: Date.now(),
     manualAnnouncedAt: Date.now(),
     voiceRoleAnnouncedAt: Date.now(),
+    voiceAnnouncedAt: Date.now(),
     lastResetMonth: curMonth,
+    globalTransfer: { enabled: true, updatedAt: null, updatedBy: null },
   };
   database.data.activityManual = { day: curDay, users: {} };
   database.data.languagePrefs = {};
@@ -678,7 +681,10 @@ test('2. /oyun komutu: TR/EN ephemeral (flags), 4 buton sırası/etiketi, ver/ge
     tracker,
     db: database,
   });
-  assert.equal(summaryPayload.embeds[0].toJSON().description.includes('Şu an oynuyor'), false);
+  const summaryText = summaryPayload.embeds
+    ? summaryPayload.embeds[0].toJSON().description
+    : JSON.stringify(summaryPayload.components.map((c) => c.toJSON()));
+  assert.equal(summaryText.includes('Şu an oynuyor'), false);
 
   // 6) Tekrar basınca (2 sn geçti) -> rol geri alınır, işaret silinir
   let updateAfterRevoke = null;

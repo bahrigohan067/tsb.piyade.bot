@@ -192,11 +192,14 @@ test('2. GET /api/member/:id/activity canlı oturumu birleştirmeli, Roblox aile
     member: { displayName: 'Oyuncu Bir' },
     lang: 'tr',
   });
-  const embedDesc = cmdPayload.embeds[0].data.description;
-  assert.ok(embedDesc.includes('🧱 **Roblox**'));
-  assert.equal(embedDesc.includes('Roblox (diğer)'), false);
-  assert.ok(embedDesc.includes('CS2'));
-  assert.ok(embedDesc.includes('Şu an oynuyor:'));
+  const cmdText = cmdPayload.embeds
+    ? cmdPayload.embeds[0].data.description
+    : JSON.stringify(cmdPayload.components.map((c) => c.toJSON()));
+  assert.ok(cmdText.includes('🧱 **Roblox**'));
+  assert.equal(cmdText.includes('Roblox (diğer)'), false);
+  assert.ok(cmdText.includes('CS2'));
+  assert.ok(cmdText.includes('Şu an oynuyor:'));
+  assert.equal(typeof trRes.body.voiceSeconds, 'number');
 
   // İngilizce yanıt kontrolü: Roblox tek satır, "Roblox (other)" / "unknown" yok
   const enRes = await apiGet('/api/member/8101/activity?lang=en');

@@ -248,6 +248,7 @@ function resetDb(month = '2026-11') {
   database.data.registrations = [];
   database.data.activityPrefs = {};
   database.data.activityStats = { month, users: {} };
+  database.data.activityVoice = { month, users: {} };
   database.data.activityAllTime = { since: BASE_NOW_MS, games: {} };
   database.data.activityManual = { day: '2026-11-15', users: {} };
   database.data.activityMeta = {
@@ -255,7 +256,9 @@ function resetDb(month = '2026-11') {
     returnAnnouncedAt: BASE_NOW_MS,
     manualAnnouncedAt: BASE_NOW_MS,
     voiceRoleAnnouncedAt: BASE_NOW_MS,
+    voiceAnnouncedAt: BASE_NOW_MS,
     lastResetMonth: month,
+    globalTransfer: { enabled: true, updatedAt: null, updatedBy: null },
   };
   database.save();
   statsRoutes.clearSummaryCache();
@@ -1331,6 +1334,7 @@ test('D3) Yeni kalıcı veri alanı oluşmadı; oyun geçmişi/zaman çizelgesi 
   const allowedActivityKeys = new Set([
     'activityPrefs',
     'activityStats',
+    'activityVoice',
     'activityMeta',
     'activityManual',
     'activityAllTime',

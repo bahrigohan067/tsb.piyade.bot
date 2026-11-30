@@ -395,12 +395,15 @@ test.beforeEach(() => {
   const curDay = database.getCurrentIstanbulDay();
   database.data.activityPrefs = {};
   database.data.activityStats = { month: curMonth, users: {} };
+  database.data.activityVoice = { month: curMonth, users: {} };
   database.data.activityMeta = {
     announcedAt: Date.now(),
     returnAnnouncedAt: Date.now(),
     manualAnnouncedAt: Date.now(),
     voiceRoleAnnouncedAt: Date.now(),
+    voiceAnnouncedAt: Date.now(),
     lastResetMonth: curMonth,
+    globalTransfer: { enabled: true, updatedAt: null, updatedBy: null },
   };
   database.data.activityManual = { day: curDay, users: {} };
   database.data.languagePrefs = {};
