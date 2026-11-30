@@ -128,7 +128,25 @@ Bot, yalnızca Discord'un yerleşik etkinlik (*Playing / Şunu oynuyor*) verisin
 
 ---
 
-### 6. 🎨 İsim Rengi Paneli & Moderasyon
+### 6. 🔒 Günlük Özel Oda Sistemi (`PRIVATE_ROOMS`)
+Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkileşimleriyle çalışan iki dilli (**TR / EN**) günlük özel ses odası sistemidir:
+* **Akış:**
+  1. **Lobiye Giriş (`1576645331360284913` — `🔒 ÖZEL ODA Oluşturma/Bekleme`):** Bot olmayan bir üye lobiye girdiğinde komut kanalına (`1559316204030533722`) yalnızca o üyeyi etiketleyen TR/EN bilgi mesajı ve butonlar gelir (aynı kanaldaki mute/deafen değişimleri tetiklemez; 30 sn cooldown, 10 dk TTL veya lobiden çıkıştan 60 sn sonra silinir).
+     - **Yetkili (`1568543109720317992`):** `[🛠️ Oda Kur]` ve `[🚪 Odaya Katıl]` butonlarını görür.
+     - **Normal Üye:** Yalnızca `[🚪 Odaya Katıl]` butonunu görür.
+  2. **Oda Kur (Yalnızca Yetkililer):** Modaldan 2–40 karakterlik oda adı alınır (temizleme, mention/link/davet/küfür filtresi uygulanır; `🔒 {name}` biçiminde çift kilit simgesi olmadan oluşturulur). Oda lobinin bulunduğu kategoride açılır (`@everyone` görür ama giremez; **Yetkili rolü de istek göndermeden giremez**; oda sahibine `MentionEveryone` ve `ManageWebhooks` hariç tüm kanal izinleri verilir). Sahip lobideyse yeni odaya taşınır. Oda boşalsa bile silinmez.
+  3. **Odaya Katıl (Herkes — Yetkililer Dahil):** Açık özel odalar açılır menüde listelenir (en çok 25). Seçilen odanın sahibine komut kanalında etiketli `[✅ Onayla]` / `[❌ Reddet]` isteği düşer (15 dk TTL, 60 sn cooldown; sahip sunucuda/odada yoksa istek açılmaz). Onaylanınca üyeye gün boyu ses izinleri verilir ve lobideyse odaya taşınır; reddedilince kısa bilgi mesajı gelir (geçici mesajlar 2 dk sonra silinir). **Bir Yetkili başka bir Yetkilinin odasına da aynı istek akışıyla girer.**
+  4. **Günlük 03:00 Temizliği (`Europe/Istanbul`):** `02:50`'de her odanın kendi ses sohbetine uyarı atılır (komut kanalına mesaj atılmaz). `03:00`'te içerdekiler lobiye taşınır, tüm özel odalar silinir ve bekleyen istekler kapatılır. Bot `03:00`'te kapalı kaldıysa açılışta o sınırdan eski odalar temizlenir. Oda sahibi sunucudan ayrılırsa veya oda elle silinirse kayıtlar anında temizlenir.
+  5. **Diğer Sistemlerle Etkileşim:** Lobi ve tüm dinamik özel odalar oyuna göre otomatik ses aktarmadan muaftır (`EXCLUDED_CHANNEL`, Salon 1 dönüşü de çekmez). Aylık ses süresi sayımında **lobi sayılmaz**, **özel odalar sayılır**.
+* **Gerekli Bot İzinleri ve Rol Sırası:**
+  - **Bot İzinleri:** `Kanalları Yönet` (`Manage Channels`), `Rolleri Yönet` (`Manage Roles`), `Üyeleri Taşı` (`Move Members`), komut kanalında `Mesaj Gönder` + `Embed Bağlantıları`, lobi kanalında `Kanalı Görüntüle` + `Bağlan`.
+  - **Rol Sırası:** Botun en üst rolü, **Yetkili rolü (`1568543109720317992`) ve oda izin rollerinin ÜZERİNDE** olmalıdır.
+  - **⚠️ Önemli Discord Kuralı (`Administrator`):** Discord, **Yönetici (`Administrator`)** iznine sahip kişileri hiçbir kanal izin yasağıyla engelleyemez. Yetkililerin birbirinin özel odasına izinsiz girmemesi için **Yetkili rolünden `Administrator` iznini kaldırın**.
+* **Ayarlar (`config.js > PRIVATE_ROOMS`):** `LOBBY_CHANNEL_ID`, `STAFF_ROLE_ID`, `COMMAND_CHANNEL_ID`, `NAME_FORMAT` (`🔒 {name}`), `NAME_MIN` (`2`), `NAME_MAX` (`40`), `MAX_ROOMS` (`15`), `MAX_ROOMS_PER_OWNER` (`1`), `TIMEZONE` (`Europe/Istanbul`), `DELETE_HOUR` (`3`), `DELETE_WARNING_MIN` (`10`), `PROMPT_TTL_MIN` (`10`), `REQUEST_TTL_MIN` (`15`), `PROMPT_COOLDOWN_SEC` (`30`), `REQUEST_COOLDOWN_SEC` (`60`), `MOVE_OWNER_ON_CREATE` (`true`), `MOVE_ON_APPROVE` (`true`).
+
+---
+
+### 7. 🎨 İsim Rengi Paneli & Moderasyon
 * `/renk_paneli_kur`: 6 renk seçimi, tek renk kuralı, 10 sn cooldown ve İngilizce rehber.
 * Küfür filtresi (yerel + Gemini yapay zeka), sadece medya kanalı koruması, `!lock` / `!unlock`, `/temizle` / `!temizle`, `/veri-sifirla`, `/rols`.
 
