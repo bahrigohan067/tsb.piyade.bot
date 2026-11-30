@@ -100,6 +100,11 @@ class DatabaseManager {
         games: {},
       },
       siteRobloxClaims: {},           // Site Google üyelerinin Roblox hesabı sahiplenmeleri: { [robloxId]: { ownerRef, at } }
+      privateRooms: {                 // Özel Oda (Private Rooms) kalıcı kayıtları (rooms, requests, prompts)
+        rooms: {},
+        requests: {},
+        prompts: {},
+      },
     };
     this.init();
   }
@@ -350,6 +355,69 @@ class DatabaseManager {
           }
         }
 
+        // Özel Oda (privateRooms) kalıcı kayıtlarını doğrula ve yükle
+        const rawPrivateRooms =
+          parsed.privateRooms && typeof parsed.privateRooms === 'object' && !Array.isArray(parsed.privateRooms)
+            ? parsed.privateRooms
+            : {};
+        const normalizedPrRooms = {};
+        if (rawPrivateRooms.rooms && typeof rawPrivateRooms.rooms === 'object') {
+          for (const [chId, r] of Object.entries(rawPrivateRooms.rooms)) {
+            if (!r || typeof r !== 'object' || !r.ownerId) continue;
+            const cid = String(r.channelId || chId);
+            normalizedPrRooms[cid] = {
+              channelId: cid,
+              ownerId: String(r.ownerId),
+              name: typeof r.name === 'string' ? r.name : '',
+              createdAt:
+                typeof r.createdAt === 'number' && Number.isFinite(r.createdAt)
+                  ? r.createdAt
+                  : Date.now(),
+              approved: Array.isArray(r.approved)
+                ? [...new Set(r.approved.map(String).filter(Boolean))]
+                : [],
+            };
+          }
+        }
+        const normalizedPrRequests = {};
+        if (rawPrivateRooms.requests && typeof rawPrivateRooms.requests === 'object') {
+          for (const [reqId, rq] of Object.entries(rawPrivateRooms.requests)) {
+            if (!rq || typeof rq !== 'object' || !rq.channelId || !rq.requesterId || !rq.ownerId) continue;
+            const id = String(rq.id || reqId);
+            const allowedStatuses = ['pending', 'approved', 'rejected', 'expired'];
+            normalizedPrRequests[id] = {
+              id,
+              channelId: String(rq.channelId),
+              requesterId: String(rq.requesterId),
+              ownerId: String(rq.ownerId),
+              createdAt:
+                typeof rq.createdAt === 'number' && Number.isFinite(rq.createdAt)
+                  ? rq.createdAt
+                  : Date.now(),
+              messageId: rq.messageId ? String(rq.messageId) : null,
+              status: allowedStatuses.includes(rq.status) ? rq.status : 'pending',
+            };
+          }
+        }
+        const normalizedPrPrompts = {};
+        if (rawPrivateRooms.prompts && typeof rawPrivateRooms.prompts === 'object') {
+          for (const [uid, pr] of Object.entries(rawPrivateRooms.prompts)) {
+            if (!pr || typeof pr !== 'object' || !pr.messageId) continue;
+            normalizedPrPrompts[String(uid)] = {
+              messageId: String(pr.messageId),
+              createdAt:
+                typeof pr.createdAt === 'number' && Number.isFinite(pr.createdAt)
+                  ? pr.createdAt
+                  : Date.now(),
+            };
+          }
+        }
+        const normalizedPrivateRooms = {
+          rooms: normalizedPrRooms,
+          requests: normalizedPrRequests,
+          prompts: normalizedPrPrompts,
+        };
+
         // Yalnızca bilinen temel veri yapılarını koruyarak yükle (registrations/activeApplications içindeki tüm yeni alanlar dahil)
         this.data = {
           ...parsed,
@@ -381,6 +449,7 @@ class DatabaseManager {
           activityManual: normalizedActivityManual,
           activityAllTime: normalizedActivityAllTime,
           siteRobloxClaims: normalizedSiteRobloxClaims,
+          privateRooms: normalizedPrivateRooms,
         };
         if ('userLang' in this.data) {
           delete this.data.userLang;
@@ -2394,6 +2463,215 @@ class DatabaseManager {
     return { totalMarks, totalUsers };
   }
 
+  // ==========================================
+  // ÖZEL ODA (PRIVATE ROOMS) BÖLÜMÜ
+  // ==========================================
+
+  _ensurePrivateRooms() {
+    if (
+      !this.data.privateRooms ||
+      typeof this.data.privateRooms !== 'object' ||
+      Array.isArray(this.data.privateRooms)
+    ) {
+      this.data.privateRooms = { rooms: {}, requests: {}, prompts: {} };
+    }
+    if (!this.data.privateRooms.rooms || typeof this.data.privateRooms.rooms !== 'object') {
+      this.data.privateRooms.rooms = {};
+    }
+    if (!this.data.privateRooms.requests || typeof this.data.privateRooms.requests !== 'object') {
+      this.data.privateRooms.requests = {};
+    }
+    if (!this.data.privateRooms.prompts || typeof this.data.privateRooms.prompts !== 'object') {
+      this.data.privateRooms.prompts = {};
+    }
+    return this.data.privateRooms;
+  }
+
+  getPrivateRoomsData() {
+    return this._ensurePrivateRooms();
+  }
+
+  isPrivateRoomChannel(channelId) {
+    if (!channelId) return false;
+    const pr = this._ensurePrivateRooms();
+    return Boolean(pr.rooms[String(channelId)]);
+  }
+
+  getPrivateRoom(channelId) {
+    if (!channelId) return null;
+    const pr = this._ensurePrivateRooms();
+    return pr.rooms[String(channelId)] || null;
+  }
+
+  getAllPrivateRooms() {
+    const pr = this._ensurePrivateRooms();
+    return Object.values(pr.rooms);
+  }
+
+  getPrivateRoomsByOwner(ownerId) {
+    if (!ownerId) return [];
+    const oid = String(ownerId);
+    return this.getAllPrivateRooms().filter((r) => String(r.ownerId) === oid);
+  }
+
+  setPrivateRoom(channelId, record, { immediate = true } = {}) {
+    if (!channelId || !record) return null;
+    const pr = this._ensurePrivateRooms();
+    const cid = String(channelId);
+    const entry = {
+      channelId: cid,
+      ownerId: String(record.ownerId),
+      name: String(record.name || ''),
+      createdAt:
+        typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
+          ? record.createdAt
+          : Date.now(),
+      approved: Array.isArray(record.approved)
+        ? [...new Set(record.approved.map(String).filter(Boolean))]
+        : [],
+    };
+    pr.rooms[cid] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  addPrivateRoomApproved(channelId, userId, { immediate = true } = {}) {
+    const room = this.getPrivateRoom(channelId);
+    if (!room || !userId) return false;
+    const uid = String(userId);
+    if (!Array.isArray(room.approved)) room.approved = [];
+    if (!room.approved.includes(uid)) {
+      room.approved.push(uid);
+      if (immediate) this.save();
+      else this.markDirty();
+      return true;
+    }
+    return false;
+  }
+
+  removePrivateRoom(channelId, { immediate = true } = {}) {
+    if (!channelId) return false;
+    const pr = this._ensurePrivateRooms();
+    const cid = String(channelId);
+    if (!Object.prototype.hasOwnProperty.call(pr.rooms, cid)) return false;
+    delete pr.rooms[cid];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  getPrivateRoomRequest(requestId) {
+    if (!requestId) return null;
+    const pr = this._ensurePrivateRooms();
+    return pr.requests[String(requestId)] || null;
+  }
+
+  getAllPrivateRoomRequests() {
+    const pr = this._ensurePrivateRooms();
+    return Object.values(pr.requests);
+  }
+
+  setPrivateRoomRequest(requestId, record, { immediate = true } = {}) {
+    if (!requestId || !record) return null;
+    const pr = this._ensurePrivateRooms();
+    const id = String(requestId);
+    const entry = {
+      id,
+      channelId: String(record.channelId),
+      requesterId: String(record.requesterId),
+      ownerId: String(record.ownerId),
+      createdAt:
+        typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
+          ? record.createdAt
+          : Date.now(),
+      messageId: record.messageId ? String(record.messageId) : null,
+      status: record.status || 'pending',
+    };
+    pr.requests[id] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  updatePrivateRoomRequestStatus(requestId, status, { immediate = true } = {}) {
+    const req = this.getPrivateRoomRequest(requestId);
+    if (!req) return null;
+    req.status = status;
+    if (immediate) this.save();
+    else this.markDirty();
+    return req;
+  }
+
+  removePrivateRoomRequest(requestId, { immediate = true } = {}) {
+    if (!requestId) return false;
+    const pr = this._ensurePrivateRooms();
+    const id = String(requestId);
+    if (!Object.prototype.hasOwnProperty.call(pr.requests, id)) return false;
+    delete pr.requests[id];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  getPrivateRoomPrompt(userId) {
+    if (!userId) return null;
+    const pr = this._ensurePrivateRooms();
+    return pr.prompts[String(userId)] || null;
+  }
+
+  setPrivateRoomPrompt(userId, { messageId, createdAt = Date.now() }, { immediate = true } = {}) {
+    if (!userId || !messageId) return null;
+    const pr = this._ensurePrivateRooms();
+    const uid = String(userId);
+    const entry = {
+      messageId: String(messageId),
+      createdAt:
+        typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : Date.now(),
+    };
+    pr.prompts[uid] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  removePrivateRoomPrompt(userId, { immediate = true } = {}) {
+    if (!userId) return false;
+    const pr = this._ensurePrivateRooms();
+    const uid = String(userId);
+    if (!Object.prototype.hasOwnProperty.call(pr.prompts, uid)) return false;
+    delete pr.prompts[uid];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  clearPrivateRoomsBatch({ roomIds = [], requestIds = [], promptUserIds = [] } = {}) {
+    const pr = this._ensurePrivateRooms();
+    let changed = false;
+    for (const cid of roomIds) {
+      if (Object.prototype.hasOwnProperty.call(pr.rooms, String(cid))) {
+        delete pr.rooms[String(cid)];
+        changed = true;
+      }
+    }
+    for (const rid of requestIds) {
+      if (Object.prototype.hasOwnProperty.call(pr.requests, String(rid))) {
+        delete pr.requests[String(rid)];
+        changed = true;
+      }
+    }
+    for (const uid of promptUserIds) {
+      if (Object.prototype.hasOwnProperty.call(pr.prompts, String(uid))) {
+        delete pr.prompts[String(uid)];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.save();
+    }
+    return changed;
+  }
 }
 
 const dbInstance = new DatabaseManager();
