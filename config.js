@@ -268,6 +268,17 @@ module.exports = {
     MOVE_ON_APPROVE: true,       // İstek onaylanınca istek gönderen lobideyse odaya taşı
   },
 
+  // Botun 7/24 Sabit Duracağı Ses Kanalı Yapılandırması
+  VOICE_STAY: {
+    ENABLED: process.env.VOICE_STAY_ENABLED !== 'false',
+    CHANNEL_ID: process.env.VOICE_STAY_CHANNEL_ID || '1574115652443316365',
+    SELF_DEAF: true,               // Kulaklık kapalı (yalnızca ses kanalında sessizce durur)
+    SELF_MUTE: true,               // Mikrofon kapalı (ses yayını yapmaz)
+    RECONNECT_DELAY_MS: 5000,      // Kopma/taşınma sonrası yeniden bağlanma gecikmesi (ms)
+    MAX_RECONNECT_DELAY_MS: 60000, // Art arda hatalarda en fazla bekleme süresi (ms)
+    WATCHDOG_INTERVAL_MS: 60000,   // 60 sn'de bir kanalda bağlı kalındığını doğrulayan güvenlik ağı
+  },
+
   // Özel Discord Emojileri
   EMOJIS: {
     KING: '<a:30489king:1559908124545253496>',
