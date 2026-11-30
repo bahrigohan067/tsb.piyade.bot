@@ -7,6 +7,7 @@ const { ensureEnglishRole, logLanguageStartupStats } = require('../utils/i18n');
 const { checkFeedbackChannelOnStartup } = require('../utils/feedbackManager');
 const { checkRegistrationEditLogChannelOnStartup } = require('../commands/kayitDuzenle');
 const activityTracker = require('../utils/activityTracker');
+const privateRoomManager = require('../utils/privateRoomManager');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -110,18 +111,23 @@ module.exports = {
             activityTracker.initForGuild(guild, client).catch((err) => {
               console.error('[OYUN ETKİNLİĞİ BAŞLATMA HATASI]:', err.message);
             });
+            privateRoomManager.initForGuild(guild, client).catch((err) => {
+              console.error('[ÖZEL ODA BAŞLATMA HATASI]:', err.message);
+            });
           }, 5000);
         } else {
           console.warn(`[SLASH KOMUTLAR] Guild ID (${config.GUILD_ID}) önbellekte bulunamadı. Genel (Global) olarak kaydediliyor...`);
           await deploySlashCommandsWithFallback(client.application.commands, commandsData, client);
           checkFeedbackChannelOnStartup(null).catch(() => {});
           checkRegistrationEditLogChannelOnStartup(null).catch(() => {});
+          privateRoomManager.validateConfigWithGuild(null);
         }
       } else {
         await deploySlashCommandsWithFallback(client.application.commands, commandsData, client);
         console.log(`[SLASH KOMUTLAR] ${commandsData.length} komut genel olarak kaydedildi.`);
         checkFeedbackChannelOnStartup(null).catch(() => {});
         checkRegistrationEditLogChannelOnStartup(null).catch(() => {});
+        privateRoomManager.validateConfigWithGuild(null);
       }
     } catch (err) {
       console.error('[SLASH KOMUTLAR] Komutlar yüklenirken hata oluştu:', err);

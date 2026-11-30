@@ -40,6 +40,7 @@ const {
 } = require('../utils/i18n');
 const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer');
 const activityTracker = require('../utils/activityTracker');
+const privateRoomManager = require('../utils/privateRoomManager');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -790,10 +791,20 @@ module.exports = {
         if (interaction.customId.startsWith(EDIT_REG_RETRY_PREFIX)) {
           return handleEditRetryButton(interaction);
         }
+
+        // [K] ÖZEL ODA SİSTEMİ BUTONLARI (pr_make:, pr_join:, pr_ok:, pr_no:)
+        if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
+          return privateRoomManager.handleButton(interaction);
+        }
       }
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
       if (interaction.isStringSelectMenu()) {
+        // Özel Oda seçme menüsü: pr_pick:<userId>
+        if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
+          return privateRoomManager.handleSelectMenu(interaction);
+        }
+
         // Yeni cinsiyet seçim menüsü: reg_gender:<mask>:<dil>
         if (interaction.customId.startsWith('reg_gender:')) {
           const parts = interaction.customId.split(':');
@@ -839,6 +850,11 @@ module.exports = {
         // [A2] Developer Kayıt Düzenleme Formu: ke_form:<hedefId>
         if (interaction.customId.startsWith(EDIT_REG_MODAL_PREFIX)) {
           return handleEditModalSubmit(interaction);
+        }
+
+        // [A3] Özel Oda Adı Formu: pr_name:<userId>
+        if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
+          return privateRoomManager.handleModalSubmit(interaction);
         }
 
         // [B] Yetkili Red Sebebi Formu Gönderimi
