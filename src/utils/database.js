@@ -74,12 +74,22 @@ class DatabaseManager {
         month: initialMonth,
         users: {},
       },
-      activityMeta: {                 // İlk duyuru, dönüş duyurusu, /oyun duyurusu, ses-rolü duyurusu ve son sıfırlanan ay bilgisi
+      activityVoice: {                // Yalnızca bu ayın ses kanalı toplam saniyesi (oturum geçmişi YOK)
+        month: initialMonth,
+        users: {},
+      },
+      activityMeta: {                 // İlk duyurular, genel aktarma anahtarı ve son sıfırlanan ay bilgisi
         announcedAt: null,
         returnAnnouncedAt: null,
         manualAnnouncedAt: null,
         voiceRoleAnnouncedAt: null,
+        voiceAnnouncedAt: null,
         lastResetMonth: initialMonth,
+        globalTransfer: {
+          enabled: true,
+          updatedAt: null,
+          updatedBy: null,
+        },
       },
       activityManual: {               // Mobil /oyun komutuyla bugün alınmış manuel aktiflik rolleri (00:00'da silinir; geçmiş DEĞİLDİR)
         day: initialDay,
@@ -90,6 +100,11 @@ class DatabaseManager {
         games: {},
       },
       siteRobloxClaims: {},           // Site Google üyelerinin Roblox hesabı sahiplenmeleri: { [robloxId]: { ownerRef, at } }
+      privateRooms: {                 // Özel Oda (Private Rooms) kalıcı kayıtları (rooms, requests, prompts)
+        rooms: {},
+        requests: {},
+        prompts: {},
+      },
     };
     this.init();
   }
@@ -201,9 +216,36 @@ class DatabaseManager {
           }
         }
 
+        // Ses kanalı aylık toplam saniye istatistiklerini yükle (oturum geçmişi olmadan)
+        const rawVoice =
+          parsed.activityVoice && typeof parsed.activityVoice === 'object'
+            ? parsed.activityVoice
+            : {};
+        const voiceMonth =
+          typeof rawVoice.month === 'string' && /^\d{4}-\d{2}$/.test(rawVoice.month)
+            ? rawVoice.month
+            : statsMonth;
+        const normalizedVoiceUsers = {};
+        if (rawVoice.users && typeof rawVoice.users === 'object') {
+          for (const [uid, rawSec] of Object.entries(rawVoice.users)) {
+            const sec = Math.floor(Number(rawSec));
+            if (uid && Number.isFinite(sec) && sec > 0) {
+              normalizedVoiceUsers[String(uid)] = sec;
+            }
+          }
+        }
+        const normalizedActivityVoice = {
+          month: voiceMonth,
+          users: normalizedVoiceUsers,
+        };
+
         const rawMeta =
           parsed.activityMeta && typeof parsed.activityMeta === 'object'
             ? parsed.activityMeta
+            : {};
+        const rawGlobalTransfer =
+          rawMeta.globalTransfer && typeof rawMeta.globalTransfer === 'object'
+            ? rawMeta.globalTransfer
             : {};
         const normalizedActivityMeta = {
           announcedAt:
@@ -222,10 +264,23 @@ class DatabaseManager {
             typeof rawMeta.voiceRoleAnnouncedAt === 'number' && Number.isFinite(rawMeta.voiceRoleAnnouncedAt)
               ? rawMeta.voiceRoleAnnouncedAt
               : null,
+          voiceAnnouncedAt:
+            typeof rawMeta.voiceAnnouncedAt === 'number' && Number.isFinite(rawMeta.voiceAnnouncedAt)
+              ? rawMeta.voiceAnnouncedAt
+              : null,
           lastResetMonth:
             typeof rawMeta.lastResetMonth === 'string' && /^\d{4}-\d{2}$/.test(rawMeta.lastResetMonth)
               ? rawMeta.lastResetMonth
               : statsMonth,
+          globalTransfer: {
+            enabled: rawGlobalTransfer.enabled !== false,
+            updatedAt:
+              typeof rawGlobalTransfer.updatedAt === 'number' &&
+              Number.isFinite(rawGlobalTransfer.updatedAt)
+                ? rawGlobalTransfer.updatedAt
+                : null,
+            updatedBy: rawGlobalTransfer.updatedBy ? String(rawGlobalTransfer.updatedBy) : null,
+          },
         };
 
         // Mobil /oyun komutuyla bugün alınmış manuel aktiflik rolleri (yalnızca geçerli aile işaretleri; boş kullanıcılar silinir)
@@ -300,6 +355,69 @@ class DatabaseManager {
           }
         }
 
+        // Özel Oda (privateRooms) kalıcı kayıtlarını doğrula ve yükle
+        const rawPrivateRooms =
+          parsed.privateRooms && typeof parsed.privateRooms === 'object' && !Array.isArray(parsed.privateRooms)
+            ? parsed.privateRooms
+            : {};
+        const normalizedPrRooms = {};
+        if (rawPrivateRooms.rooms && typeof rawPrivateRooms.rooms === 'object') {
+          for (const [chId, r] of Object.entries(rawPrivateRooms.rooms)) {
+            if (!r || typeof r !== 'object' || !r.ownerId) continue;
+            const cid = String(r.channelId || chId);
+            normalizedPrRooms[cid] = {
+              channelId: cid,
+              ownerId: String(r.ownerId),
+              name: typeof r.name === 'string' ? r.name : '',
+              createdAt:
+                typeof r.createdAt === 'number' && Number.isFinite(r.createdAt)
+                  ? r.createdAt
+                  : Date.now(),
+              approved: Array.isArray(r.approved)
+                ? [...new Set(r.approved.map(String).filter(Boolean))]
+                : [],
+            };
+          }
+        }
+        const normalizedPrRequests = {};
+        if (rawPrivateRooms.requests && typeof rawPrivateRooms.requests === 'object') {
+          for (const [reqId, rq] of Object.entries(rawPrivateRooms.requests)) {
+            if (!rq || typeof rq !== 'object' || !rq.channelId || !rq.requesterId || !rq.ownerId) continue;
+            const id = String(rq.id || reqId);
+            const allowedStatuses = ['pending', 'approved', 'rejected', 'expired'];
+            normalizedPrRequests[id] = {
+              id,
+              channelId: String(rq.channelId),
+              requesterId: String(rq.requesterId),
+              ownerId: String(rq.ownerId),
+              createdAt:
+                typeof rq.createdAt === 'number' && Number.isFinite(rq.createdAt)
+                  ? rq.createdAt
+                  : Date.now(),
+              messageId: rq.messageId ? String(rq.messageId) : null,
+              status: allowedStatuses.includes(rq.status) ? rq.status : 'pending',
+            };
+          }
+        }
+        const normalizedPrPrompts = {};
+        if (rawPrivateRooms.prompts && typeof rawPrivateRooms.prompts === 'object') {
+          for (const [uid, pr] of Object.entries(rawPrivateRooms.prompts)) {
+            if (!pr || typeof pr !== 'object' || !pr.messageId) continue;
+            normalizedPrPrompts[String(uid)] = {
+              messageId: String(pr.messageId),
+              createdAt:
+                typeof pr.createdAt === 'number' && Number.isFinite(pr.createdAt)
+                  ? pr.createdAt
+                  : Date.now(),
+            };
+          }
+        }
+        const normalizedPrivateRooms = {
+          rooms: normalizedPrRooms,
+          requests: normalizedPrRequests,
+          prompts: normalizedPrPrompts,
+        };
+
         // Yalnızca bilinen temel veri yapılarını koruyarak yükle (registrations/activeApplications içindeki tüm yeni alanlar dahil)
         this.data = {
           ...parsed,
@@ -326,10 +444,12 @@ class DatabaseManager {
             month: statsMonth,
             users: normalizedActivityUsers,
           },
+          activityVoice: normalizedActivityVoice,
           activityMeta: normalizedActivityMeta,
           activityManual: normalizedActivityManual,
           activityAllTime: normalizedActivityAllTime,
           siteRobloxClaims: normalizedSiteRobloxClaims,
+          privateRooms: normalizedPrivateRooms,
         };
         if ('userLang' in this.data) {
           delete this.data.userLang;
@@ -1917,6 +2037,10 @@ class DatabaseManager {
       delete this.data.activityStats.users[uid];
       changed = true;
     }
+    if (this.data.activityVoice?.users && Object.prototype.hasOwnProperty.call(this.data.activityVoice.users, uid)) {
+      delete this.data.activityVoice.users[uid];
+      changed = true;
+    }
     if (this.data.activityPrefs && Object.prototype.hasOwnProperty.call(this.data.activityPrefs, uid)) {
       delete this.data.activityPrefs[uid];
       changed = true;
@@ -1983,19 +2107,167 @@ class DatabaseManager {
       month: targetMonth,
       users: {},
     };
+    this.data.activityVoice = {
+      month: targetMonth,
+      users: {},
+    };
+    const meta = this._ensureActivityMeta(targetMonth);
+    meta.lastResetMonth = targetMonth;
+    this.save();
+    return targetMonth;
+  }
+
+  /**
+   * activityVoice nesnesini garanti altına alır (aylık ses kanalı toplam saniyeleri).
+   */
+  _ensureActivityVoice(defaultMonth = null) {
+    const fallbackMonth =
+      typeof defaultMonth === 'string' && /^\d{4}-\d{2}$/.test(defaultMonth)
+        ? defaultMonth
+        : this.data.activityStats?.month || getCurrentIstanbulMonth();
+    if (!this.data.activityVoice || typeof this.data.activityVoice !== 'object') {
+      this.data.activityVoice = { month: fallbackMonth, users: {} };
+    }
+    if (typeof this.data.activityVoice.month !== 'string' || !/^\d{4}-\d{2}$/.test(this.data.activityVoice.month)) {
+      this.data.activityVoice.month = fallbackMonth;
+    }
+    if (!this.data.activityVoice.users || typeof this.data.activityVoice.users !== 'object') {
+      this.data.activityVoice.users = {};
+    }
+    return this.data.activityVoice;
+  }
+
+  /**
+   * Kullanıcının bu ayki ses kanalı süresine saniye ekler (yalnızca toplam, oturum geçmişi yok).
+   */
+  addVoiceSeconds(userId, seconds, { immediate = false } = {}) {
+    if (!userId) return 0;
+    const sec = Math.floor(Number(seconds));
+    if (!Number.isFinite(sec) || sec <= 0) return 0;
+
+    const voiceData = this._ensureActivityVoice();
+    const uid = String(userId);
+    const prev = Math.floor(Number(voiceData.users[uid])) || 0;
+    const nextTotal = prev + sec;
+    voiceData.users[uid] = nextTotal;
+
+    if (immediate) {
+      this.save();
+    } else {
+      this.markDirty();
+    }
+    return nextTotal;
+  }
+
+  /**
+   * Kullanıcının bu ayki kayıtlı ses kanalı toplam saniyesini döndürür.
+   */
+  getUserVoiceStats(userId) {
+    const voiceData = this._ensureActivityVoice();
+    const month = voiceData.month || getCurrentIstanbulMonth();
+    if (!userId) return { month, seconds: 0 };
+    const raw = Math.floor(Number(voiceData.users[String(userId)]));
+    return {
+      month,
+      seconds: Number.isFinite(raw) && raw > 0 ? raw : 0,
+    };
+  }
+
+  getUserVoiceSeconds(userId) {
+    return this.getUserVoiceStats(userId).seconds;
+  }
+
+  /**
+   * Kullanıcının bu ayki ses kanalı süresini siler (ör. takip kapatıldığında).
+   */
+  clearUserVoiceStats(userId, { immediate = true } = {}) {
+    if (!userId || !this.data.activityVoice?.users) return false;
+    const uid = String(userId);
+    if (!Object.prototype.hasOwnProperty.call(this.data.activityVoice.users, uid)) {
+      return false;
+    }
+    delete this.data.activityVoice.users[uid];
+    if (immediate) {
+      this.save();
+    } else {
+      this.markDirty();
+    }
+    return true;
+  }
+
+  /**
+   * activityMeta nesnesini ve içindeki tüm alt alanları (globalTransfer dahil) garanti altına alır.
+   */
+  _ensureActivityMeta(fallbackMonth = null) {
+    const month =
+      typeof fallbackMonth === 'string' && /^\d{4}-\d{2}$/.test(fallbackMonth)
+        ? fallbackMonth
+        : this.data.activityStats?.month || getCurrentIstanbulMonth();
     if (!this.data.activityMeta || typeof this.data.activityMeta !== 'object') {
       this.data.activityMeta = {
         announcedAt: null,
         returnAnnouncedAt: null,
         manualAnnouncedAt: null,
         voiceRoleAnnouncedAt: null,
-        lastResetMonth: targetMonth,
+        voiceAnnouncedAt: null,
+        lastResetMonth: month,
+        globalTransfer: {
+          enabled: true,
+          updatedAt: null,
+          updatedBy: null,
+        },
       };
-    } else {
-      this.data.activityMeta.lastResetMonth = targetMonth;
     }
+    const meta = this.data.activityMeta;
+    if (!meta.globalTransfer || typeof meta.globalTransfer !== 'object') {
+      meta.globalTransfer = { enabled: true, updatedAt: null, updatedBy: null };
+    } else {
+      meta.globalTransfer = {
+        enabled: meta.globalTransfer.enabled !== false,
+        updatedAt:
+          typeof meta.globalTransfer.updatedAt === 'number' && Number.isFinite(meta.globalTransfer.updatedAt)
+            ? meta.globalTransfer.updatedAt
+            : null,
+        updatedBy: meta.globalTransfer.updatedBy ? String(meta.globalTransfer.updatedBy) : null,
+      };
+    }
+    if (meta.voiceAnnouncedAt === undefined) {
+      meta.voiceAnnouncedAt = null;
+    }
+    if (!meta.lastResetMonth) {
+      meta.lastResetMonth = month;
+    }
+    return meta;
+  }
+
+  /**
+   * Genel otomatik ses aktarma anahtarının kalıcı durumunu döndürür (varsayılan açık).
+   */
+  getGlobalTransferState() {
+    const meta = this._ensureActivityMeta();
+    return {
+      enabled: meta.globalTransfer.enabled !== false,
+      updatedAt: meta.globalTransfer.updatedAt,
+      updatedBy: meta.globalTransfer.updatedBy,
+    };
+  }
+
+  /**
+   * Genel otomatik ses aktarma anahtarını kalıcı olarak günceller ve atomik diske yazar.
+   */
+  setGlobalTransferState({ enabled, updatedBy = null, updatedAt = Date.now() } = {}) {
+    const meta = this._ensureActivityMeta();
+    const ts =
+      typeof updatedAt === 'number' && Number.isFinite(updatedAt) && updatedAt > 0
+        ? Math.floor(updatedAt)
+        : Date.now();
+    meta.globalTransfer = {
+      enabled: Boolean(enabled),
+      updatedAt: ts,
+      updatedBy: updatedBy ? String(updatedBy) : null,
+    };
     this.save();
-    return targetMonth;
+    return { ...meta.globalTransfer };
   }
 
   /**
@@ -2029,72 +2301,52 @@ class DatabaseManager {
     const meta = this.data.activityMeta && typeof this.data.activityMeta === 'object'
       ? this.data.activityMeta
       : {};
+    const gt =
+      meta.globalTransfer && typeof meta.globalTransfer === 'object'
+        ? meta.globalTransfer
+        : {};
     return {
       announcedAt: typeof meta.announcedAt === 'number' ? meta.announcedAt : null,
       returnAnnouncedAt: typeof meta.returnAnnouncedAt === 'number' ? meta.returnAnnouncedAt : null,
       manualAnnouncedAt: typeof meta.manualAnnouncedAt === 'number' ? meta.manualAnnouncedAt : null,
       voiceRoleAnnouncedAt: typeof meta.voiceRoleAnnouncedAt === 'number' ? meta.voiceRoleAnnouncedAt : null,
+      voiceAnnouncedAt: typeof meta.voiceAnnouncedAt === 'number' ? meta.voiceAnnouncedAt : null,
       lastResetMonth: meta.lastResetMonth || this.data.activityStats?.month || getCurrentIstanbulMonth(),
+      globalTransfer: {
+        enabled: gt.enabled !== false,
+        updatedAt: typeof gt.updatedAt === 'number' && Number.isFinite(gt.updatedAt) ? gt.updatedAt : null,
+        updatedBy: gt.updatedBy ? String(gt.updatedBy) : null,
+      },
     };
   }
 
   setActivityAnnounced(timestamp = Date.now()) {
-    if (!this.data.activityMeta || typeof this.data.activityMeta !== 'object') {
-      this.data.activityMeta = {
-        announcedAt: timestamp,
-        returnAnnouncedAt: null,
-        manualAnnouncedAt: null,
-        voiceRoleAnnouncedAt: null,
-        lastResetMonth: this.data.activityStats?.month || getCurrentIstanbulMonth(),
-      };
-    } else {
-      this.data.activityMeta.announcedAt = timestamp;
-    }
+    const meta = this._ensureActivityMeta();
+    meta.announcedAt = timestamp;
     this.save();
   }
 
   setActivityReturnAnnounced(timestamp = Date.now()) {
-    if (!this.data.activityMeta || typeof this.data.activityMeta !== 'object') {
-      this.data.activityMeta = {
-        announcedAt: null,
-        returnAnnouncedAt: timestamp,
-        manualAnnouncedAt: null,
-        voiceRoleAnnouncedAt: null,
-        lastResetMonth: this.data.activityStats?.month || getCurrentIstanbulMonth(),
-      };
-    } else {
-      this.data.activityMeta.returnAnnouncedAt = timestamp;
-    }
+    const meta = this._ensureActivityMeta();
+    meta.returnAnnouncedAt = timestamp;
     this.save();
   }
 
   setActivityManualAnnounced(timestamp = Date.now()) {
-    if (!this.data.activityMeta || typeof this.data.activityMeta !== 'object') {
-      this.data.activityMeta = {
-        announcedAt: null,
-        returnAnnouncedAt: null,
-        manualAnnouncedAt: timestamp,
-        voiceRoleAnnouncedAt: null,
-        lastResetMonth: this.data.activityStats?.month || getCurrentIstanbulMonth(),
-      };
-    } else {
-      this.data.activityMeta.manualAnnouncedAt = timestamp;
-    }
+    const meta = this._ensureActivityMeta();
+    meta.manualAnnouncedAt = timestamp;
     this.save();
   }
 
   setActivityVoiceRoleAnnounced(timestamp = Date.now()) {
-    if (!this.data.activityMeta || typeof this.data.activityMeta !== 'object') {
-      this.data.activityMeta = {
-        announcedAt: null,
-        returnAnnouncedAt: null,
-        manualAnnouncedAt: null,
-        voiceRoleAnnouncedAt: timestamp,
-        lastResetMonth: this.data.activityStats?.month || getCurrentIstanbulMonth(),
-      };
-    } else {
-      this.data.activityMeta.voiceRoleAnnouncedAt = timestamp;
-    }
+    const meta = this._ensureActivityMeta();
+    meta.voiceRoleAnnouncedAt = timestamp;
+    this.save();
+  }
+
+  setActivityVoiceAnnounced(timestamp = Date.now()) {
+    const meta = this._ensureActivityMeta();
+    meta.voiceAnnouncedAt = timestamp;
     this.save();
   }
 
@@ -2209,6 +2461,216 @@ class DatabaseManager {
       }
     }
     return { totalMarks, totalUsers };
+  }
+
+  // ==========================================
+  // ÖZEL ODA (PRIVATE ROOMS) BÖLÜMÜ
+  // ==========================================
+
+  _ensurePrivateRooms() {
+    if (
+      !this.data.privateRooms ||
+      typeof this.data.privateRooms !== 'object' ||
+      Array.isArray(this.data.privateRooms)
+    ) {
+      this.data.privateRooms = { rooms: {}, requests: {}, prompts: {} };
+    }
+    if (!this.data.privateRooms.rooms || typeof this.data.privateRooms.rooms !== 'object') {
+      this.data.privateRooms.rooms = {};
+    }
+    if (!this.data.privateRooms.requests || typeof this.data.privateRooms.requests !== 'object') {
+      this.data.privateRooms.requests = {};
+    }
+    if (!this.data.privateRooms.prompts || typeof this.data.privateRooms.prompts !== 'object') {
+      this.data.privateRooms.prompts = {};
+    }
+    return this.data.privateRooms;
+  }
+
+  getPrivateRoomsData() {
+    return this._ensurePrivateRooms();
+  }
+
+  isPrivateRoomChannel(channelId) {
+    if (!channelId) return false;
+    const pr = this._ensurePrivateRooms();
+    return Boolean(pr.rooms[String(channelId)]);
+  }
+
+  getPrivateRoom(channelId) {
+    if (!channelId) return null;
+    const pr = this._ensurePrivateRooms();
+    return pr.rooms[String(channelId)] || null;
+  }
+
+  getAllPrivateRooms() {
+    const pr = this._ensurePrivateRooms();
+    return Object.values(pr.rooms);
+  }
+
+  getPrivateRoomsByOwner(ownerId) {
+    if (!ownerId) return [];
+    const oid = String(ownerId);
+    return this.getAllPrivateRooms().filter((r) => String(r.ownerId) === oid);
+  }
+
+  setPrivateRoom(channelId, record, { immediate = true } = {}) {
+    if (!channelId || !record) return null;
+    const pr = this._ensurePrivateRooms();
+    const cid = String(channelId);
+    const entry = {
+      channelId: cid,
+      ownerId: String(record.ownerId),
+      name: String(record.name || ''),
+      createdAt:
+        typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
+          ? record.createdAt
+          : Date.now(),
+      approved: Array.isArray(record.approved)
+        ? [...new Set(record.approved.map(String).filter(Boolean))]
+        : [],
+    };
+    pr.rooms[cid] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  addPrivateRoomApproved(channelId, userId, { immediate = true } = {}) {
+    const room = this.getPrivateRoom(channelId);
+    if (!room || !userId) return false;
+    const uid = String(userId);
+    if (!Array.isArray(room.approved)) room.approved = [];
+    if (!room.approved.includes(uid)) {
+      room.approved.push(uid);
+      if (immediate) this.save();
+      else this.markDirty();
+      return true;
+    }
+    return false;
+  }
+
+  removePrivateRoom(channelId, { immediate = true } = {}) {
+    if (!channelId) return false;
+    const pr = this._ensurePrivateRooms();
+    const cid = String(channelId);
+    if (!Object.prototype.hasOwnProperty.call(pr.rooms, cid)) return false;
+    delete pr.rooms[cid];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  getPrivateRoomRequest(requestId) {
+    if (!requestId) return null;
+    const pr = this._ensurePrivateRooms();
+    return pr.requests[String(requestId)] || null;
+  }
+
+  getAllPrivateRoomRequests() {
+    const pr = this._ensurePrivateRooms();
+    return Object.values(pr.requests);
+  }
+
+  setPrivateRoomRequest(requestId, record, { immediate = true } = {}) {
+    if (!requestId || !record) return null;
+    const pr = this._ensurePrivateRooms();
+    const id = String(requestId);
+    const entry = {
+      id,
+      channelId: String(record.channelId),
+      requesterId: String(record.requesterId),
+      ownerId: String(record.ownerId),
+      createdAt:
+        typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
+          ? record.createdAt
+          : Date.now(),
+      messageId: record.messageId ? String(record.messageId) : null,
+      status: record.status || 'pending',
+    };
+    pr.requests[id] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  updatePrivateRoomRequestStatus(requestId, status, { immediate = true } = {}) {
+    const req = this.getPrivateRoomRequest(requestId);
+    if (!req) return null;
+    req.status = status;
+    if (immediate) this.save();
+    else this.markDirty();
+    return req;
+  }
+
+  removePrivateRoomRequest(requestId, { immediate = true } = {}) {
+    if (!requestId) return false;
+    const pr = this._ensurePrivateRooms();
+    const id = String(requestId);
+    if (!Object.prototype.hasOwnProperty.call(pr.requests, id)) return false;
+    delete pr.requests[id];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  getPrivateRoomPrompt(userId) {
+    if (!userId) return null;
+    const pr = this._ensurePrivateRooms();
+    return pr.prompts[String(userId)] || null;
+  }
+
+  setPrivateRoomPrompt(userId, { messageId, createdAt = Date.now() }, { immediate = true } = {}) {
+    if (!userId || !messageId) return null;
+    const pr = this._ensurePrivateRooms();
+    const uid = String(userId);
+    const entry = {
+      messageId: String(messageId),
+      createdAt:
+        typeof createdAt === 'number' && Number.isFinite(createdAt) ? createdAt : Date.now(),
+    };
+    pr.prompts[uid] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  removePrivateRoomPrompt(userId, { immediate = true } = {}) {
+    if (!userId) return false;
+    const pr = this._ensurePrivateRooms();
+    const uid = String(userId);
+    if (!Object.prototype.hasOwnProperty.call(pr.prompts, uid)) return false;
+    delete pr.prompts[uid];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  clearPrivateRoomsBatch({ roomIds = [], requestIds = [], promptUserIds = [] } = {}) {
+    const pr = this._ensurePrivateRooms();
+    let changed = false;
+    for (const cid of roomIds) {
+      if (Object.prototype.hasOwnProperty.call(pr.rooms, String(cid))) {
+        delete pr.rooms[String(cid)];
+        changed = true;
+      }
+    }
+    for (const rid of requestIds) {
+      if (Object.prototype.hasOwnProperty.call(pr.requests, String(rid))) {
+        delete pr.requests[String(rid)];
+        changed = true;
+      }
+    }
+    for (const uid of promptUserIds) {
+      if (Object.prototype.hasOwnProperty.call(pr.prompts, String(uid))) {
+        delete pr.prompts[String(uid)];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.save();
+    }
+    return changed;
   }
 }
 

@@ -470,12 +470,15 @@ test.beforeEach(() => {
   const curDay = database.getCurrentIstanbulDay();
   database.data.activityPrefs = {};
   database.data.activityStats = { month: curMonth, users: {} };
+  database.data.activityVoice = { month: curMonth, users: {} };
   database.data.activityMeta = {
     announcedAt: Date.now(),
     returnAnnouncedAt: Date.now(),
     manualAnnouncedAt: Date.now(),
     voiceRoleAnnouncedAt: Date.now(),
+    voiceAnnouncedAt: Date.now(),
     lastResetMonth: curMonth,
+    globalTransfer: { enabled: true, updatedAt: null, updatedBy: null },
   };
   database.data.activityManual = { day: curDay, users: {} };
   database.data.languagePrefs = {};
@@ -549,11 +552,13 @@ test('0. ZORUNLU Uçtan Uca Zincir: [presenceUpdate: "Roblox" / "Roblox Player"]
       aktivitemReply = p;
     },
   });
-  const embedDesc = aktivitemReply.embeds[0].toJSON().description;
-  assert.match(embedDesc, /🧱 \*\*Roblox\*\*/);
-  assert.equal(embedDesc.includes('Roblox (diğer)'), false);
-  assert.equal(embedDesc.includes('Roblox (oyun bilinmiyor)'), false);
-  assert.match(embedDesc, /1 dk/);
+  const summaryText = aktivitemReply.embeds
+    ? aktivitemReply.embeds[0].toJSON().description
+    : JSON.stringify(aktivitemReply.components.map((c) => c.toJSON()));
+  assert.match(summaryText, /🧱 \*\*Roblox\*\*/);
+  assert.equal(summaryText.includes('Roblox (diğer)'), false);
+  assert.equal(summaryText.includes('Roblox (oyun bilinmiyor)'), false);
+  assert.match(summaryText, /1 dk/);
 });
 
 // =========================================================================
@@ -1106,7 +1111,10 @@ test('7. Aylık sıfırlama aynı ayda veriyi silmez, ay dönümünde siler; /ak
     tracker,
     db: database,
   });
-  assert.match(emptySummary.embeds[0].toJSON().description, /Botun Gördüğü Etkinlik/);
+  const emptySummaryText = emptySummary.embeds
+    ? emptySummary.embeds[0].toJSON().description
+    : JSON.stringify(emptySummary.components.map((c) => c.toJSON()));
+  assert.match(emptySummaryText, /Botun Gördüğü Etkinlik/);
 
   // Kayıt paneli notu
   const regPanel = createRegisterPanel();
@@ -2100,7 +2108,9 @@ test('R14 & R15. Tek seferlik dönüş duyurusu (etiketsiz, hata durumunda tekra
     returnAnnouncedAt: null,
     manualAnnouncedAt: Date.now(),
     voiceRoleAnnouncedAt: Date.now(),
+    voiceAnnouncedAt: Date.now(),
     lastResetMonth: curMonth,
+    globalTransfer: { enabled: true, updatedAt: null, updatedBy: null },
   };
   database.save();
 

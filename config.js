@@ -247,6 +247,27 @@ module.exports = {
     SHOW_NAME: process.env.PROFILE_SHOW_NAME !== 'false',
   },
 
+  // Özel Oda (Private Rooms) Sistemi Yapılandırması
+  PRIVATE_ROOMS: {
+    LOBBY_CHANNEL_ID: '1576645331360284913',   // "🔒 ÖZEL ODA Oluşturma/Bekleme" ses kanalı
+    STAFF_ROLE_ID: '1568543109720317992',      // 🛡️| Yetkili rolü
+    COMMAND_CHANNEL_ID: '1559316204030533722', // Bot komut kanalı
+    NAME_FORMAT: '🔒 {name}',
+    NAME_MIN: 2,
+    NAME_MAX: 40,
+    MAX_ROOMS: 15,
+    MAX_ROOMS_PER_OWNER: 1,
+    TIMEZONE: 'Europe/Istanbul',
+    DELETE_HOUR: 3,              // Her gün 03:00 (Türkiye saati) otomatik temizlik
+    DELETE_WARNING_MIN: 10,      // Silmeden 10 dk önce oda sohbetine uyarı (02:50)
+    PROMPT_TTL_MIN: 10,          // Komut kanalındaki lobi mesajının ömrü (dk)
+    REQUEST_TTL_MIN: 15,         // Erişim isteğinin ömrü (dk)
+    PROMPT_COOLDOWN_SEC: 30,     // Lobiye tekrar girişte yeni mesaj atma bekleme süresi (sn)
+    REQUEST_COOLDOWN_SEC: 60,    // Aynı oda için tekrar erişim isteği bekleme süresi (sn)
+    MOVE_OWNER_ON_CREATE: true,  // Oda kurulunca sahip lobideyse yeni odaya taşı
+    MOVE_ON_APPROVE: true,       // İstek onaylanınca istek gönderen lobideyse odaya taşı
+  },
+
   // Özel Discord Emojileri
   EMOJIS: {
     KING: '<a:30489king:1559908124545253496>',

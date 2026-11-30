@@ -24,6 +24,19 @@ const RETURN_ONLY_FROM_GAME_CHANNELS = true;
 // Oyun bitince Salon 1'e otomatik dönüş özelliği genel açma/kapama anahtarı
 const RETURN_ENABLED = true;
 
+// Salon 1 (RETURN_CHANNEL_ID) kanal adındaki durum etiketi eşitleme sabitleri
+// (/ses-aktarma ile anahtar kapanınca "Kapalı 🔴", açılınca "Aktif 🟢" olarak güncellenir)
+const STATUS_NAME_ON = 'Aktif 🟢';
+const STATUS_NAME_OFF = 'Kapalı 🔴';
+const STATUS_NAME_SYNC = true;
+
+// Aylık ses kanalı süresi sayımı ayarları
+// Not: Sunucunun AFK kanalı (guild.afkChannelId) ve varsa özel oda bekleme kanalı
+// (config.PRIVATE_ROOMS.LOBBY_CHANNEL_ID) otomatik olarak hariç tutulur.
+const VOICE_STATS = {
+  EXCLUDE_CHANNEL_IDS: [],
+};
+
 // true iken otomatik Oyun Aktiflik Rolü yalnızca üye bir ses kanalındayken verilir.
 // false yapılırsa eski davranış (rol oyun onaylanınca, sesten bağımsız) aynen çalışır.
 const ROLE_REQUIRES_VOICE = true;
@@ -164,6 +177,9 @@ const TRANSFER_REASONS = Object.freeze({
   REARMED_AFTER_DISCONNECT: 'REARMED_AFTER_DISCONNECT',
   REARM_LIMIT_REACHED: 'REARM_LIMIT_REACHED',
   REARM_RATE_LIMITED: 'REARM_RATE_LIMITED',
+  // Genel otomatik ses aktarma anahtarı (/ses-aktarma) kapalı sebep kodları
+  GLOBAL_TRANSFER_OFF: 'GLOBAL_TRANSFER_OFF',
+  RETURN_SKIPPED_GLOBAL_OFF: 'RETURN_SKIPPED_GLOBAL_OFF',
 });
 
 // Hiçbir koşulda otomatik ses aktarımı yapılmayacak özel ses kanalları (ileride doldurulabilir)
@@ -1165,6 +1181,10 @@ const exportedConfig = {
   RETURN_CHANNEL_ID,
   RETURN_ONLY_FROM_GAME_CHANNELS,
   RETURN_ENABLED,
+  STATUS_NAME_ON,
+  STATUS_NAME_OFF,
+  STATUS_NAME_SYNC,
+  VOICE_STATS,
   ROLE_REQUIRES_VOICE,
   ROLE_REMOVE_ON_VOICE_LEAVE,
   REARM_AFTER_DISCONNECT,

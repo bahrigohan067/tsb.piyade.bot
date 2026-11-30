@@ -23,11 +23,42 @@ const {
   PermissionFlagsBits,
 } = require('discord.js');
 
+const config = require('../../config');
 const activityConfig = require('../../activity.config');
 const database = require('./database');
 const { resolveLang } = require('./i18n');
 
 const { TRANSFER_REASONS } = activityConfig;
+
+/**
+ * Salon 1 (RETURN_CHANNEL_ID) kanal adındaki durum ifadesini ("Aktif 🟢" / "Kapalı 🔴")
+ * hedef duruma göre hesaplar.
+ * - Kanal adında iki ifadeden biri geçiyorsa YALNIZCA onu değiştirir, geri kalan adı AYNEN korur.
+ * - Hiçbiri geçmiyorsa dokunmaz ({ matched: false, changed: false }).
+ */
+function computeSyncedChannelName(currentName, enabled, cfg = activityConfig) {
+  const name = typeof currentName === 'string' ? currentName : '';
+  if (cfg?.STATUS_NAME_SYNC === false) {
+    return { matched: false, changed: false, nextName: name, reason: 'SYNC_DISABLED' };
+  }
+  const tokenOn = typeof cfg?.STATUS_NAME_ON === 'string' && cfg.STATUS_NAME_ON
+    ? cfg.STATUS_NAME_ON
+    : activityConfig.STATUS_NAME_ON || 'Aktif 🟢';
+  const tokenOff = typeof cfg?.STATUS_NAME_OFF === 'string' && cfg.STATUS_NAME_OFF
+    ? cfg.STATUS_NAME_OFF
+    : activityConfig.STATUS_NAME_OFF || 'Kapalı 🔴';
+  const targetToken = enabled ? tokenOn : tokenOff;
+
+  if (name.includes(tokenOn)) {
+    const nextName = name.replace(tokenOn, targetToken);
+    return { matched: true, changed: nextName !== name, nextName, reason: null };
+  }
+  if (name.includes(tokenOff)) {
+    const nextName = name.replace(tokenOff, targetToken);
+    return { matched: true, changed: nextName !== name, nextName, reason: null };
+  }
+  return { matched: false, changed: false, nextName: name, reason: 'PATTERN_NOT_FOUND' };
+}
 
 // =========================================================================
 // 1. SAF NORMALİZASYON VE OYUN EŞLEŞTİRME FONKSİYONLARI (Test Edilebilir)
@@ -623,6 +654,22 @@ class ActivityTracker {
     // Sadece şu an oyun oynayan (veya onay/bekleme aşamasındaki) üyeler; bitince silinir
     this.sessions = new Map();
 
+    // Aylık ses kanalı süresi takibi için bellekteki aktif ses oturumları: Map<userId, { channelId, since, lastCountedAt }>
+    this.voiceSessions = new Map();
+
+    // Salon 1 (RETURN_CHANNEL_ID) durum adı eşitleme kuyruğu/birleştirme durumu (10 dk'da 2 ad değiştirme sınırına karşı)
+    this._nameSyncDesiredEnabled = null;
+    this._nameSyncRunning = false;
+    this._nameSyncRetryTimer = null;
+    this._nameSyncGuild = null;
+    this.returnChannelNameSyncStatus = {
+      ok: true,
+      reason: null,
+      lastSyncedAt: null,
+      lastError: null,
+      pendingRetryAt: null,
+    };
+
     // Üye başına en fazla 1 aktif geri sayım: Map<userId, { token, trigger, gameId, fromChannelId, targetChannelId, displayGameName, message, timer }>
     this.activeCountdowns = new Map();
 
@@ -758,6 +805,549 @@ class ActivityTracker {
     const tz = this.config.MANUAL_TIMEZONE || activityConfig.MANUAL_TIMEZONE || 'Europe/Istanbul';
     const fn = this.config.getNextMidnightMsInTimeZone || activityConfig.getNextMidnightMsInTimeZone;
     return fn(this.now(), tz);
+  }
+
+  /**
+   * Genel oyuna göre otomatik ses aktarma anahtarının kalıcı durumunu döndürür (varsayılan açık).
+   */
+  getGlobalTransferState() {
+    if (typeof this.db?.getGlobalTransferState === 'function') {
+      return this.db.getGlobalTransferState();
+    }
+    const gt = this.db?.data?.activityMeta?.globalTransfer;
+    if (gt && typeof gt === 'object') {
+      return {
+        enabled: gt.enabled !== false,
+        updatedAt: typeof gt.updatedAt === 'number' ? gt.updatedAt : null,
+        updatedBy: gt.updatedBy ? String(gt.updatedBy) : null,
+      };
+    }
+    return { enabled: true, updatedAt: null, updatedBy: null };
+  }
+
+  /**
+   * Oyuna göre otomatik ses aktarmanın genel olarak açık olup olmadığını döndürür (varsayılan true).
+   */
+  isGlobalTransferEnabled() {
+    return this.getGlobalTransferState().enabled !== false;
+  }
+
+  /**
+   * /ses-aktarma ile genel otomatik ses aktarma anahtarını açar veya kapatır.
+   * - Kapatıldığında: bekleyen TÜM geri sayımlar iptal edilir (mesaj güncellenip 5 sn sonra silinir, hak TÜKETİLMEZ),
+   *   bekleyen ses-girişi/yeniden-silahlanma zamanlayıcıları temizlenir, Salon 1 adı "Kapalı 🔴" yapılır.
+   * - Açıldığında: o an sesteki üyelerin mevcut oturum hakları tüketilmiş sayılır (sürpriz taşıma yok);
+   *   ses dışındakilerin hakkı korunur; kimse hemen taşınmaz; Salon 1 adı "Aktif 🟢" yapılır.
+   */
+  async setGlobalTransferEnabled(enabled, { updatedBy = null, guild = this.guild } = {}) {
+    const targetEnabled = Boolean(enabled);
+    const prevState = this.getGlobalTransferState();
+    const prevEnabled = prevState.enabled !== false;
+    const activeGuild = guild || this.guild;
+
+    if (targetEnabled === prevEnabled) {
+      return {
+        changed: false,
+        enabled: prevEnabled,
+        cancelledCount: 0,
+        state: prevState,
+        nameSyncResult: null,
+      };
+    }
+
+    const now = this.now();
+    const nextState =
+      typeof this.db?.setGlobalTransferState === 'function'
+        ? this.db.setGlobalTransferState({
+            enabled: targetEnabled,
+            updatedBy,
+            updatedAt: now,
+          })
+        : { enabled: targetEnabled, updatedAt: now, updatedBy: updatedBy ? String(updatedBy) : null };
+
+    let cancelledCount = 0;
+
+    if (!targetEnabled) {
+      // 1. Bekleyen TÜM geri sayımları iptal et (hak TÜKETİLMEZ; mesaj güncellenip 5 sn sonra silinir)
+      const editPromises = [];
+      for (const [uid, entry] of Array.from(this.activeCountdowns.entries())) {
+        if (entry.timer) {
+          this._clearTimeout(entry.timer);
+          entry.timer = null;
+        }
+        this.activeCountdowns.delete(uid);
+        cancelledCount += 1;
+
+        this.recordDecision(uid, {
+          trigger: entry.trigger,
+          result: 'cancelled',
+          reason: TRANSFER_REASONS.GLOBAL_TRANSFER_OFF,
+          game: entry.displayGameName,
+          fromChannelId: entry.fromChannelId,
+          toChannelId: entry.targetChannelId,
+        });
+
+        const msgRef = entry.message;
+        if (msgRef && typeof msgRef.edit === 'function') {
+          const userLang = resolveLang(uid);
+          const pausedText =
+            userLang === 'en'
+              ? '⏸️ Automatic voice transfer has been turned off by administrators.'
+              : '⏸️ Otomatik aktarma yöneticiler tarafından kapatıldı.';
+          editPromises.push(
+            msgRef
+              .edit({
+                content: pausedText,
+                components: [],
+                allowedMentions: { parse: [] },
+              })
+              .catch(() => {})
+          );
+        }
+
+        if (msgRef && typeof msgRef.delete === 'function') {
+          const delTimer = this._setTimeout(() => {
+            this.pendingDeleteTimers.delete(delTimer);
+            msgRef.delete().catch(() => {});
+          }, 5000);
+          delTimer?.unref?.();
+          this.pendingDeleteTimers.add(delTimer);
+        }
+      }
+
+      // 2. Bekleyen tüm ses-girişi debounce ve yeniden silahlanma zamanlayıcılarını temizle
+      for (const timer of this.voiceDebounceTimers.values()) {
+        this._clearTimeout(timer);
+      }
+      this.voiceDebounceTimers.clear();
+      for (const timer of this.rearmRetryTimers.values()) {
+        this._clearTimeout(timer);
+      }
+      this.rearmRetryTimers.clear();
+      for (const session of this.sessions.values()) {
+        this._clearTimer(session, 'voiceJoinTimer');
+      }
+
+      if (editPromises.length > 0) {
+        await Promise.allSettled(editPromises);
+      }
+    } else {
+      // Açılırken sürpriz taşıma olmasın (bot yeniden başlama kuralıyla AYNI):
+      // O an ses kanalında olan üyelerin mevcut oturum hakları tüketilmiş sayılır;
+      // ses dışındakilerin hakkı korunur (sonradan sese girerse aktarılır). Kimse taşınmaz.
+      for (const [uid, session] of this.sessions.entries()) {
+        if (!session || !session.confirmed) continue;
+        const member = activeGuild?.members?.cache?.get?.(uid) || null;
+        const currentChannelId =
+          member?.voice?.channelId || activeGuild?.voiceStates?.cache?.get?.(uid)?.channelId || null;
+        if (currentChannelId) {
+          const curState = this._getSessionMoveState(session);
+          if (curState === 'unspent') {
+            const targetIds = this.getRawConfiguredChannelIds(session.gameId);
+            const nextMoveState = targetIds.includes(String(currentChannelId)) ? 'inTarget' : 'moved';
+            this._setSessionMoveState(session, nextMoveState);
+          }
+        }
+      }
+    }
+
+    // 3. Salon 1 durum adını eşitle (hata/rate-limit komutu çökertmez)
+    const nameSyncResult = await this.syncReturnChannelStatusName(activeGuild, targetEnabled);
+
+    return {
+      changed: true,
+      enabled: targetEnabled,
+      cancelledCount,
+      state: nextState,
+      nameSyncResult,
+    };
+  }
+
+  /**
+   * Salon 1 (RETURN_CHANNEL_ID) kanal adını globalTransfer durumuna göre eşitler ("Aktif 🟢" <-> "Kapalı 🔴").
+   * - Birden fazla hızlı değişikliği birleştirir (yalnızca son hedef durum uygulanır).
+   * - 429 hız sınırında Retry-After kadar bekleyip yeniden dener.
+   * - Kanal yoksa, izin yoksa veya ad kalıbı uyuşmuyorsa dokunmaz, tek satır uyarı yazar, çökmez.
+   */
+  async syncReturnChannelStatusName(guild = this.guild, enabled = this.isGlobalTransferEnabled()) {
+    if (this.config.STATUS_NAME_SYNC === false) {
+      this.returnChannelNameSyncStatus = {
+        ok: true,
+        reason: 'SYNC_DISABLED',
+        lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+        lastError: null,
+        pendingRetryAt: null,
+      };
+      return { ok: true, skipped: true, reason: 'SYNC_DISABLED' };
+    }
+
+    const activeGuild = guild || this.guild;
+    this._nameSyncDesiredEnabled = Boolean(enabled);
+    this._nameSyncGuild = activeGuild;
+
+    // 429 bekleme zamanlayıcısı zaten aktifse yeni isteği birleştir (zamanlayıcı uyanınca son hedef uygulanır)
+    if (this._nameSyncRetryTimer) {
+      return {
+        ok: false,
+        coalesced: true,
+        reason: 'RATE_LIMITED',
+        pendingRetryAt: this.returnChannelNameSyncStatus?.pendingRetryAt || null,
+      };
+    }
+
+    // Zaten bir ad güncellemesi sürüyorsa birleştir (döngü bitince son hedef uygulanır)
+    if (this._nameSyncRunning) {
+      return { ok: true, coalesced: true, reason: 'IN_FLIGHT' };
+    }
+
+    return this._drainReturnChannelNameSync();
+  }
+
+  async _drainReturnChannelNameSync() {
+    if (this._nameSyncRunning) {
+      return { ok: true, coalesced: true, reason: 'IN_FLIGHT' };
+    }
+    this._nameSyncRunning = true;
+    let lastResult = { ok: true, changed: false };
+
+    try {
+      while (this._nameSyncDesiredEnabled !== null) {
+        const targetEnabled = this._nameSyncDesiredEnabled;
+        this._nameSyncDesiredEnabled = null;
+        const activeGuild = this._nameSyncGuild || this.guild;
+
+        const retId = this.config.RETURN_CHANNEL_ID ? String(this.config.RETURN_CHANNEL_ID) : null;
+        if (!retId || !activeGuild) {
+          this.returnChannelNameSyncStatus = {
+            ok: false,
+            reason: 'CHANNEL_NOT_FOUND',
+            lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+            lastError: 'Salon 1 kanalı veya sunucu bulunamadı',
+            pendingRetryAt: null,
+          };
+          this.logErrorThrottled(
+            'name_sync:no_channel',
+            `[SALON 1 AD EŞİTLEME UYARI] RETURN_CHANNEL_ID (${retId || 'tanımsız'}) bulunamadı; kanal adı güncellenemedi.`
+          );
+          lastResult = { ok: false, reason: 'CHANNEL_NOT_FOUND' };
+          continue;
+        }
+
+        const retChannel = activeGuild.channels?.cache?.get?.(retId) || null;
+        if (!retChannel) {
+          this.returnChannelNameSyncStatus = {
+            ok: false,
+            reason: 'CHANNEL_NOT_FOUND',
+            lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+            lastError: 'Salon 1 kanalı sunucuda bulunamadı',
+            pendingRetryAt: null,
+          };
+          this.logErrorThrottled(
+            'name_sync:no_channel',
+            `[SALON 1 AD EŞİTLEME UYARI] Salon 1 kanalı (${retId}) sunucuda bulunamadı; kanal adı güncellenemedi.`
+          );
+          lastResult = { ok: false, reason: 'CHANNEL_NOT_FOUND' };
+          continue;
+        }
+
+        const botMember = activeGuild.members?.me || null;
+        let hasManageChannels = true;
+        if (botMember && typeof retChannel.permissionsFor === 'function') {
+          const perms = retChannel.permissionsFor(botMember);
+          if (perms && typeof perms.has === 'function' && !perms.has(PermissionFlagsBits.ManageChannels)) {
+            hasManageChannels = false;
+          }
+        } else if (botMember?.permissions?.has && !botMember.permissions.has(PermissionFlagsBits.ManageChannels)) {
+          hasManageChannels = false;
+        }
+
+        if (!hasManageChannels || typeof retChannel.setName !== 'function') {
+          this.returnChannelNameSyncStatus = {
+            ok: false,
+            reason: 'MISSING_MANAGE_CHANNELS',
+            lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+            lastError: 'Kanalları Yönet (ManageChannels) izni eksik',
+            pendingRetryAt: null,
+          };
+          this.logErrorThrottled(
+            'name_sync:no_perm',
+            `[SALON 1 AD EŞİTLEME UYARI] Salon 1 (${retId}) için 'Kanalları Yönet' (ManageChannels) izni eksik; kanal adı güncellenemedi.`
+          );
+          lastResult = { ok: false, reason: 'MISSING_MANAGE_CHANNELS' };
+          continue;
+        }
+
+        const computed = computeSyncedChannelName(retChannel.name, targetEnabled, this.config);
+        if (!computed.matched) {
+          this.returnChannelNameSyncStatus = {
+            ok: false,
+            reason: computed.reason || 'PATTERN_NOT_FOUND',
+            lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+            lastError: "Kanal adında 'Aktif 🟢' veya 'Kapalı 🔴' ifadesi bulunamadı",
+            pendingRetryAt: null,
+          };
+          this.logErrorThrottled(
+            'name_sync:pattern_missing',
+            `[SALON 1 AD EŞİTLEME UYARI] Salon 1 (${retId}) kanal adında durum ifadesi bulunamadı; ada dokunulmadı.`
+          );
+          lastResult = { ok: false, changed: false, reason: 'PATTERN_NOT_FOUND' };
+          continue;
+        }
+
+        if (!computed.changed) {
+          this.returnChannelNameSyncStatus = {
+            ok: true,
+            reason: null,
+            lastSyncedAt: this.now(),
+            lastError: null,
+            pendingRetryAt: null,
+          };
+          lastResult = { ok: true, changed: false, nextName: computed.nextName };
+          continue;
+        }
+
+        try {
+          await retChannel.setName(
+            computed.nextName,
+            targetEnabled
+              ? 'Otomatik ses aktarma açıldı (/ses-aktarma)'
+              : 'Otomatik ses aktarma kapatıldı (/ses-aktarma)'
+          );
+          this.returnChannelNameSyncStatus = {
+            ok: true,
+            reason: null,
+            lastSyncedAt: this.now(),
+            lastError: null,
+            pendingRetryAt: null,
+          };
+          lastResult = { ok: true, changed: true, nextName: computed.nextName };
+        } catch (err) {
+          const code = err?.code || err?.status;
+          const msg = String(err?.message || '');
+          const isRateLimit = code === 429 || /rate limit|429/i.test(msg);
+
+          if (isRateLimit) {
+            const retryMs =
+              Number(err?.retryAfter) ||
+              (Number(err?.data?.retry_after) ? Number(err.data.retry_after) * 1000 : 0) ||
+              60000;
+            const waitMs = Math.max(10, Math.floor(retryMs));
+            // Son hedefi koru; süre dolunca yeni hedefler de dahil birleştirerek tekrar dene
+            if (this._nameSyncDesiredEnabled === null) {
+              this._nameSyncDesiredEnabled = targetEnabled;
+            }
+            const retryAt = this.now() + waitMs;
+            this.returnChannelNameSyncStatus = {
+              ok: false,
+              reason: 'RATE_LIMITED',
+              lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+              lastError: `Hız sınırı (429), ${Math.ceil(waitMs / 1000)} sn sonra tekrar denenecek`,
+              pendingRetryAt: retryAt,
+            };
+            this.logErrorThrottled(
+              'name_sync:429',
+              `[SALON 1 AD EŞİTLEME UYARI] Discord kanal adı hız sınırına (429) takıldı; ${Math.ceil(waitMs / 1000)} sn sonra yeniden denenecek.`
+            );
+
+            if (this._nameSyncRetryTimer) {
+              this._clearTimeout(this._nameSyncRetryTimer);
+            }
+            this._nameSyncRetryTimer = this._setTimeout(() => {
+              this._nameSyncRetryTimer = null;
+              this._drainReturnChannelNameSync().catch(() => {});
+            }, waitMs);
+            this._nameSyncRetryTimer?.unref?.();
+
+            lastResult = { ok: false, reason: 'RATE_LIMITED', retryMs: waitMs };
+            break;
+          }
+
+          this.returnChannelNameSyncStatus = {
+            ok: false,
+            reason: code === 50013 || code === 50001 ? 'MISSING_MANAGE_CHANNELS' : 'SET_NAME_FAILED',
+            lastSyncedAt: this.returnChannelNameSyncStatus?.lastSyncedAt || null,
+            lastError: msg || String(code || 'bilinmeyen hata'),
+            pendingRetryAt: null,
+          };
+          this.logErrorThrottled(
+            `name_sync:err:${code || 'other'}`,
+            `[SALON 1 AD EŞİTLEME UYARI] Salon 1 kanal adı güncellenemedi (${code || msg || 'bilinmeyen hata'}).`
+          );
+          lastResult = { ok: false, reason: this.returnChannelNameSyncStatus.reason, error: msg };
+        }
+      }
+    } finally {
+      this._nameSyncRunning = false;
+    }
+
+    return lastResult;
+  }
+
+  /**
+   * Belirtilen ses/sahne kanalının aylık ses süresi sayımına dahil edilip edilmeyeceğini belirler.
+   * Hariç tutulanlar: AFK kanalı, özel oda bekleme kanalı (varsa), VOICE_STATS.EXCLUDE_CHANNEL_IDS.
+   */
+  isVoiceChannelCountedForStats(guild, channelId, channel = null) {
+    if (!channelId) return false;
+    const cid = String(channelId);
+    const activeGuild = guild || this.guild;
+
+    // 1. Sunucunun AFK kanalı hariç
+    if (activeGuild?.afkChannelId && String(activeGuild.afkChannelId) === cid) {
+      return false;
+    }
+
+    // 2. Özel oda bekleme (lobi) kanalı tanımlıysa hariç
+    const privateLobbyId = config.PRIVATE_ROOMS?.LOBBY_CHANNEL_ID;
+    if (privateLobbyId && String(privateLobbyId) === cid) {
+      return false;
+    }
+
+    // 3. activity.config.js VOICE_STATS.EXCLUDE_CHANNEL_IDS listesindekiler hariç
+    const excludedIds = Array.isArray(this.config.VOICE_STATS?.EXCLUDE_CHANNEL_IDS)
+      ? this.config.VOICE_STATS.EXCLUDE_CHANNEL_IDS
+      : Array.isArray(activityConfig.VOICE_STATS?.EXCLUDE_CHANNEL_IDS)
+        ? activityConfig.VOICE_STATS.EXCLUDE_CHANNEL_IDS
+        : [];
+    if (excludedIds.some((id) => String(id) === cid)) {
+      return false;
+    }
+
+    // 4. Kanal nesnesi biliniyorsa yalnızca ses (GuildVoice) ve sahne (GuildStageVoice) kanalları sayılır
+    const ch = channel || activeGuild?.channels?.cache?.get?.(cid) || null;
+    if (ch && ch.type !== undefined && ch.type !== null) {
+      return ch.type === ChannelType.GuildVoice || ch.type === ChannelType.GuildStageVoice;
+    }
+
+    return true;
+  }
+
+  /**
+   * Tek bir aktif ses oturumunun lastCountedAt anından upToMs anına kadar geçen süresini
+   * activityVoice içine ekler (oturum geçmişi tutulmaz, çift sayım olmaz).
+   */
+  _flushVoiceSessionElapsed(userId, vs, upToMs, { monthOverride = null } = {}) {
+    if (!userId || !vs || typeof vs.lastCountedAt !== 'number') return 0;
+    const uid = String(userId);
+    const endMs = Math.max(vs.lastCountedAt, Number(upToMs) || vs.lastCountedAt);
+    const rawDeltaSec = Math.floor((endMs - vs.lastCountedAt) / 1000);
+    if (rawDeltaSec <= 0) return 0;
+
+    // Tam saniye ilerlet (kesirli milisaniyeyi koru, çift sayım ve kayıp olmasın)
+    const nextCountedAt = vs.lastCountedAt + rawDeltaSec * 1000;
+    vs.lastCountedAt = nextCountedAt;
+
+    if (!this.getPrefs(uid).tracking) {
+      return 0;
+    }
+
+    // Aylık üst tavan (ses süresi ay başından beri geçen gerçek süreyi aşamaz)
+    const elapsedMonthFn =
+      this.config.getElapsedSecondsInCurrentIstanbulMonth ||
+      activityConfig.getElapsedSecondsInCurrentIstanbulMonth;
+    const effectiveMonth =
+      typeof monthOverride === 'string' && /^\d{4}-\d{2}$/.test(monthOverride) ? monthOverride : null;
+    const elapsedMonthSec = elapsedMonthFn(endMs, effectiveMonth);
+    const savedSec =
+      typeof this.db?.getUserVoiceSeconds === 'function' ? this.db.getUserVoiceSeconds(uid) : 0;
+    const allowedHeadroom = Math.max(0, elapsedMonthSec - savedSec);
+    const deltaSec = Math.min(rawDeltaSec, allowedHeadroom);
+
+    if (deltaSec > 0 && typeof this.db?.addVoiceSeconds === 'function') {
+      this.db.addVoiceSeconds(uid, deltaSec, { immediate: false });
+    }
+    return deltaSec;
+  }
+
+  /**
+   * Bellekteki tüm aktif ses oturumlarının geçen saniyelerini activityVoice içine aktarır.
+   */
+  _flushAllVoiceSessions(nowMs = this.now()) {
+    let totalAdded = 0;
+    for (const [uid, vs] of this.voiceSessions.entries()) {
+      totalAdded += this._flushVoiceSessionElapsed(uid, vs, nowMs);
+    }
+    return totalAdded;
+  }
+
+  /**
+   * voiceStateUpdate kanal değişimlerinde aylık ses süresini kesintisiz yönetir:
+   * - Sayılan -> Sayılan (bot taşımaları dahil): kanal ID güncellenir, sayaç aynı saniye kesintisiz sürer.
+   * - Sayılan -> Sayılmayan / Çıkış: geçen süre hemen eklenir, diske yazılır, oturum kapanır.
+   * - Sayılmayan / Yok -> Sayılan: takip açıksa oturum başlar.
+   */
+  _handleVoiceTimeStateChange(userId, guild, oldChannelId, newChannelId, oldChannel = null, newChannel = null) {
+    const uid = String(userId);
+    const now = this.now();
+    const existing = this.voiceSessions.get(uid) || null;
+    const newCounted = Boolean(
+      newChannelId && this.isVoiceChannelCountedForStats(guild, newChannelId, newChannel)
+    );
+
+    if (!this.getPrefs(uid).tracking) {
+      if (existing) {
+        this.voiceSessions.delete(uid);
+      }
+      return;
+    }
+
+    if (existing && newCounted) {
+      // Sayılan -> Sayılan geçiş (botun kendi aktarması / Salon 1'e dönüşü dahil):
+      // lastCountedAt sıfırlanmaz, düşme veya çift sayım olmadan aynı saniye kesintisiz devam eder.
+      existing.channelId = String(newChannelId);
+      return;
+    }
+
+    if (existing && !newCounted) {
+      // Sayılan -> Çıkış veya sayılmayan kanal (AFK / lobi / hariç): son süreyi hemen yaz ve durdur
+      this._flushVoiceSessionElapsed(uid, existing, now);
+      this.voiceSessions.delete(uid);
+      this.db.flushDirty();
+      return;
+    }
+
+    if (!existing && newCounted) {
+      // Yok veya sayılmayan kanal -> Sayılan kanal: yeni ses oturumu başlat
+      this.voiceSessions.set(uid, {
+        channelId: String(newChannelId),
+        since: now,
+        lastCountedAt: now,
+      });
+    }
+  }
+
+  /**
+   * Kullanıcının bu ayki toplam ses süresini (kayıtlı + canlı sayılan ses oturumu) döndürür.
+   */
+  getLiveVoiceInfo(userId) {
+    const uid = String(userId || '');
+    if (!uid || !this.getPrefs(uid).tracking) {
+      return { inCountedVoice: false, unsavedSec: 0, savedSeconds: 0, totalSeconds: 0 };
+    }
+    const savedSeconds =
+      typeof this.db?.getUserVoiceSeconds === 'function' ? this.db.getUserVoiceSeconds(uid) : 0;
+    const vs = this.voiceSessions.get(uid);
+    if (!vs) {
+      return { inCountedVoice: false, unsavedSec: 0, savedSeconds, totalSeconds: savedSeconds };
+    }
+
+    const now = this.now();
+    let unsavedSec = Math.max(0, Math.floor((now - vs.lastCountedAt) / 1000));
+    const elapsedMonthFn =
+      this.config.getElapsedSecondsInCurrentIstanbulMonth ||
+      activityConfig.getElapsedSecondsInCurrentIstanbulMonth;
+    const elapsedMonthSec = elapsedMonthFn(now, null);
+    const allowedHeadroom = Math.max(0, elapsedMonthSec - savedSeconds);
+    if (unsavedSec > allowedHeadroom) {
+      unsavedSec = allowedHeadroom;
+    }
+
+    return {
+      inCountedVoice: true,
+      unsavedSec,
+      savedSeconds,
+      totalSeconds: savedSeconds + unsavedSec,
+    };
   }
 
   /**
@@ -1259,11 +1849,15 @@ class ActivityTracker {
       this.checkDurationHealth(this.now());
     }
 
-    // 3. Sistem ilk kez çalışıyorsa tek seferlik iki dilli duyurular (genel + oyun bitişi + mobil /oyun + ses-rolü)
+    // 3. Sistem ilk kez çalışıyorsa tek seferlik iki dilli duyurular (genel + oyun bitişi + mobil /oyun + ses-rolü + ses süresi)
     await this.checkOneTimeAnnouncement(guild);
     await this.checkOneTimeReturnAnnouncement(guild);
     await this.checkOneTimeManualAnnouncement(guild);
     await this.checkOneTimeVoiceRoleAnnouncement(guild);
+    await this.checkOneTimeVoiceAnnouncement(guild);
+
+    // 3b. Salon 1 durum adını kalıcı globalTransfer durumuyla açılışta eşitle (uyuşmuyorsa düzelt)
+    await this.syncReturnChannelStatusName(guild, this.isGlobalTransferEnabled());
 
     // 4. Önbellekteki mevcut presence'lerden oturumları kur (üyeleri fetch ETME, açılışta taşıma YAPMA)
     let seededCount = 0;
@@ -1327,6 +1921,26 @@ class ActivityTracker {
           this.ensureActivityRole(member, session, {
             reason: 'Açılışta aktif oyun rolü senkronizasyonu',
             syncOtherFamilies: false,
+          });
+        }
+      }
+    }
+
+    // 4a. Önbellekteki mevcut ses kanalı üyeleri için ses süresi oturumlarını AÇILIŞ ANINDAN başlat (geçmişe dönük ekleme yok)
+    const voiceStatesCache = guild?.voiceStates?.cache;
+    if (voiceStatesCache) {
+      for (const [userId, vs] of voiceStatesCache) {
+        const uid = String(userId);
+        if (!vs?.channelId) continue;
+        const member = vs.member || guild.members?.cache?.get?.(uid) || null;
+        if (member?.user?.bot) continue;
+        if (!this.getPrefs(uid).tracking) continue;
+        if (!this.isVoiceChannelCountedForStats(guild, vs.channelId, vs.channel)) continue;
+        if (!this.voiceSessions.has(uid)) {
+          this.voiceSessions.set(uid, {
+            channelId: String(vs.channelId),
+            since: now,
+            lastCountedAt: now,
           });
         }
       }
@@ -2290,6 +2904,18 @@ class ActivityTracker {
     const uid = String(userId || '');
     if (!uid) return { moved: false };
 
+    // 0. Genel /ses-aktarma anahtarı kapalıysa oyun bitişi Salon 1'e dönüş YAPILMAZ
+    if (!this.isGlobalTransferEnabled()) {
+      const liveVoice = member?.voice || guild?.voiceStates?.cache?.get?.(uid) || null;
+      return this.recordDecision(uid, {
+        trigger,
+        result: 'skipped',
+        reason: TRANSFER_REASONS.RETURN_SKIPPED_GLOBAL_OFF,
+        game: displayGameName,
+        fromChannelId: liveVoice?.channelId ? String(liveVoice.channelId) : null,
+      });
+    }
+
     // 1. Genel özellik anahtarı ve kullanıcı tercihleri (tracking + autoMove + returnToLobby)
     const prefs = this.getPrefs(uid);
     if (
@@ -2337,7 +2963,18 @@ class ActivityTracker {
       return { moved: false, alreadyInReturnChannel: true };
     }
 
-    // 4. Yalnızca yönetilen oyun kanallarındakiler Salon 1'e aktarılır (RETURN_ONLY_FROM_GAME_CHANNELS)
+    // 4. Özel oda lobisi veya dinamik özel odalardan Salon 1'e çekim ASLA yapılmaz
+    if (this.isPrivateRoomOrLobby(currentChannelId)) {
+      return this.recordDecision(uid, {
+        trigger,
+        result: 'skipped',
+        reason: TRANSFER_REASONS.RETURN_SKIPPED_NOT_GAME_CHANNEL,
+        game: displayGameName,
+        fromChannelId: currentChannelId,
+      });
+    }
+
+    // 4b. Yalnızca yönetilen oyun kanallarındakiler Salon 1'e aktarılır (RETURN_ONLY_FROM_GAME_CHANNELS)
     if (this.config.RETURN_ONLY_FROM_GAME_CHANNELS !== false) {
       const managedIds =
         typeof this.config.getManagedGameChannelIds === 'function'
@@ -2759,11 +3396,30 @@ class ActivityTracker {
   // 6. TEK MERKEZİ SES KANALI AKTARIM KARAR FONKSİYONU (evaluateTransfer)
   // =========================================================================
 
+  /**
+   * Kanalın Özel Oda lobisi veya açık bir dinamik özel oda olup olmadığını kontrol eder.
+   */
+  isPrivateRoomOrLobby(channelId) {
+    if (!channelId) return false;
+    const cid = String(channelId);
+    const lobbyId = config.PRIVATE_ROOMS?.LOBBY_CHANNEL_ID;
+    if (lobbyId && String(lobbyId) === cid) return true;
+    if (typeof this.db?.isPrivateRoomChannel === 'function' && this.db.isPrivateRoomChannel(cid)) {
+      return true;
+    }
+    return false;
+  }
+
   isChannelBlockedForMove(guild, channel) {
     if (!channel) return true;
-    if (guild?.afkChannelId && String(channel.id) === String(guild.afkChannelId)) return true;
+    const cid = String(channel.id);
+    if (guild?.afkChannelId && cid === String(guild.afkChannelId)) return true;
     if (channel.type === ChannelType.GuildStageVoice) return true;
-    if (Array.isArray(this.config.NO_MOVE_CHANNEL_IDS) && this.config.NO_MOVE_CHANNEL_IDS.includes(String(channel.id))) {
+    if (Array.isArray(this.config.NO_MOVE_CHANNEL_IDS) && this.config.NO_MOVE_CHANNEL_IDS.includes(cid)) {
+      return true;
+    }
+    // Özel oda lobisi ve tüm dinamik özel odalar otomatik ses aktarmadan muaftır (EXCLUDED_CHANNEL)
+    if (this.isPrivateRoomOrLobby(cid)) {
       return true;
     }
     return false;
@@ -2831,6 +3487,33 @@ class ActivityTracker {
           reason: TRANSFER_REASONS.TRACKING_OFF,
         });
       }
+
+      // ADIM 1b: Genel /ses-aktarma anahtarı kapalıysa hiçbir tetikleyicide aktarma/geri sayım YAPILMAZ;
+      // ancak üye sesteyken onaylı oyunu varsa aktiflik rolü normal şekilde verilir.
+      if (!this.isGlobalTransferEnabled()) {
+        const existingSess = this.sessions.get(uid);
+        const curVoice = member?.voice || guild?.voiceStates?.cache?.get?.(uid) || null;
+        const curChId = curVoice?.channelId ? String(curVoice.channelId) : null;
+        if (
+          member &&
+          existingSess &&
+          existingSess.confirmed &&
+          existingSess.currentlyDetectedGameId === existingSess.gameId
+        ) {
+          this.ensureActivityRole(member, existingSess, {
+            reason: 'Ses kanalında aktif oyun rolü',
+            syncOtherFamilies: true,
+          });
+        }
+        return this.recordDecision(uid, {
+          trigger,
+          result: 'skipped',
+          reason: TRANSFER_REASONS.GLOBAL_TRANSFER_OFF,
+          game: existingSess?.gameId ? this.getGameLabel(existingSess.gameId) : null,
+          fromChannelId: curChId,
+        });
+      }
+
       if (!prefs.autoMove) {
         // Takip açık ama otomatik aktarma kapalıysa ve üye şu an sesteyken onaylı oyunu varsa rolünü yine de ver
         const existingSess = this.sessions.get(uid);
@@ -3376,7 +4059,20 @@ class ActivityTracker {
       return;
     }
 
-    // 4. Takip veya otomatik aktarma kapatıldıysa
+    // 4. Genel /ses-aktarma anahtarı veya kullanıcı tercihleri kapatıldıysa
+    if (!this.isGlobalTransferEnabled()) {
+      await deleteMsg();
+      this.recordDecision(uid, {
+        trigger: entry.trigger,
+        result: 'skipped',
+        reason: TRANSFER_REASONS.GLOBAL_TRANSFER_OFF,
+        game: entry.displayGameName,
+        fromChannelId: liveChannelId,
+        toChannelId: entry.targetChannelId,
+      });
+      return;
+    }
+
     const prefs = this.getPrefs(uid);
     if (!prefs.tracking || !prefs.autoMove) {
       await deleteMsg();
@@ -3646,7 +4342,6 @@ class ActivityTracker {
    * - Ses kanalına giriş veya kanal değişiminde VOICE_DEBOUNCE_SEC (3 sn) debounce ile evaluateTransfer çağırır.
    */
   handleVoiceStateUpdate(oldState, newState) {
-    if (!this.isPresenceIntentAvailable()) return;
     const member = newState?.member || oldState?.member;
     const userId = newState?.id || oldState?.id || member?.id;
     if (!userId || member?.user?.bot) return;
@@ -3658,6 +4353,19 @@ class ActivityTracker {
 
     // Aynı kanaldaki mute/deaf/stream/video değişimlerini YOK SAY
     if (oldChannelId === newChannelId) return;
+
+    // Aylık ses kanalı süresi sayımı: botun kendi taşımaları dahil her kanal değişiminde kesintisiz çalışır
+    // (Presence Intent kapalı olsa bile ses süresi sayımı normal çalışır)
+    this._handleVoiceTimeStateChange(
+      uid,
+      guild,
+      oldChannelId,
+      newChannelId,
+      oldState?.channel || null,
+      newState?.channel || null
+    );
+
+    if (!this.isPresenceIntentAvailable()) return;
 
     this.counters.voiceChangesReceived += 1;
 
@@ -3704,28 +4412,38 @@ class ActivityTracker {
         // Sesten düşme sonrası yeniden silahlanma (rearm): yalnızca 'moved' veya 'inTarget' durumundaysa ('cancelled' ASLA yeniden silahlanmaz)
         const prefs = this.getPrefs(uid);
         if (prefs.tracking && prefs.autoMove && this.config.REARM_AFTER_DISCONNECT !== false) {
-          const curState = this._getSessionMoveState(session);
-          if (curState === 'moved' || curState === 'inTarget') {
-            const maxRearms = Math.max(0, Number(this.config.REARM_MAX_PER_SESSION ?? 3));
-            const usedRearms = Number(session.rearmCount) || 0;
-            if (usedRearms < maxRearms) {
-              session.rearmCount = usedRearms + 1;
-              this._setSessionMoveState(session, 'unspent');
-              this.recordDecision(uid, {
-                trigger: 'voice-disconnect',
-                result: 'rearmed',
-                reason: TRANSFER_REASONS.REARMED_AFTER_DISCONNECT,
-                game: this.getGameLabel(session.gameId),
-                fromChannelId: oldChannelId,
-              });
-            } else {
-              this.recordDecision(uid, {
-                trigger: 'voice-disconnect',
-                result: 'skipped',
-                reason: TRANSFER_REASONS.REARM_LIMIT_REACHED,
-                game: this.getGameLabel(session.gameId),
-                fromChannelId: oldChannelId,
-              });
+          if (!this.isGlobalTransferEnabled()) {
+            this.recordDecision(uid, {
+              trigger: 'voice-disconnect',
+              result: 'skipped',
+              reason: TRANSFER_REASONS.GLOBAL_TRANSFER_OFF,
+              game: this.getGameLabel(session.gameId),
+              fromChannelId: oldChannelId,
+            });
+          } else {
+            const curState = this._getSessionMoveState(session);
+            if (curState === 'moved' || curState === 'inTarget') {
+              const maxRearms = Math.max(0, Number(this.config.REARM_MAX_PER_SESSION ?? 3));
+              const usedRearms = Number(session.rearmCount) || 0;
+              if (usedRearms < maxRearms) {
+                session.rearmCount = usedRearms + 1;
+                this._setSessionMoveState(session, 'unspent');
+                this.recordDecision(uid, {
+                  trigger: 'voice-disconnect',
+                  result: 'rearmed',
+                  reason: TRANSFER_REASONS.REARMED_AFTER_DISCONNECT,
+                  game: this.getGameLabel(session.gameId),
+                  fromChannelId: oldChannelId,
+                });
+              } else {
+                this.recordDecision(uid, {
+                  trigger: 'voice-disconnect',
+                  result: 'skipped',
+                  reason: TRANSFER_REASONS.REARM_LIMIT_REACHED,
+                  game: this.getGameLabel(session.gameId),
+                  fromChannelId: oldChannelId,
+                });
+              }
             }
           }
         }
@@ -4070,7 +4788,11 @@ class ActivityTracker {
     // Ay dönümü gerçekleştiyse (ileri yönde: storedMonth < currentMonth) önce sınırda eski/yeni ayı böl
     const currentMonth = this.db.getCurrentIstanbulMonth(new Date(now));
     const storedMonth = this.db.data.activityStats?.month;
-    if (storedMonth && currentMonth && storedMonth < currentMonth) {
+    const storedVoiceMonth = this.db.data.activityVoice?.month || storedMonth;
+    if (
+      (storedMonth && currentMonth && storedMonth < currentMonth) ||
+      (storedVoiceMonth && currentMonth && storedVoiceMonth < currentMonth)
+    ) {
       this._rolloverMonthAtBoundary(now, currentMonth);
       if (this.guild) {
         this._sendMonthlyResetAnnouncement(this.guild).catch(() => {});
@@ -4078,6 +4800,7 @@ class ActivityTracker {
     }
 
     this._flushSessionsList(this.sessions.values(), now);
+    this._flushAllVoiceSessions(now);
     this.checkDurationHealth(now);
     return this.db.flushDirty();
   }
@@ -4145,7 +4868,7 @@ class ActivityTracker {
       }
     }
 
-    // 2. Eski ayı arşivle ve yeni ayın boş istatistik haritasını aç
+    // 2. Eski ayı arşivle ve yeni ayın boş oyun + ses istatistik haritalarını aç
     this.db.resetActivityStatsForMonth(currentMonth);
 
     // 3. Yeni ay için kullanıcı saatlerini en az ay başlangıcına çek ve sınırdan sonraki süreyi YENİ aya işle
@@ -4171,6 +4894,16 @@ class ActivityTracker {
       }
     }
 
+    // 3b. Ay dönümünde sesteki üyelerin sayacı yeni ayda tam 00:00:00 sınırından devam eder (geçmiş ayın payı eklenmez)
+    for (const [uid, vs] of this.voiceSessions.entries()) {
+      if (!vs) continue;
+      const startInNewMonth = Math.max(vs.lastCountedAt || newMonthStartMs, newMonthStartMs);
+      vs.lastCountedAt = startInNewMonth;
+      if (nowMs > startInNewMonth) {
+        this._flushVoiceSessionElapsed(uid, vs, nowMs, { monthOverride: currentMonth });
+      }
+    }
+
     this.db.flushDirty();
     return { newMonthStartMs };
   }
@@ -4181,8 +4914,8 @@ class ActivityTracker {
       await cmdChannel
         .send({
           content:
-            '🗓️ Yeni ay, yeni rekorlar! Aylık oyun aktivite süreleri sıfırlandı. `/aktivitem` ile bu ayki sürene bakabilirsin 🎮\n' +
-            'A new month begins! Monthly game activity times have been reset. Check yours with `/activity` 🎮',
+            '🗓️ Yeni ay, yeni rekorlar! Aylık oyun ve ses süreleri sıfırlandı. `/aktivitem` ile bu ayki sürene bakabilirsin 🎮\n' +
+            'A new month begins! Monthly game and voice durations have been reset. Check yours with `/activity` 🎮',
           allowedMentions: { parse: [] },
         })
         .catch(() => {});
@@ -4191,7 +4924,7 @@ class ActivityTracker {
 
   /**
    * Europe/Istanbul saatine göre ay değiştiyse yarım kalan oturumları ay sınırında bölerek
-   * tüm aylık süreleri sıfırlar ve duyuru gönderir.
+   * tüm aylık oyun ve ses sürelerini sıfırlar ve duyuru gönderir.
    */
   async checkMonthlyReset(guild = this.guild, nowDate = new Date(this.now())) {
     const effectiveNowMs = nowDate instanceof Date && Number.isFinite(nowDate.getTime())
@@ -4199,8 +4932,9 @@ class ActivityTracker {
       : this.now();
     const currentMonth = this.db.getCurrentIstanbulMonth(new Date(effectiveNowMs));
     const storedMonth = this.db.data.activityStats?.month;
+    const storedVoiceMonth = this.db.data.activityVoice?.month || storedMonth;
 
-    if (storedMonth === currentMonth) {
+    if (storedMonth === currentMonth && storedVoiceMonth === currentMonth) {
       return { reset: false, month: currentMonth };
     }
 
@@ -4355,8 +5089,45 @@ class ActivityTracker {
   }
 
   /**
+   * Aylık ses kanalı süresi sayımı özelliği ilk kez çalıştığında
+   * (activityMeta.voiceAnnouncedAt boşsa) tek seferlik iki dilli duyuru gönderir.
+   */
+  async checkOneTimeVoiceAnnouncement(guild = this.guild) {
+    const meta = this.db.getActivityMeta();
+    if (meta.voiceAnnouncedAt) return { announced: false };
+
+    const cmdChannel = guild?.channels?.cache?.get?.(this.config.COMMAND_CHANNEL_ID) || null;
+    if (!cmdChannel || typeof cmdChannel.send !== 'function') {
+      this.logErrorThrottled(
+        'voice_time_announce:no_channel',
+        '[OYUN ETKİNLİĞİ DUYURU] Ses süresi yenilik duyurusu için komut kanalı bulunamadı; daha sonra tekrar denenecek.'
+      );
+      return { announced: false, reason: 'no_channel' };
+    }
+
+    const message =
+      "🔊 Yenilik: /aktivitem artık bu ay ses kanallarında geçirdiğin toplam süreyi de gösterir. Süreler her ay sıfırlanır. İstemiyorsan ⚙️ Ayarlarım'dan etkinlik takibini kapatabilirsin.\n" +
+      '🔊 New: /activity now also shows the total time you have spent in voice channels this month. Durations reset every month. You can turn off activity tracking in ⚙️ My Settings anytime.';
+
+    try {
+      await cmdChannel.send({
+        content: message,
+        allowedMentions: { parse: [] },
+      });
+      this.db.setActivityVoiceAnnounced(this.now());
+      return { announced: true };
+    } catch (err) {
+      this.logErrorThrottled(
+        'voice_time_announce:send_failed',
+        `[OYUN ETKİNLİĞİ DUYURU] Ses süresi yenilik duyurusu gönderilemedi (${err?.code || err?.message || 'bilinmeyen hata'}); daha sonra tekrar denenecek.`
+      );
+      return { announced: false, reason: 'send_failed' };
+    }
+  }
+
+  /**
    * Kullanıcı takibi kapattığında: tüm zamanlayıcıları/geri sayımları iptal et,
-   * karar izini sil, 4 aktiflik rolünü hemen al, bu ayki süreleri sil ve bellekten temizle.
+   * karar izini sil, 4 aktiflik rolünü hemen al, bu ayki oyun ve ses sürelerini sil ve bellekten temizle.
    */
   async disableTrackingForUser(userId, member = null) {
     const uid = String(userId);
@@ -4369,6 +5140,7 @@ class ActivityTracker {
     this.memberFetchLastAt.delete(uid);
     this.endingSessions.delete(uid);
     this.userLastAccountedSec.delete(uid);
+    this.voiceSessions.delete(uid);
 
     const session = this.sessions.get(uid);
     if (session) {
@@ -4376,7 +5148,11 @@ class ActivityTracker {
       this.sessions.delete(uid);
     }
 
-    this.db.clearUserActivityStats(uid, { immediate: true });
+    this.db.clearUserActivityStats(uid, { immediate: false });
+    if (typeof this.db.clearUserVoiceStats === 'function') {
+      this.db.clearUserVoiceStats(uid, { immediate: false });
+    }
+    this.db.flushDirty();
 
     const targetMember = member || this.guild?.members?.cache?.get?.(uid) || null;
     if (targetMember) {
@@ -4385,13 +5161,30 @@ class ActivityTracker {
   }
 
   /**
-   * Kullanıcı takibi yeniden açtığında, o an zaten oyun oynuyorsa algılamayı başlatır.
+   * Kullanıcı takibi yeniden açtığında, o an zaten oyun oynuyorsa algılamayı
+   * ve sayılan bir ses kanalındaysa ses süresi sayımını başlatır.
    */
   enableTrackingForUser(userId, member = null) {
-    if (!this.isPresenceIntentAvailable()) return;
     const uid = String(userId);
     const guild = member?.guild || this.guild;
     const liveMember = member || guild?.members?.cache?.get?.(uid) || null;
+
+    // Sayılan bir ses kanalındaysa ses süresi sayımını şimdi başlat
+    const liveVoice = liveMember?.voice || guild?.voiceStates?.cache?.get?.(uid) || null;
+    if (
+      liveVoice?.channelId &&
+      !this.voiceSessions.has(uid) &&
+      this.isVoiceChannelCountedForStats(guild, liveVoice.channelId, liveVoice.channel || null)
+    ) {
+      const now = this.now();
+      this.voiceSessions.set(uid, {
+        channelId: String(liveVoice.channelId),
+        since: now,
+        lastCountedAt: now,
+      });
+    }
+
+    if (!this.isPresenceIntentAvailable()) return;
     const presence = liveMember?.presence || guild?.presences?.cache?.get?.(uid) || null;
     if (!presence) return;
 
@@ -4419,6 +5212,7 @@ class ActivityTracker {
     this.memberFetchLastAt.delete(uid);
     this.endingSessions.delete(uid);
     this.userLastAccountedSec.delete(uid);
+    this.voiceSessions.delete(uid);
     for (const key of Array.from(this.manualCleanupRetryCounts.keys())) {
       if (key.startsWith(`${uid}:`)) {
         this.manualCleanupRetryCounts.delete(key);
@@ -4468,7 +5262,14 @@ class ActivityTracker {
       this._unsubscribeDbSave = null;
     }
 
-    // Aktif oturumların son sürelerini işle ve zamanlayıcıları kapat
+    if (this._nameSyncRetryTimer) {
+      this._clearTimeout(this._nameSyncRetryTimer);
+      this._nameSyncRetryTimer = null;
+    }
+    this._nameSyncDesiredEnabled = null;
+    this._nameSyncRunning = false;
+
+    // Aktif oyun ve ses oturumlarının son sürelerini işle ve zamanlayıcıları kapat
     const now = this.now();
     for (const session of this.sessions.values()) {
       if (session.confirmed && session.gameId) {
@@ -4478,6 +5279,9 @@ class ActivityTracker {
       this._clearSessionTimers(session);
     }
     this.sessions.clear();
+
+    this._flushAllVoiceSessions(now);
+    this.voiceSessions.clear();
 
     // Bekleyen geri sayım mesajlarını silmeye çalış
     const deletePromises = [];
@@ -4544,5 +5348,6 @@ defaultTracker.classifyPresence = classifyPresence;
 defaultTracker.getPlayingActivitiesSignature = getPlayingActivitiesSignature;
 defaultTracker.diagnosePresence = diagnosePresence;
 defaultTracker.selectTargetVoiceChannel = selectTargetVoiceChannel;
+defaultTracker.computeSyncedChannelName = computeSyncedChannelName;
 
 module.exports = defaultTracker;

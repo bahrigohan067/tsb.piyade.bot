@@ -5,6 +5,7 @@ const path = require('path');
 const config = require('./config');
 const database = require('./src/utils/database');
 const activityTracker = require('./src/utils/activityTracker');
+const privateRoomManager = require('./src/utils/privateRoomManager');
 
 /**
  * Discord Bot Intent listesini oluşturur.
@@ -164,6 +165,12 @@ if (require.main === module) {
       await activityTracker.shutdown();
     } catch (err) {
       console.error('[KAPANIŞ HATASI] activityTracker.shutdown:', err.message);
+    }
+
+    try {
+      privateRoomManager.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] privateRoomManager.shutdown:', err.message);
     }
 
     try {
