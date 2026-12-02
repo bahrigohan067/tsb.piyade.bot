@@ -849,6 +849,9 @@ test('V17. 🧪 TR/EN metinleri, ⚙️ Ayarlarım, 🛠️ Sistem Durumu ayarla
   const logger = { log: (m) => logs.push(String(m)), warn: (m) => logs.push(String(m)), error: () => {} };
 
   // 1) Tek seferlik duyuru: hata durumunda işaretlenmez, sonra gönderilir ve ikinci kez gitmez
+  database.data.activityStats.month = '2026-11';
+  database.data.activityVoice.month = '2026-11';
+  database.data.activityMeta.lastResetMonth = '2026-11';
   database.data.activityMeta.voiceRoleAnnouncedAt = null;
   database.save();
 

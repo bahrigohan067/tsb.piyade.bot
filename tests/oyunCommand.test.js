@@ -905,6 +905,9 @@ test('4. Gece 00:00 (Europe/Istanbul) temizliği: 23:59:59 bekleme, 00:00 silme,
   const env = createMockGuild();
 
   database.data.activityManual = { day: '2026-11-22', users: {} };
+  database.data.activityStats.month = '2026-11';
+  database.data.activityVoice.month = '2026-11';
+  database.data.activityMeta.lastResetMonth = '2026-11';
   database.save();
 
   const tracker = new ActivityTracker({
@@ -1055,6 +1058,9 @@ test('5. Kalıcılık (activityManual + manualAnnouncedAt), tek seferlik etikets
   assert.equal(database.hasManualActivityRole('888777666555', 'minecraft'), true);
 
   // 2) Tek seferlik duyuru: hata olursa işaretlenmez, sonra gönderilince işaretlenir ve tekrar gitmez
+  database.data.activityStats.month = '2026-11';
+  database.data.activityVoice.month = '2026-11';
+  database.data.activityMeta.lastResetMonth = '2026-11';
   database.data.activityMeta.manualAnnouncedAt = null;
   database.save();
 
