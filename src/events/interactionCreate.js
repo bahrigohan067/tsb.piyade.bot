@@ -41,6 +41,7 @@ const {
 const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer');
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
+const aiManager = require('../ai/aiManager');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -795,6 +796,11 @@ module.exports = {
         // [K] ÖZEL ODA SİSTEMİ BUTONLARI (pr_make:, pr_join:, pr_ok:, pr_no:)
         if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
           return privateRoomManager.handleButton(interaction);
+        }
+
+        // [L] PİYADE AI SİSTEMİ BUTONLARI (ai_start, ai_info, ai_consent:, ai_reset:, ai_end:, ai_report:)
+        if (aiManager.isCustomId(interaction.customId)) {
+          return aiManager.handleButton(interaction);
         }
       }
 

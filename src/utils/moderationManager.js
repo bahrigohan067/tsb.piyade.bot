@@ -222,6 +222,11 @@ async function moderateMessage(message) {
   if (!message || !message.guild || !message.author || message.author.bot) return;
   if (message.channelId === config.CHANNELS.PROFANITY_LOG) return;
 
+  // Kayıtlı Piyade AI özel alt başlıkları küfür filtresi taramasından muaftır (AI kendi güvenlik katmanıyla çalışır)
+  if (config.AI?.EXEMPT_FROM_PROFANITY_FILTER !== false && database.isAiThread(message.channelId)) {
+    return;
+  }
+
   const content = message.content;
   if (!content || content.trim().length === 0) return;
 

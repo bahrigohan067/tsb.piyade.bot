@@ -1,5 +1,7 @@
 const { Events, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const config = require('../../config');
+const database = require('../utils/database');
+const aiManager = require('../ai/aiManager');
 const { moderateMessage } = require('../utils/moderationManager');
 const { handleMediaChannel } = require('../utils/mediaChannelManager');
 const {
@@ -13,6 +15,19 @@ module.exports = {
   async execute(message) {
     // Botların mesajlarını ve DM'leri yoksay
     if (message.author.bot || !message.guild) return;
+
+    // 0a. Kayıtlı Piyade AI özel sohbet alt başlıkları (kilit, medya, !temizle ve küfür filtresini bozmaz)
+    if (database.isAiThread(message.channelId)) {
+      if (config.AI?.EXEMPT_FROM_PROFANITY_FILTER === false) {
+        moderateMessage(message).catch((err) =>
+          console.error('[KÜFÜR FİLTRESİ HATASI]:', err.message)
+        );
+      }
+      await aiManager.handleMessageCreate(message).catch((err) => {
+        console.error('[PİYADE AI MESAJ HATASI]:', err.message);
+      });
+      return;
+    }
 
     // 0. Kilitli Kanal Denetimi (Kanal kilitliyse ve 3 yetkili rolden biri yoksa mesajı anında sil)
     try {
