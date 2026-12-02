@@ -105,6 +105,33 @@ class DatabaseManager {
         requests: {},
         prompts: {},
       },
+      ai: {                           // Piyade AI kalıcı kayıtları (SOHBET İÇERİĞİ ASLA SAKLANMAZ)
+        settings: {
+          enabled: null,              // null = config.AI.ENABLED varsayılanı
+          imageEnabled: null,         // null = config.AI.IMAGE_ENABLED (false)
+          updatedAt: null,
+          updatedBy: null,
+        },
+        threads: {},                  // { [threadId]: { threadId, ownerId, createdAt, lastActiveAt, messageCount } }
+        consents: {},                 // { [userId]: { version, at } }
+        bans: {},                     // { [userId]: { until: number|null, strikes, updatedAt } }
+        dailyCounters: {              // Kimliksiz günlük sayaçlar (Europe/Istanbul 00:00'da sıfırlanır)
+          day: initialDay,
+          requests: 0,
+          tokens: 0,
+          images: 0,
+          errors: 0,
+          refusals: 0,
+          rateLimited: 0,
+          violations: 0,
+          secretSanitized: 0,
+        },
+        knowledgeMeta: {
+          version: null,
+          chunkCount: 0,
+          updatedAt: null,
+        },
+      },
     };
     this.init();
   }
@@ -418,6 +445,114 @@ class DatabaseManager {
           prompts: normalizedPrPrompts,
         };
 
+        // Piyade AI (ai) kalıcı kayıtlarını doğrula ve yükle (sohbet içeriği kesinlikle saklanmaz)
+        const rawAi =
+          parsed.ai && typeof parsed.ai === 'object' && !Array.isArray(parsed.ai)
+            ? parsed.ai
+            : {};
+        const rawAiSettings =
+          rawAi.settings && typeof rawAi.settings === 'object' ? rawAi.settings : {};
+        const normalizedAiThreads = {};
+        if (rawAi.threads && typeof rawAi.threads === 'object') {
+          for (const [tid, t] of Object.entries(rawAi.threads)) {
+            if (!t || typeof t !== 'object' || !t.ownerId) continue;
+            const threadId = String(t.threadId || tid);
+            normalizedAiThreads[threadId] = {
+              threadId,
+              ownerId: String(t.ownerId),
+              createdAt:
+                typeof t.createdAt === 'number' && Number.isFinite(t.createdAt)
+                  ? t.createdAt
+                  : Date.now(),
+              lastActiveAt:
+                typeof t.lastActiveAt === 'number' && Number.isFinite(t.lastActiveAt)
+                  ? t.lastActiveAt
+                  : Date.now(),
+              messageCount:
+                typeof t.messageCount === 'number' && Number.isFinite(t.messageCount) && t.messageCount >= 0
+                  ? Math.floor(t.messageCount)
+                  : 0,
+            };
+          }
+        }
+        const normalizedAiConsents = {};
+        if (rawAi.consents && typeof rawAi.consents === 'object') {
+          for (const [uid, c] of Object.entries(rawAi.consents)) {
+            if (!c || typeof c !== 'object' || !c.version) continue;
+            normalizedAiConsents[String(uid)] = {
+              version: String(c.version),
+              at: typeof c.at === 'number' && Number.isFinite(c.at) ? c.at : Date.now(),
+            };
+          }
+        }
+        const normalizedAiBans = {};
+        if (rawAi.bans && typeof rawAi.bans === 'object') {
+          for (const [uid, b] of Object.entries(rawAi.bans)) {
+            if (!b || typeof b !== 'object') continue;
+            const until =
+              b.until === null
+                ? null
+                : typeof b.until === 'number' && Number.isFinite(b.until)
+                  ? b.until
+                  : null;
+            normalizedAiBans[String(uid)] = {
+              until,
+              strikes:
+                typeof b.strikes === 'number' && Number.isFinite(b.strikes) && b.strikes >= 0
+                  ? Math.floor(b.strikes)
+                  : 1,
+              updatedAt:
+                typeof b.updatedAt === 'number' && Number.isFinite(b.updatedAt)
+                  ? b.updatedAt
+                  : Date.now(),
+            };
+          }
+        }
+        const rawCounters =
+          rawAi.dailyCounters && typeof rawAi.dailyCounters === 'object' ? rawAi.dailyCounters : {};
+        const counterDay =
+          typeof rawCounters.day === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawCounters.day)
+            ? rawCounters.day
+            : getCurrentIstanbulDay();
+        const nonNegInt = (v) =>
+          typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
+        const rawKbMeta =
+          rawAi.knowledgeMeta && typeof rawAi.knowledgeMeta === 'object' ? rawAi.knowledgeMeta : {};
+        const normalizedAi = {
+          settings: {
+            enabled: typeof rawAiSettings.enabled === 'boolean' ? rawAiSettings.enabled : null,
+            imageEnabled:
+              typeof rawAiSettings.imageEnabled === 'boolean' ? rawAiSettings.imageEnabled : null,
+            updatedAt:
+              typeof rawAiSettings.updatedAt === 'number' && Number.isFinite(rawAiSettings.updatedAt)
+                ? rawAiSettings.updatedAt
+                : null,
+            updatedBy: rawAiSettings.updatedBy ? String(rawAiSettings.updatedBy) : null,
+          },
+          threads: normalizedAiThreads,
+          consents: normalizedAiConsents,
+          bans: normalizedAiBans,
+          dailyCounters: {
+            day: counterDay,
+            requests: nonNegInt(rawCounters.requests),
+            tokens: nonNegInt(rawCounters.tokens),
+            images: nonNegInt(rawCounters.images),
+            errors: nonNegInt(rawCounters.errors),
+            refusals: nonNegInt(rawCounters.refusals),
+            rateLimited: nonNegInt(rawCounters.rateLimited),
+            violations: nonNegInt(rawCounters.violations),
+            secretSanitized: nonNegInt(rawCounters.secretSanitized),
+          },
+          knowledgeMeta: {
+            version: rawKbMeta.version ? String(rawKbMeta.version) : null,
+            chunkCount: nonNegInt(rawKbMeta.chunkCount),
+            updatedAt:
+              typeof rawKbMeta.updatedAt === 'number' && Number.isFinite(rawKbMeta.updatedAt)
+                ? rawKbMeta.updatedAt
+                : null,
+          },
+        };
+
         // Yalnızca bilinen temel veri yapılarını koruyarak yükle (registrations/activeApplications içindeki tüm yeni alanlar dahil)
         this.data = {
           ...parsed,
@@ -450,6 +585,7 @@ class DatabaseManager {
           activityAllTime: normalizedActivityAllTime,
           siteRobloxClaims: normalizedSiteRobloxClaims,
           privateRooms: normalizedPrivateRooms,
+          ai: normalizedAi,
         };
         if ('userLang' in this.data) {
           delete this.data.userLang;
@@ -2671,6 +2807,275 @@ class DatabaseManager {
       this.save();
     }
     return changed;
+  }
+
+  // ==========================================
+  // PİYADE AI BÖLÜMÜ (SOHBET İÇERİĞİ ASLA SAKLANMAZ)
+  // ==========================================
+
+  _ensureAi(nowMs = Date.now(), timeZone = 'Europe/Istanbul') {
+    const today = getCurrentIstanbulDay(nowMs, timeZone);
+    if (!this.data.ai || typeof this.data.ai !== 'object' || Array.isArray(this.data.ai)) {
+      this.data.ai = {
+        settings: { enabled: null, imageEnabled: null, updatedAt: null, updatedBy: null },
+        threads: {},
+        consents: {},
+        bans: {},
+        dailyCounters: {
+          day: today,
+          requests: 0,
+          tokens: 0,
+          images: 0,
+          errors: 0,
+          refusals: 0,
+          rateLimited: 0,
+          violations: 0,
+          secretSanitized: 0,
+        },
+        knowledgeMeta: { version: null, chunkCount: 0, updatedAt: null },
+      };
+    }
+    if (!this.data.ai.settings || typeof this.data.ai.settings !== 'object') {
+      this.data.ai.settings = { enabled: null, imageEnabled: null, updatedAt: null, updatedBy: null };
+    }
+    if (!this.data.ai.threads || typeof this.data.ai.threads !== 'object') {
+      this.data.ai.threads = {};
+    }
+    if (!this.data.ai.consents || typeof this.data.ai.consents !== 'object') {
+      this.data.ai.consents = {};
+    }
+    if (!this.data.ai.bans || typeof this.data.ai.bans !== 'object') {
+      this.data.ai.bans = {};
+    }
+    if (!this.data.ai.dailyCounters || typeof this.data.ai.dailyCounters !== 'object') {
+      this.data.ai.dailyCounters = {
+        day: today,
+        requests: 0,
+        tokens: 0,
+        images: 0,
+        errors: 0,
+        refusals: 0,
+        rateLimited: 0,
+        violations: 0,
+        secretSanitized: 0,
+      };
+    }
+    if (!this.data.ai.knowledgeMeta || typeof this.data.ai.knowledgeMeta !== 'object') {
+      this.data.ai.knowledgeMeta = { version: null, chunkCount: 0, updatedAt: null };
+    }
+    return this.data.ai;
+  }
+
+  getAiSettings() {
+    return this._ensureAi().settings;
+  }
+
+  setAiSetting(patch, { updatedBy = null, nowMs = Date.now(), immediate = true } = {}) {
+    const ai = this._ensureAi(nowMs);
+    if (typeof patch?.enabled === 'boolean' || patch?.enabled === null) {
+      ai.settings.enabled = patch.enabled;
+    }
+    if (typeof patch?.imageEnabled === 'boolean' || patch?.imageEnabled === null) {
+      ai.settings.imageEnabled = patch.imageEnabled;
+    }
+    ai.settings.updatedAt = nowMs;
+    if (updatedBy !== undefined) {
+      ai.settings.updatedBy = updatedBy ? String(updatedBy) : null;
+    }
+    if (immediate) this.save();
+    else this.markDirty();
+    return ai.settings;
+  }
+
+  isAiThread(channelId) {
+    if (!channelId) return false;
+    const ai = this._ensureAi();
+    return Boolean(ai.threads[String(channelId)]);
+  }
+
+  getAiThread(threadId) {
+    if (!threadId) return null;
+    const ai = this._ensureAi();
+    return ai.threads[String(threadId)] || null;
+  }
+
+  getAllAiThreads() {
+    const ai = this._ensureAi();
+    return Object.values(ai.threads);
+  }
+
+  getAiThreadByOwner(ownerId) {
+    if (!ownerId) return null;
+    const oid = String(ownerId);
+    return this.getAllAiThreads().find((t) => String(t.ownerId) === oid) || null;
+  }
+
+  setAiThread(threadId, record, { immediate = true } = {}) {
+    if (!threadId || !record || !record.ownerId) return null;
+    const ai = this._ensureAi();
+    const tid = String(threadId);
+    const now = Date.now();
+    const entry = {
+      threadId: tid,
+      ownerId: String(record.ownerId),
+      createdAt:
+        typeof record.createdAt === 'number' && Number.isFinite(record.createdAt)
+          ? record.createdAt
+          : now,
+      lastActiveAt:
+        typeof record.lastActiveAt === 'number' && Number.isFinite(record.lastActiveAt)
+          ? record.lastActiveAt
+          : now,
+      messageCount:
+        typeof record.messageCount === 'number' && Number.isFinite(record.messageCount) && record.messageCount >= 0
+          ? Math.floor(record.messageCount)
+          : 0,
+    };
+    ai.threads[tid] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  touchAiThread(threadId, { nowMs = Date.now(), incrementMessages = false, immediate = false } = {}) {
+    const rec = this.getAiThread(threadId);
+    if (!rec) return null;
+    rec.lastActiveAt = nowMs;
+    if (incrementMessages) {
+      rec.messageCount = (Number(rec.messageCount) || 0) + 1;
+    }
+    if (immediate) this.save();
+    else this.markDirty();
+    return rec;
+  }
+
+  removeAiThread(threadId, { immediate = true } = {}) {
+    if (!threadId) return false;
+    const ai = this._ensureAi();
+    const tid = String(threadId);
+    if (!Object.prototype.hasOwnProperty.call(ai.threads, tid)) return false;
+    delete ai.threads[tid];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  getAiConsent(userId) {
+    if (!userId) return null;
+    const ai = this._ensureAi();
+    return ai.consents[String(userId)] || null;
+  }
+
+  setAiConsent(userId, version, { nowMs = Date.now(), immediate = true } = {}) {
+    if (!userId || !version) return null;
+    const ai = this._ensureAi(nowMs);
+    const entry = {
+      version: String(version),
+      at: nowMs,
+    };
+    ai.consents[String(userId)] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  getAiBan(userId, nowMs = Date.now()) {
+    if (!userId) return null;
+    const ai = this._ensureAi(nowMs);
+    const uid = String(userId);
+    const rec = ai.bans[uid];
+    if (!rec) return null;
+    if (rec.until !== null && typeof rec.until === 'number' && rec.until <= nowMs) {
+      return null; // Süresi dolmuş geçici yasak aktif sayılmaz (strikes geçmişi yeni yasakta kullanılır)
+    }
+    return rec;
+  }
+
+  getAiBanRecordRaw(userId) {
+    if (!userId) return null;
+    return this._ensureAi().bans[String(userId)] || null;
+  }
+
+  setAiBan(userId, { until = null, strikes = 1, nowMs = Date.now(), immediate = true } = {}) {
+    if (!userId) return null;
+    const ai = this._ensureAi(nowMs);
+    const uid = String(userId);
+    const entry = {
+      until: until === null ? null : Number(until),
+      strikes: Math.max(1, Math.floor(Number(strikes) || 1)),
+      updatedAt: nowMs,
+    };
+    ai.bans[uid] = entry;
+    if (immediate) this.save();
+    else this.markDirty();
+    return entry;
+  }
+
+  removeAiBan(userId, { immediate = true } = {}) {
+    if (!userId) return false;
+    const ai = this._ensureAi();
+    const uid = String(userId);
+    if (!Object.prototype.hasOwnProperty.call(ai.bans, uid)) return false;
+    delete ai.bans[uid];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
+  }
+
+  getAiDailyCounters(nowMs = Date.now(), timeZone = 'Europe/Istanbul') {
+    const ai = this._ensureAi(nowMs, timeZone);
+    const today = getCurrentIstanbulDay(nowMs, timeZone);
+    if (ai.dailyCounters.day !== today) {
+      ai.dailyCounters = {
+        day: today,
+        requests: 0,
+        tokens: 0,
+        images: 0,
+        errors: 0,
+        refusals: 0,
+        rateLimited: 0,
+        violations: 0,
+        secretSanitized: 0,
+      };
+      this.markDirty();
+    }
+    return ai.dailyCounters;
+  }
+
+  incrementAiCounter(field, amount = 1, { nowMs = Date.now(), timeZone = 'Europe/Istanbul', immediate = false } = {}) {
+    const allowed = new Set([
+      'requests',
+      'tokens',
+      'images',
+      'errors',
+      'refusals',
+      'rateLimited',
+      'violations',
+      'secretSanitized',
+    ]);
+    if (!allowed.has(field)) return 0;
+    const counters = this.getAiDailyCounters(nowMs, timeZone);
+    const inc = Math.max(0, Math.floor(Number(amount) || 0));
+    counters[field] = (Number(counters[field]) || 0) + inc;
+    if (immediate) this.save();
+    else this.markDirty();
+    return counters[field];
+  }
+
+  setAiKnowledgeMeta({ version, chunkCount, updatedAt = Date.now() }, { immediate = true } = {}) {
+    const ai = this._ensureAi(updatedAt);
+    ai.knowledgeMeta = {
+      version: version ? String(version) : null,
+      chunkCount: Math.max(0, Math.floor(Number(chunkCount) || 0)),
+      updatedAt,
+    };
+    if (immediate) this.save();
+    else this.markDirty();
+    return ai.knowledgeMeta;
+  }
+
+  getAiKnowledgeMeta() {
+    return this._ensureAi().knowledgeMeta;
   }
 }
 

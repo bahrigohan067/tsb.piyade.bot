@@ -279,6 +279,72 @@ module.exports = {
     WATCHDOG_INTERVAL_MS: 60000,   // 60 sn'de bir kanalda bağlı kalındığını doğrulayan güvenlik ağı
   },
 
+  // Piyade AI (Kişiye Özel Gizli Alt Başlık Yapay Zeka Asistanı) Yapılandırması
+  AI: {
+    ENTRY_CHANNEL_ID: '1577583465186984017',                // Mavi tanıtım mesajı ve buton kanalı
+    EMBED_COLOR: 0x3498DB,                                  // Mavi
+    THREAD_NAME_FORMAT: '🌐 {name} Kişisinin Sohbeti',      // Gizli alt başlık ad biçimi (<= 100 karakter)
+    ENTRY_FOOTER_MARKER: 'Piyade AI • giriş',               // Kalıcı giriş mesajı bulma işareti
+    // Ortam değişkenleri (anahtar değeri hiçbir zaman loglanmaz)
+    CHAT_MODEL: (process.env.AI_CHAT_MODEL || 'gemini-3.8-flash').trim(),
+    FALLBACK_MODEL: (process.env.AI_FALLBACK_MODEL || 'gemini-3.1-flash-lite-preview').trim(),
+    IMAGE_MODEL: (process.env.AI_IMAGE_MODEL || 'gemini-3.1-flash-image-preview').trim(),
+    REQUIRED_ROLE_ID: (process.env.AI_REQUIRED_ROLE_ID || '').trim() || null,
+    REPORT_CHANNEL_ID: (process.env.AI_REPORT_CHANNEL_ID || '').trim() || null,
+    ENABLED: process.env.AI_ENABLED !== 'false',            // Varsayılan: açık
+    IMAGE_ENABLED: process.env.AI_IMAGE_ENABLED === 'true', // Varsayılan: KAPALI (false)
+    // Mesaj, bağlam, hız, maliyet ve görsel sınırları
+    MAX_INPUT_CHARS: 2000,
+    MAX_OUTPUT_TOKENS: 1500,
+    CONTEXT_MESSAGES: 24,
+    CONTEXT_CHAR_BUDGET: 36000,
+    USER_PER_HOUR: 20,
+    USER_PER_DAY: 80,
+    USER_COOLDOWN_SEC: 2,
+    GLOBAL_CONCURRENCY: 4,
+    GLOBAL_DAILY_TOKEN_BUDGET: 1500000,
+    IMAGE_PER_USER_DAILY: 3,
+    IMAGE_GLOBAL_DAILY: 40,
+    IMAGE_COOLDOWN_SEC: 60,
+    IMAGE_AUTO_DISABLE_MIN: 60,                             // 429/limit 0/yetkisiz durumda görsel otomatik kapanma süresi (dk)
+    // Alt başlık yaşam döngüsü ve zamanlama
+    THREAD_AUTO_ARCHIVE_MIN: 1440,                          // 24 saat (Discord ThreadAutoArchiveDuration.OneDay)
+    THREAD_DELETE_AFTER_DAYS: 7,
+    MAX_ACTIVE_THREADS: 40,
+    REQUEST_TIMEOUT_SEC: 45,
+    STREAM_EDIT_INTERVAL_MS: 1500,
+    TIMEZONE: 'Europe/Istanbul',
+    // Güvenlik, kötüye kullanım ve onay sürümü
+    VIOLATION_LIMIT: 5,
+    VIOLATION_WINDOW_HOURS: 24,
+    TEMP_BAN_MIN: 60,
+    CONSENT_VERSION: '1.0',
+    EXEMPT_FROM_PROFANITY_FILTER: true,                     // Kayıtlı AI thread'leri küfür filtresi taramasından muaftır
+    ABUSE_NOTIFY_STAFF: false,                              // Varsayılan: yetkililere otomatik bildirim YOK
+    // Bağlantı izin listesi (varsayılan yalnızca Piyade site adresi; Discord davet kodları ayrı liste)
+    LINK_ALLOWLIST: [
+      (process.env.AI_SITE_URL || process.env.SITE_URL || 'https://piyade-team-tsb.up.railway.app')
+        .trim()
+        .replace(/\/+$/, ''),
+    ].filter(Boolean),
+    LINK_ALLOWLIST_DISCORD_INVITES: [],                     // Yalnızca Piyade sunucularına ait davet kodları eklenebilir (varsayılan boş)
+    // Rol okuma gizleme listesi (renk rolleri ve bot rolleri; disiplin/uyarı rolleri ROLE_INCLUDE_DISCIPLINE ile gizlenir)
+    ROLE_HIDE_IDS: [
+      '1559926335995117590', // ®️| Sunucu Botları
+      '1559572934983688272', // Piyade RP | Music Bot
+      '1559602223183433842', // PİYADE TEAM | TSB BOT
+      '1566236438574665858', // Quark Logger
+      '1569339982932475936', // DISBOARD.org
+      '1559899395233808444', // Siyah
+      '1559926616535339010', // Mavi
+      '1559926687645311017', // Pembe
+      '1559926857472675910', // Kırmızı
+      '1559926912338362379', // Yeşil
+      '1559927000183873597', // Sarı
+    ],
+    ROLE_INCLUDE_DISCIPLINE: false,                         // Uyarı/Askı/Yasaklı rolleri modele VERİLMEZ
+  },
+
   // Özel Discord Emojileri
   EMOJIS: {
     KING: '<a:30489king:1559908124545253496>',
@@ -381,5 +447,22 @@ module.exports = {
     if (!member || !member.roles?.cache) return false;
     const roles = module.exports.ROLES || {};
     return Boolean(roles.REGISTERED_CHECK && member.roles.cache.has(roles.REGISTERED_CHECK));
+  },
+
+  /**
+   * Piyade AI sohbet API anahtarını güvenli biçimde çözer (önce AI_CHAT_API_KEY, yoksa GEMINI_API_KEY).
+   * Dönen 'source' alanı yalnızca anahtar adını içerir; gizli değer asla loglanmaz.
+   */
+  resolveAiChatApiKey(envObj = process.env) {
+    const clean = (val) => String(val || '').trim().replace(/^['"]+|['"]+$/g, '');
+    const dedicated = clean(envObj?.AI_CHAT_API_KEY);
+    if (dedicated) {
+      return { apiKey: dedicated, source: 'AI_CHAT_API_KEY' };
+    }
+    const fallback = clean(envObj?.GEMINI_API_KEY);
+    if (fallback) {
+      return { apiKey: fallback, source: 'GEMINI_API_KEY' };
+    }
+    return { apiKey: '', source: 'NONE' };
   },
 };
