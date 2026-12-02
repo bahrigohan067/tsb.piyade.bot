@@ -1091,6 +1091,8 @@ test('7. Aylık sıfırlama aynı ayda veriyi silmez, ay dönümünde siler; /ak
 
   // Veri yazıldıktan hemen sonra checkMonthlyReset çağrıldığında aynı ay içinde veriyi SİLMEMELİ!
   database.data.activityStats.month = '2026-11';
+  database.data.activityVoice.month = '2026-11';
+  database.data.activityMeta.lastResetMonth = '2026-11';
   database.addActivitySeconds('u_keep', 'cs2', 600, { immediate: true });
   const sameMonthCheck = await tracker.checkMonthlyReset(env.guild, new Date('2026-11-22T12:10:00Z'));
   assert.equal(sameMonthCheck.reset, false);
@@ -2102,7 +2104,9 @@ test('R14 & R15. Tek seferlik dönüş duyurusu (etiketsiz, hata durumunda tekra
   };
 
   // R14a: Gönderim başarısız olursa returnAnnouncedAt İŞARETLENMEZ, sonra tekrar denenir
-  const curMonth = database.getCurrentIstanbulMonth();
+  const curMonth = database.getCurrentIstanbulMonth(clock.nowFn());
+  database.data.activityStats.month = curMonth;
+  database.data.activityVoice.month = curMonth;
   database.data.activityMeta = {
     announcedAt: Date.now(),
     returnAnnouncedAt: null,

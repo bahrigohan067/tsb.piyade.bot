@@ -146,7 +146,32 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 
 ---
 
-### 7. 🎨 İsim Rengi Paneli & Moderasyon
+### 7. 🤖 Piyade AI Sistemi (`AI`)
+`1577583465186984017` kanalında tek bir kalıcı mavi tanıtım kartı ile başlayan, iki dilli (**TR / EN**), salt okunur ve sağlayıcıdan bağımsız yapay zeka asistanıdır:
+* **Mimari ve Sağlayıcı Değiştirme:** Tüm yapay zeka çağrıları `src/ai/providers/LlmProvider.js` arayüzü arkasındadır (`generate`, `stream`, `countTokens`, `generateImage`, `listModels`). Varsayılan uygulama Node'un yerleşik `fetch` API'sini kullanan `GeminiProvider` sınıfıdır (ek npm paketi gerektirmez). Başka bir sağlayıcı eklemek için `src/ai/providers/` altına yeni bir sınıf ekleyip `providers/index.js` içine tanımlamak yeterlidir.
+* **Akış ve Gizlilik:**
+  - Kullanıcılar mavi giriş kartındaki **`🌐 Sohbet Başlat`** butonuna basar; ilk kullanımda (veya `CONSENT_VERSION` değiştiğinde) sürüm takipli ephemeral onay ekranını kabul eder.
+  - Onay sonrası yalnızca o üyeye özel gizli alt başlık (`🌐 {ad} Kişisinin Sohbeti`, `PrivateThread`, `invitable: false`) açılır ve içinde **`🧹 Yeni Konu`**, **`🗑️ Sohbeti Bitir`** (ve `AI_REPORT_CHANNEL_ID` tanımlıysa açık onaylı **`🚩 Cevabı Bildir`**) butonları bulunur.
+  - **Sohbet içeriği veritabanına/dosyaya/loga ASLA yazılmaz.** Bağlam yalnızca thread geçmişinden okunur; kalıcı diskte yalnızca thread kayıt defteri, onay sürümü, yasak kaydı, kimliksiz günlük sayaçlar ve bilgi tabanı sürümü tutulur.
+  - Alt başlıklar **7 gün** hareketsiz kalınca (veya üye sunucudan ayrılınca) otomatik silinir. Kayıtlı AI alt başlıkları küfür filtresi taramasından muaftır (`EXEMPT_FROM_PROFANITY_FILTER = true`); küfür filtresinin kendi modeli ve kotası ayrı kalır.
+* **Bilgi Tabanı (`knowledge/`) — Manuel vs Otomatik Üretim:**
+  - `knowledge/manual/*.md`: Topluluk tanıtımı (`core.md`), web sitesi rehberi (`site.md`) ve SSS (`faq.md`) elle düzenlenir.
+  - `knowledge/generated/*.md`: `npm run ai:knowledge` (`scripts/build-knowledge.js`) çalıştırılarak botun kendi komut, oyun, etkinlik, özel oda, rol ve uyarı kurallarından otomatik üretilir ve `scripts/scan-knowledge.js` ile gizli anahtar / e-posta / ham kimlik taramasından geçirilir.
+  - Botu yeniden başlatmadan bilgi tabanını yenilemek için Developer **`/ai bilgi-yenile`** komutunu kullanır.
+* **Güvenlik Katmanları:**
+  - Salt okunur mimari (AI rol veremez, yasaklayamaz, kanal değiştiremez, yalnızca sohbet eden üyenin kendi güncel rollerini okuyabilir; renk/yönetilen/disiplin rolleri gizlenir).
+  - Gemini `safetySettings` (`BLOCK_MEDIUM_AND_ABOVE`), TR/EN girdi enjeksiyonu/base64/ters-metin sezgisi, açılışta yenilenen rastgele kanarya belirteci ve sistem talimatı alıntı koruması, her akış parçasında çalışan çıktı temizleyici (`@everyone`/`@here`/etiket etkisizleştirme, Discord daveti kaldırma, `AI.LINK_ALLOWLIST` kontrolü, sır desenlerini maskeleme), kayan pencerede katlanan geçici yasak ve kendine zarar durumlarında cezasız 112 kriz desteği.
+* **Gerekli Bot İzinleri (`1577583465186984017` kanalı):** `Kanalı Görüntüle`, `Mesaj Gönder`, `Embed Bağlantıları`, `Özel Başlık Oluştur`, `Başlıklarda Mesaj Gönder`, `Başlıkları Yönet`, `Mesaj Geçmişini Oku`.
+* **Görsel Üretimi, Maliyet ve Kota Notları:**
+  - Varsayılan olarak **kapalıdır** (`AI_IMAGE_ENABLED=false`); yalnızca Developer `/ai gorsel ac` ile açabilir. Görseller diske kaydedilmez. Görsel modeli ücretli kota gerektirir; 429 / limit 0 / yetkisiz hatasında özellik 60 dk otomatik kapanır ve `/ai durum` ekranında `⚠️` uyarısı görünür.
+  - Günlük kimliksiz token bütçesi (`GLOBAL_DAILY_TOKEN_BUDGET = 1.500.000`), kişi başı saatlik (`20`) / günlük (`80`) limitler, 4 eşzamanlı istek kuyruğu, yedek model düşüşü ve 60 sn devre kesici maliyeti ve kararlılığı korur.
+* **⚠️ Gemini API Kullanım Şartları Notu:** *18 yaş altı kullanıcılara yönelik/erişilebilir uygulamalarda kullanım şartlarını yöneticiler kontrol etmelidir; ücretsiz katmanda içerik Google tarafından ürün geliştirmede kullanılabilir; üretimde ücretli proje önerilir.*
+* **İlgili Ortam Değişkenleri:** `AI_CHAT_API_KEY` *(yoksa `GEMINI_API_KEY`)*, `AI_CHAT_MODEL` *(vars. `gemini-3.8-flash`)*, `AI_FALLBACK_MODEL` *(vars. `gemini-3.1-flash-lite-preview`)*, `AI_IMAGE_MODEL` *(vars. `gemini-3.1-flash-image-preview`)*, `AI_ENABLED` *(vars. `true`)*, `AI_IMAGE_ENABLED` *(vars. `false`)*, `AI_REQUIRED_ROLE_ID` *(opsiyonel)*, `AI_REPORT_CHANNEL_ID` *(opsiyonel)*, `AI_SITE_URL` *(opsiyonel, link izin listesi için)*.
+* **Komutlar ve Betikler:** Developer'a özel `/ai` (`durum`, `ac`, `kapat`, `gorsel`, `yasakla`, `yasagi-kaldir`, `bilgi-yenile`), bilgi tabanı üretimi `npm run ai:knowledge`, isteğe bağlı canlı duman testi `npm run ai:smoke`.
+
+---
+
+### 8. 🎨 İsim Rengi Paneli & Moderasyon
 * `/renk_paneli_kur`: 6 renk seçimi, tek renk kuralı, 10 sn cooldown ve İngilizce rehber.
 * Küfür filtresi (yerel + Gemini yapay zeka), sadece medya kanalı koruması, `!lock` / `!unlock`, `/temizle` / `!temizle`, `/veri-sifirla`, `/rols`.
 
@@ -160,6 +185,7 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/aktivitem` (`/activity`) | Herkes | Bu ay oynadığı oyunları ve ses kanalları süresini Components V2 kartında gösterir; `⚙️ Ayarlarım` ve teşhis sunar (30 sn cooldown). |
 | `/oyun` (`/game`) | Herkes | Mobil oyuncular için 4 butonla anlık oyun aktiflik rolü verir/alır (ephemeral, ses aktarmaz, her gün 00:00 TR saatinde alınır). |
 | `/ses-aktarma` (`/voice-transfer`) | Sadece Developer | Oyuna göre otomatik ses aktarmayı ve Salon 1'e dönüşü tüm sunucu için açar/kapatır/gösterir; Salon 1 durum adını eşitler. |
+| `/ai` | Sadece Developer | Piyade AI yönetimi: durum/sayaçlar, genel aç/kapat, görsel üretimi aç/kapat, geçici/süresiz yasaklama ve bilgi tabanı yenileme. |
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
