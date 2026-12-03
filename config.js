@@ -287,7 +287,21 @@ module.exports = {
     ENTRY_FOOTER_MARKER: 'Piyade AI • giriş',               // Kalıcı giriş mesajı bulma işareti
     // Ortam değişkenleri (anahtar değeri hiçbir zaman loglanmaz)
     CHAT_MODEL: (process.env.AI_CHAT_MODEL || 'gemini-3.8-flash').trim(),
+    CHAT_MODEL_EXPLICIT: Boolean((process.env.AI_CHAT_MODEL || '').trim()),
     FALLBACK_MODEL: (process.env.AI_FALLBACK_MODEL || 'gemini-3.1-flash-lite-preview').trim(),
+    MODEL_CHAIN: (process.env.AI_MODEL_CHAIN || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    MODEL_ALLOW_REGEX: (
+      process.env.AI_MODEL_ALLOW_REGEX || '^gemini-[0-9.]+-flash(-lite)?(-[a-z0-9-]+)?$'
+    ).trim(),
+    PREVIEW_LAST: process.env.AI_PREVIEW_LAST !== 'false',  // Önizleme modellerini zincir sonuna koy
+    THINKING: ['off', 'low', 'default'].includes(
+      String(process.env.AI_THINKING || 'off').trim().toLowerCase()
+    )
+      ? String(process.env.AI_THINKING || 'off').trim().toLowerCase()
+      : 'off',
     IMAGE_MODEL: (process.env.AI_IMAGE_MODEL || 'gemini-3.1-flash-image-preview').trim(),
     REQUIRED_ROLE_ID: (process.env.AI_REQUIRED_ROLE_ID || '').trim() || null,
     REPORT_CHANNEL_ID: (process.env.AI_REPORT_CHANNEL_ID || '').trim() || null,
@@ -295,9 +309,11 @@ module.exports = {
     IMAGE_ENABLED: process.env.AI_IMAGE_ENABLED === 'true', // Varsayılan: KAPALI (false)
     // Mesaj, bağlam, hız, maliyet ve görsel sınırları
     MAX_INPUT_CHARS: 2000,
-    MAX_OUTPUT_TOKENS: 1500,
-    CONTEXT_MESSAGES: 24,
-    CONTEXT_CHAR_BUDGET: 36000,
+    MAX_OUTPUT_TOKENS: 1100,
+    CONTEXT_MESSAGES: 16,
+    CONTEXT_CHAR_BUDGET: 20000,
+    KB_TOP_K: 3,
+    KB_MAX_CHARS: 4500,
     USER_PER_HOUR: 20,
     USER_PER_DAY: 80,
     USER_COOLDOWN_SEC: 2,
@@ -307,6 +323,21 @@ module.exports = {
     IMAGE_GLOBAL_DAILY: 40,
     IMAGE_COOLDOWN_SEC: 60,
     IMAGE_AUTO_DISABLE_MIN: 60,                             // 429/limit 0/yetkisiz durumda görsel otomatik kapanma süresi (dk)
+    // Dayanıklılık, hızlı geçiş, hedging, otomatik yeniden deneme ve zaman aşımları
+    FIRST_TOKEN_TIMEOUT_MS: Math.max(1000, Number(process.env.AI_FIRST_TOKEN_TIMEOUT_MS) || 9000),
+    INTER_CHUNK_STALL_MS: Math.max(1000, Number(process.env.AI_INTER_CHUNK_STALL_MS) || 12000),
+    TOTAL_TIMEOUT_MS: Math.max(5000, Number(process.env.AI_TOTAL_TIMEOUT_MS) || 60000),
+    HEDGE_AFTER_MS: Math.max(500, Number(process.env.AI_HEDGE_AFTER_MS) || 4000),
+    HEDGE_MAX_PER_HOUR: Math.max(0, Number(process.env.AI_HEDGE_MAX_PER_HOUR) || 120),
+    MAX_ROUNDS: Math.max(1, Number(process.env.AI_MAX_ROUNDS) || 3),
+    AUTO_RETRY_ROUNDS: Math.max(1, Number(process.env.AI_AUTO_RETRY_ROUNDS) || 4),
+    AUTO_RETRY_TOTAL_SEC: Math.max(10, Number(process.env.AI_AUTO_RETRY_TOTAL_SEC) || 90),
+    RETRY_BUTTON_TTL_MS: 5 * 60 * 1000,                     // Başarısızlık sonrası Tekrar Dene düğmesi süresi (5 dk)
+    NEW_MESSAGE_CANCELS_PENDING: process.env.AI_NEW_MESSAGE_CANCELS_PENDING === 'true',
+    MODEL_DISCOVERY_INTERVAL_MS: 6 * 60 * 60 * 1000,        // 6 saatte bir model keşfi
+    UNHEALTHY_PROBE_INTERVAL_MS: 60 * 1000,                 // Yalnızca sağlıksız modellere 60 sn'de 1-token sağlık yoklaması
+    MODEL_BREAKER_THRESHOLD: 3,                             // Model başına ardışık 3 OVERLOADED/TIMEOUT -> 20 sn açık
+    MODEL_BREAKER_OPEN_MS: 20 * 1000,
     // Alt başlık yaşam döngüsü ve zamanlama
     THREAD_AUTO_ARCHIVE_MIN: 1440,                          // 24 saat (Discord ThreadAutoArchiveDuration.OneDay)
     THREAD_DELETE_AFTER_DAYS: 7,
@@ -464,5 +495,32 @@ module.exports = {
       return { apiKey: fallback, source: 'GEMINI_API_KEY' };
     }
     return { apiKey: '', source: 'NONE' };
+  },
+
+  /**
+   * Sohbet anahtarı ile küfür filtresi anahtarının ayrım durumunu döndürür (anahtar değerleri ASLA döndürülmez).
+   */
+  getAiKeySeparationStatus(envObj = process.env) {
+    const clean = (val) => String(val || '').trim().replace(/^['"]+|['"]+$/g, '');
+    const resolved = module.exports.resolveAiChatApiKey(envObj);
+    const profanityKey = clean(envObj?.GEMINI_API_KEY);
+    const hasKey = Boolean(resolved.apiKey);
+    const profanityHasKey = Boolean(profanityKey);
+    const sharedWithProfanity = Boolean(
+      hasKey && profanityHasKey && (resolved.source === 'GEMINI_API_KEY' || resolved.apiKey === profanityKey)
+    );
+
+    return {
+      source: resolved.source,
+      hasKey,
+      profanityHasKey,
+      sharedWithProfanity,
+      warningTr: sharedWithProfanity
+        ? '⚠️ Aynı anahtar/proje kotayı paylaşır; sohbet için ayrı bir Google projesinden ayrı anahtar önerilir.'
+        : null,
+      warningEn: sharedWithProfanity
+        ? '⚠️ Same API key/project shares quota with profanity filter; a separate API key from a separate Google Cloud project is recommended for chat.'
+        : null,
+    };
   },
 };
