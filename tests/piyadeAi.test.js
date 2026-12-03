@@ -926,24 +926,33 @@ test('3. Sohbet motoru: sahip dışı/bot yoksayma, ek/uzunluk, hız sınırı, 
   await mgr.handleMessageCreate(q4);
   assert.match(thread.messagesList[thread.messagesList.length - 1].content, /Saatlik mesaj sınırına/);
 
-  // Devre kesici testi (4 ardışık hata -> 60 sn yoğunluk modu)
-  mgr.customConfig = makeTestConfig({ USER_PER_HOUR: 50 });
+  // Model başına devre kesici testi (3 ardışık 503 -> o modelin kesicisi açılır; eski global kesici YOKTUR, ön ret YAPILMAZ!)
+  mgr.customConfig = makeTestConfig({
+    USER_PER_HOUR: 50,
+    AUTO_RETRY_ROUNDS: 1,
+    MAX_ROUNDS: 1,
+    HEDGE_AFTER_MS: 0,
+  });
   streamBehavior = async () => {
-    const err = new Error('Down');
-    err.status = 500;
-    err.retryable = false;
+    const err = new Error('Service Unavailable');
+    err.status = 503;
+    err.code = 'UNAVAILABLE';
+    err.retryable = true;
     throw err;
   };
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 3; i++) {
     clock.setNow(clock.nowFn() + 5000);
     await mgr.handleMessageCreate(thread.pushUserMessage(owner, `Hata ${i}`, { ts: clock.nowFn() }));
   }
-  assert.ok(mgr.circuitOpenUntil > clock.nowFn(), 'Devre kesici açılmış olmalı');
-  const callsBeforeCircuit = provider.calls.length;
+  assert.equal(mgr.circuitOpenUntil, undefined, 'Eski global circuitOpenUntil artık olmamalı');
+  assert.equal(mgr.modelChain.getBreakerState('gemini-3.8-flash'), 'OPEN', 'Model başına devre kesici açılmış olmalı');
+  const callsBeforeAllOpen = provider.calls.length;
   clock.setNow(clock.nowFn() + 5000);
-  await mgr.handleMessageCreate(thread.pushUserMessage(owner, 'Devre kesici açıkken', { ts: clock.nowFn() }));
-  assert.equal(provider.calls.length, callsBeforeCircuit, 'Devre kesici açıkken sağlayıcıya istek atılmamalı');
-  assert.match(thread.messagesList[thread.messagesList.length - 1].content, /yoğunluk var/);
+  await mgr.handleMessageCreate(thread.pushUserMessage(owner, 'Tüm modeller açıkken yine denenmeli', { ts: clock.nowFn() }));
+  assert.ok(provider.calls.length > callsBeforeAllOpen, 'Tüm modeller açık olsa bile ön ret yapılmamalı, istek yine denenmeli');
+  const lastErrContent = thread.messagesList[thread.messagesList.length - 1].content;
+  assert.equal(/yoğunluk/i.test(lastErrContent), false, 'Kullanıcıya sunucu yoğunluğu mesajı gösterilmemeli');
+  assert.match(lastErrContent, /Google'ın yapay zeka servisi/i);
 
   mgr.shutdown();
 });
