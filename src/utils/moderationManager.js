@@ -14,6 +14,13 @@ const { resolveLang } = require('./i18n');
 const dmCooldowns = new Map();
 const DM_COOLDOWN_MS = 15 * 1000;
 
+// Küfür filtresi aktif çağrı sayacı (yalnızca gözlem; filtre davranışını/kotasını DEĞİŞTİRMEZ)
+let activeProfanityCalls = 0;
+
+function isProfanityBusy() {
+  return activeProfanityCalls > 0;
+}
+
 /** Mesaj içeriğini kod bloğu içinde güvenle göstermek için temizler ve kısaltır */
 function toCodeBlock(content, max = 1000) {
   const safe = String(content || '*(boş)*').replace(/`/g, "'");
@@ -233,7 +240,13 @@ async function moderateMessage(message) {
   // Komut mesajlarını (!temizle vb.) atla
   if (content.trim().startsWith('!')) return;
 
-  const result = await analyzeMessage(content, message.author.id);
+  activeProfanityCalls += 1;
+  let result;
+  try {
+    result = await analyzeMessage(content, message.author.id);
+  } finally {
+    activeProfanityCalls = Math.max(0, activeProfanityCalls - 1);
+  }
   if (!result) return;
 
   const violationCount = database.addProfanityViolation(message.author.id);
@@ -270,4 +283,5 @@ async function moderateMessage(message) {
 
 module.exports = {
   moderateMessage,
+  isProfanityBusy,
 };

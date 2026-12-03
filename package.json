@@ -10,7 +10,8 @@
     "test": "node --test tests/*.test.js",
     "check:undef": "npx --yes eslint@8.57.0 --no-eslintrc --env node,es2022 --parser-options=ecmaVersion:2022 --rule \"no-undef:error\" index.js config.js games.config.js activity.config.js src scripts tests",
     "ai:knowledge": "node scripts/build-knowledge.js",
-    "ai:smoke": "node scripts/ai-smoke.js"
+    "ai:smoke": "node scripts/ai-smoke.js",
+    "ai:probe": "node scripts/ai-probe.js"
   },
   "engines": {
     "node": ">=22.12.0"

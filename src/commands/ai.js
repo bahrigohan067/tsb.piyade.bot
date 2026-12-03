@@ -2,7 +2,9 @@
  * /ai Slash Komutu — YALNIZCA Developer Rolü
  *
  * Alt komutlar:
- * - durum: Piyade AI durumu, görsel durumu, modeller, anahtar kaynağı (değer YOK), günlük kimliksiz sayaçlar, thread/KB özeti ve uyarılar
+ * - durum: Piyade AI durumu, model zinciri + sağlık tablosu, model başına devre kesici,
+ *          son 1 saat başarı oranı, p50/p95, aktif otomatik yeniden deneme, en sık hata sınıfı,
+ *          anahtar ayrımı uyarısı, günlük kimliksiz sayaçlar ve son 10 kimliksiz hata satırı
  * - ac / kapat: Genel Piyade AI anahtarı (giriş mesajını günceller)
  * - gorsel <ac|kapat>: Görsel üretimi aç/kapat
  * - yasakla <kullanici> <sure>: 1 saat / 24 saat / 7 gün / süresiz AI yasağı
@@ -15,6 +17,7 @@ const config = require('../../config');
 const database = require('../utils/database');
 const { resolveLang } = require('../utils/i18n');
 const aiManager = require('../ai/aiManager');
+const { safeDeferReply, safeRespond } = require('../ai/interactionSafety');
 
 const BAN_DURATIONS_MS = Object.freeze({
   '1h': { ms: 60 * 60 * 1000, tr: '1 saat', en: '1 hour' },
@@ -47,6 +50,98 @@ async function logStaffActionWithoutContent(guild, text) {
       allowedMentions: { parse: [] },
     })
     .catch(() => {});
+}
+
+function fmtMsVal(val) {
+  return typeof val === 'number' && Number.isFinite(val) ? `${val}ms` : '-';
+}
+
+/**
+ * /ai durum çıktısını Discord 2000 karakter sınırına kesin sığacak ve sıfır kimlik/içerik
+ * içerecek şekilde biçimlendirir.
+ */
+function formatAiStatusMessage(st, isEn = false) {
+  const c = st.counters || {};
+  const m = st.metrics || {};
+  const chainHealth = Array.isArray(st.modelHealth) ? st.modelHealth : [];
+  const recentFailures = Array.isArray(st.recentFailures) ? st.recentFailures : [];
+  const warnings = Array.isArray(st.warnings) ? st.warnings : [];
+
+  const chainLines =
+    chainHealth.length > 0
+      ? chainHealth.slice(0, 6).map((item, idx) => {
+          const brk =
+            item.breakerState === 'OPEN'
+              ? `OPEN(${item.breakerRemainingSec}s)`
+              : item.breakerState || 'CLOSED';
+          const ttft = item.avgTtftMs !== null && item.avgTtftMs !== undefined ? `${item.avgTtftMs}ms` : '-';
+          const lastErr = item.lastErrorClass ? ` err:${item.lastErrorClass}` : '';
+          return `  ${idx + 1}. \`${item.model}\` — %${item.successRate} (${item.attempts}) | TTFT:${ttft} | ${brk}${lastErr}`;
+        })
+      : [isEn ? '  • (empty chain)' : '  • (boş zincir)'];
+
+  const keySepText = st.keySeparation?.sharedWithProfanity
+    ? isEn
+      ? `\`${st.apiKeySource}\` ⚠️ **Shared with profanity filter** (separate Google Cloud project key recommended)`
+      : `\`${st.apiKeySource}\` ⚠️ **Küfür filtresiyle AYNI anahtar/proje** (ayrı proje anahtarı önerilir)`
+    : isEn
+      ? `\`${st.apiKeySource}\` ✅ Separate *(value hidden)*`
+      : `\`${st.apiKeySource}\` ✅ Ayrı *(değer gizli)*`;
+
+  const topErrLabel = m.topErrorClass
+    ? `\`${m.topErrorClass}\` (${m.topErrorCount || 0})`
+    : isEn
+      ? 'None'
+      : 'Yok';
+
+  const lines = isEn
+    ? [
+        `**🤖 Piyade AI — System Status**`,
+        `• **State:** ${st.enabled ? '🟢 Enabled' : '🔴 Disabled'} | **Image:** ${st.imageEnabled ? '🟢 On' : '🔴 Off'} | **Thinking:** \`${st.thinkingMode || 'off'}\``,
+        `• **API Key:** ${keySepText}`,
+        `• **Discovery:** ${st.modelCheckSummary} | **Image Model:** \`${st.imageModel}\``,
+        `**Model Chain & Health (per-model breaker):**`,
+        ...chainLines,
+        `**Last 1h Telemetry (anonymous):**`,
+        `• req=\`${m.totalRequests || 0}\` ok=\`${m.successRatePct ?? 100}%\` failover=\`${m.failovers || 0}\` hedge=\`${m.hedges || 0}\`(backup:${m.hedgeBackupWins || 0}) autoRetry=\`${m.autoRetries || 0}\`(ok:${m.autoRetrySuccesses || 0}, active:${m.activeAutoRetries || 0})`,
+        `• **Latency:** TTFT p50=\`${fmtMsVal(m.ttftP50)}\` p95=\`${fmtMsVal(m.ttftP95)}\` | Total p50=\`${fmtMsVal(m.totalP50)}\` p95=\`${fmtMsVal(m.totalP95)}\` | **Top Error:** ${topErrLabel} | 429/min=\`${m.rateLimitedLastMin || 0}\``,
+        `• **Today (${c.day || '-'}):** req=\`${c.requests || 0}\` tok=\`${c.tokens || 0}\` img=\`${c.images || 0}\` err=\`${c.errors || 0}\` ref=\`${c.refusals || 0}\` rl=\`${c.rateLimited || 0}\` | Threads: \`${st.activeThreadCount}/${st.maxActiveThreads}\` | KB: \`v${st.knowledgeVersion || '-'}\` (${st.knowledgeChunks || 0})`,
+      ]
+    : [
+        `**🤖 Piyade AI — Sistem Durumu**`,
+        `• **Durum:** ${st.enabled ? '🟢 Açık' : '🔴 Kapalı'} | **Görsel:** ${st.imageEnabled ? '🟢 Açık' : '🔴 Kapalı'} | **Düşünme:** \`${st.thinkingMode || 'off'}\``,
+        `• **Anahtar:** ${keySepText}`,
+        `• **Model Keşfi:** ${st.modelCheckSummary} | **Görsel Model:** \`${st.imageModel}\``,
+        `**Model Zinciri ve Sağlık (model başına devre kesici):**`,
+        ...chainLines,
+        `**Son 1 Saat Ölçüm (kimliksiz):**`,
+        `• istek=\`${m.totalRequests || 0}\` başarı=\`%${m.successRatePct ?? 100}\` failover=\`${m.failovers || 0}\` hedge=\`${m.hedges || 0}\`(yedek:${m.hedgeBackupWins || 0}) otoRetry=\`${m.autoRetries || 0}\`(başarı:${m.autoRetrySuccesses || 0}, aktif:${m.activeAutoRetries || 0})`,
+        `• **Gecikme:** ilk-token p50=\`${fmtMsVal(m.ttftP50)}\` p95=\`${fmtMsVal(m.ttftP95)}\` | toplam p50=\`${fmtMsVal(m.totalP50)}\` p95=\`${fmtMsVal(m.totalP95)}\` | **En Sık Hata:** ${topErrLabel} | 429/dk=\`${m.rateLimitedLastMin || 0}\``,
+        `• **Bugün (${c.day || '-'}):** istek=\`${c.requests || 0}\` tok=\`${c.tokens || 0}\` görsel=\`${c.images || 0}\` hata=\`${c.errors || 0}\` ret=\`${c.refusals || 0}\` rl=\`${c.rateLimited || 0}\` | Başlık: \`${st.activeThreadCount}/${st.maxActiveThreads}\` | KB: \`v${st.knowledgeVersion || '-'}\` (${st.knowledgeChunks || 0})`,
+      ];
+
+  if (warnings.length > 0) {
+    lines.push(isEn ? '**Warnings:**' : '**Uyarılar:**');
+    for (const w of warnings.slice(0, 4)) {
+      lines.push(`• ${String(w).slice(0, 140)}`);
+    }
+  }
+
+  if (recentFailures.length > 0) {
+    lines.push(
+      isEn
+        ? `**Last ${recentFailures.length} User-Visible Failures (anonymous):**`
+        : `**Son ${recentFailures.length} Kullanıcıya Görünen Hata (kimliksiz):**`
+    );
+    for (const f of recentFailures.slice(-10)) {
+      const line = `• \`${f.timeLabel}\` [${f.errorClass}] ${String(f.chainSummary || '').slice(0, 90)}`;
+      if (lines.join('\n').length + line.length + 1 <= 1980) {
+        lines.push(line);
+      }
+    }
+  }
+
+  return lines.join('\n').slice(0, 2000);
 }
 
 const data = new SlashCommandBuilder()
@@ -149,17 +244,25 @@ const data = new SlashCommandBuilder()
 async function execute(interaction, deps = {}) {
   const mgr = deps.aiManager || aiManager;
   const db = deps.db || database;
+
+  // 10062 koruması: herhangi bir ağ/DB/dosya işinden ÖNCE ephemeral deferReply çağır
+  await safeDeferReply(interaction, { metrics: mgr.metrics, flags: MessageFlags.Ephemeral });
+
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
   if (!isStrictDeveloper(interaction)) {
-    return interaction.reply({
-      content: isEn
-        ? '❌ Only **Developer** role members can use `/ai`.'
-        : '❌ `/ai` komutunu yalnızca **Developer** rolündeki yetkililer kullanabilir.',
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: isEn
+          ? '❌ Only **Developer** role members can use `/ai`.'
+          : '❌ `/ai` komutunu yalnızca **Developer** rolündeki yetkililer kullanabilir.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 
   const sub = interaction.options.getSubcommand();
@@ -168,39 +271,17 @@ async function execute(interaction, deps = {}) {
 
   if (sub === 'durum') {
     const st = mgr.getStatusSnapshot();
-    const c = st.counters;
-    const warnLines =
-      st.warnings.length > 0
-        ? st.warnings.map((w) => `• ${w}`).join('\n')
-        : isEn
-          ? '• None'
-          : '• Yok';
+    const text = formatAiStatusMessage(st, isEn);
 
-    const text = isEn
-      ? `**🤖 Piyade AI — System Status**\n` +
-        `• **State:** ${st.enabled ? '🟢 Enabled' : '🔴 Disabled'} | **Image Gen:** ${st.imageEnabled ? '🟢 Enabled' : '🔴 Disabled'}\n` +
-        `• **Models:** Chat \`${st.chatModel}\` | Fallback \`${st.fallbackModel}\` | Image \`${st.imageModel}\`\n` +
-        `• **Model Check:** ${st.modelCheckSummary}\n` +
-        `• **API Key Source:** \`${st.apiKeySource}\` *(value hidden)*\n` +
-        `• **Today (${c.day}) Counters (anonymous):** req=\`${c.requests}\`, tokens=\`${c.tokens}\`, img=\`${c.images}\`, err=\`${c.errors}\`, ref=\`${c.refusals}\`, rl=\`${c.rateLimited}\`, viol=\`${c.violations}\`\n` +
-        `• **Active Threads:** \`${st.activeThreadCount} / ${st.maxActiveThreads}\`\n` +
-        `• **Knowledge Base:** \`v${st.knowledgeVersion}\` (\`${st.knowledgeChunks}\` chunks)\n` +
-        `**Warnings:**\n${warnLines}`
-      : `**🤖 Piyade AI — Sistem Durumu**\n` +
-        `• **Durum:** ${st.enabled ? '🟢 Açık' : '🔴 Kapalı'} | **Görsel Üretimi:** ${st.imageEnabled ? '🟢 Açık' : '🔴 Kapalı'}\n` +
-        `• **Modeller:** Sohbet \`${st.chatModel}\` | Yedek \`${st.fallbackModel}\` | Görsel \`${st.imageModel}\`\n` +
-        `• **Model Doğrulama:** ${st.modelCheckSummary}\n` +
-        `• **Anahtar Kaynağı:** \`${st.apiKeySource}\` *(değer gizli)*\n` +
-        `• **Bugün (${c.day}) Kimliksiz Sayaçlar:** istek=\`${c.requests}\`, token=\`${c.tokens}\`, görsel=\`${c.images}\`, hata=\`${c.errors}\`, ret=\`${c.refusals}\`, hızSınırı=\`${c.rateLimited}\`, ihlal=\`${c.violations}\`\n` +
-        `• **Aktif Başlıklar:** \`${st.activeThreadCount} / ${st.maxActiveThreads}\`\n` +
-        `• **Bilgi Tabanı:** \`v${st.knowledgeVersion}\` (\`${st.knowledgeChunks}\` parça)\n` +
-        `**Uyarılar:**\n${warnLines}`;
-
-    return interaction.reply({
-      content: text.slice(0, 2000),
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: text,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 
   if (sub === 'ac' || sub === 'kapat') {
@@ -215,17 +296,21 @@ async function execute(interaction, deps = {}) {
       );
     }
 
-    return interaction.reply({
-      content: enable
-        ? isEn
-          ? '🟢 Piyade AI has been **enabled** and the entry panel was updated.'
-          : '🟢 Piyade AI **açıldı** ve giriş mesajı güncellendi.'
-        : isEn
-          ? '🔴 Piyade AI has been **disabled** and the entry panel was updated.'
-          : '🔴 Piyade AI **kapatıldı** ve giriş mesajı güncellendi.',
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: enable
+          ? isEn
+            ? '🟢 Piyade AI has been **enabled** and the entry panel was updated.'
+            : '🟢 Piyade AI **açıldı** ve giriş mesajı güncellendi.'
+          : isEn
+            ? '🔴 Piyade AI has been **disabled** and the entry panel was updated.'
+            : '🔴 Piyade AI **kapatıldı** ve giriş mesajı güncellendi.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 
   if (sub === 'gorsel') {
@@ -238,17 +323,21 @@ async function execute(interaction, deps = {}) {
     }
     await mgr.ensureEntryPanelMessage(guild).catch(() => {});
 
-    return interaction.reply({
-      content: enableImg
-        ? isEn
-          ? '🎨 Piyade AI image generation is now **enabled**.'
-          : '🎨 Piyade AI görsel üretimi **açıldı**.'
-        : isEn
-          ? '🎨 Piyade AI image generation is now **disabled**.'
-          : '🎨 Piyade AI görsel üretimi **kapatıldı**.',
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: enableImg
+          ? isEn
+            ? '🎨 Piyade AI image generation is now **enabled**.'
+            : '🎨 Piyade AI görsel üretimi **açıldı**.'
+          : isEn
+            ? '🎨 Piyade AI image generation is now **disabled**.'
+            : '🎨 Piyade AI görsel üretimi **kapatıldı**.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 
   if (sub === 'yasakla') {
@@ -271,13 +360,17 @@ async function execute(interaction, deps = {}) {
       `🚫 [Piyade AI] Bir üye için AI erişimi kısıtlandı (süre: **${dur.tr}**).`
     );
 
-    return interaction.reply({
-      content: isEn
-        ? `🚫 Piyade AI access restricted for **${targetUser.username}** (${dur.en}).`
-        : `🚫 **${targetUser.username}** için Piyade AI erişimi kısıtlandı (**${dur.tr}**).`,
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: isEn
+          ? `🚫 Piyade AI access restricted for **${targetUser.username}** (${dur.en}).`
+          : `🚫 **${targetUser.username}** için Piyade AI erişimi kısıtlandı (**${dur.tr}**).`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 
   if (sub === 'yasagi-kaldir') {
@@ -285,28 +378,36 @@ async function execute(interaction, deps = {}) {
     const removed = db.removeAiBan(targetUser.id, { immediate: true });
     mgr.userViolations?.delete?.(String(targetUser.id));
 
-    return interaction.reply({
-      content: removed
-        ? isEn
-          ? `✅ Piyade AI ban lifted for **${targetUser.username}**.`
-          : `✅ **${targetUser.username}** için Piyade AI yasağı kaldırıldı.`
-        : isEn
-          ? `ℹ️ **${targetUser.username}** does not have an active Piyade AI ban.`
-          : `ℹ️ **${targetUser.username}** için aktif bir Piyade AI yasağı bulunmuyor.`,
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: removed
+          ? isEn
+            ? `✅ Piyade AI ban lifted for **${targetUser.username}**.`
+            : `✅ **${targetUser.username}** için Piyade AI yasağı kaldırıldı.`
+          : isEn
+            ? `ℹ️ **${targetUser.username}** does not have an active Piyade AI ban.`
+            : `ℹ️ **${targetUser.username}** için aktif bir Piyade AI yasağı bulunmuyor.`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 
   if (sub === 'bilgi-yenile') {
     const summary = mgr.reloadKnowledgeBase();
-    return interaction.reply({
-      content: isEn
-        ? `📚 Knowledge base reloaded: **v${summary.version}** (**${summary.chunkCount}** chunks).`
-        : `📚 Bilgi tabanı yeniden yüklendi: **v${summary.version}** (**${summary.chunkCount}** parça).`,
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: isEn
+          ? `📚 Knowledge base reloaded: **v${summary.version}** (**${summary.chunkCount}** chunks).`
+          : `📚 Bilgi tabanı yeniden yüklendi: **v${summary.version}** (**${summary.chunkCount}** parça).`,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: mgr.metrics }
+    );
   }
 }
 
@@ -314,4 +415,5 @@ module.exports = {
   data,
   execute,
   isStrictDeveloper,
+  formatAiStatusMessage,
 };

@@ -9,6 +9,7 @@ const {
   EmbedBuilder,
   ButtonBuilder,
   ButtonStyle,
+  MessageFlags,
   PermissionFlagsBits,
 } = require('discord.js');
 
@@ -882,12 +883,16 @@ module.exports = {
         }
       }
     } catch (err) {
+      const errCode = Number(err?.code || err?.rawError?.code || 0);
+      if (errCode === 10062 || errCode === 40060 || errCode === 10008) {
+        return;
+      }
       console.error('[INTERACTION ERROR] Beklenmeyen hata:', err);
       if (!interaction.replied && !interaction.deferred) {
         await interaction
           .reply({
             content: '❌ Bir hata meydana geldi! Lütfen yetkililere danışın.',
-            ephemeral: true,
+            flags: MessageFlags.Ephemeral,
           })
           .catch(() => {});
       }

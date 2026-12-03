@@ -12,6 +12,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 const {
   ActionRowBuilder,
   AttachmentBuilder,
@@ -27,9 +28,22 @@ const config = require('../../config');
 const database = require('../utils/database');
 const { resolveLang } = require('../utils/i18n');
 const { sanitizeTextInput } = require('../utils/inputSanitizer');
+const { isProfanityBusy } = require('../utils/moderationManager');
 const { createProvider } = require('./providers');
 const knowledgeBase = require('./knowledgeBase');
 const roleReader = require('./roleReader');
+const {
+  AI_ERROR_CLASSES,
+  classifyProviderError,
+  getUserMessageForError,
+  getAutoRetryProgressMessage,
+  getRegeneratingMessage,
+  extractRetryAfterMs,
+} = require('./errors');
+const { ModelChainManager } = require('./modelChain');
+const { ResilientGenerator } = require('./generate');
+const { AiMetrics } = require('./metrics');
+const { safeDeferReply, safeDeferUpdate, safeRespond } = require('./interactionSafety');
 const {
   generateCanaryToken,
   analyzeUserInput,
@@ -54,13 +68,13 @@ const BTN_END_NO_PREFIX = 'ai_end_no:';
 const BTN_REPORT_PREFIX = 'ai_report:';
 const BTN_REPORT_OK_PREFIX = 'ai_report_ok:';
 const BTN_REPORT_NO_PREFIX = 'ai_report_no:';
+const BTN_RETRY_PREFIX = 'ai_retry:';
 
 const TOPIC_SEPARATOR_TEXT = '— Yeni konu —';
 const WELCOME_FOOTER_MARKER = 'Piyade AI • karşılama';
 const TYPING_REFRESH_MS = 8000;
 const HOURLY_CLEANUP_MS = 60 * 60 * 1000;
-const CIRCUIT_BREAKER_THRESHOLD = 4;
-const CIRCUIT_BREAKER_OPEN_MS = 60 * 1000;
+const HOURLY_METRICS_MS = 60 * 60 * 1000;
 const MAX_DISCORD_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB güvenli Discord eki sınırı
 
 // Kullanıcının yazdığı metnin dilini kaba hatlarıyla tespit eder (TR vs EN)
@@ -381,21 +395,38 @@ class AiManager {
     this.logger = options.logger || console;
     this.sleepFn =
       options.sleepFn ||
-      ((ms) =>
-        new Promise((resolve) => {
-          const t = this._setTimeout(resolve, ms);
+      ((ms, signal) =>
+        new Promise((resolve, reject) => {
+          if (signal?.aborted) {
+            const e = new Error('ABORTED');
+            e.code = 'ABORTED';
+            reject(e);
+            return;
+          }
+          const onAbort = () => {
+            this._clearTimeout(t);
+            const e = new Error('ABORTED');
+            e.code = 'ABORTED';
+            reject(e);
+          };
+          const t = this._setTimeout(() => {
+            if (signal) signal.removeEventListener('abort', onAbort);
+            resolve();
+          }, Math.max(0, ms));
           t?.unref?.();
+          if (signal) signal.addEventListener('abort', onAbort, { once: true });
         }));
-    // Küfür filtresine öncelik vermek için opsiyonel kanca
-    this.isProfanityBusyFn = options.isProfanityBusyFn || (() => false);
+    // Küfür filtresine öncelik vermek için salt okunur gözlem kancası (filtreyi DEĞİŞTİRMEZ)
+    this.isProfanityBusyFn = options.isProfanityBusyFn || isProfanityBusy;
 
     this.guild = null;
     this.client = null;
     this.canaryToken = generateCanaryToken();
     this.systemPromptTemplate = this._loadSystemPromptTemplate();
 
-    // Doğrulama ve model durumu
+    // Doğrulama, anahtar ayrımı ve model durumu
     this.apiKeySource = 'NONE';
+    this.keySeparation = config.getAiKeySeparationStatus(this.envObj);
     this.activeChatModel = null;
     this.activeFallbackModel = null;
     this.activeImageModel = null;
@@ -412,9 +443,30 @@ class AiManager {
     this.imageAutoDisabledUntil = 0;
     this.imageAutoDisableReason = null;
 
-    // Devre kesici (circuit breaker)
-    this.consecutiveProviderErrors = 0;
-    this.circuitOpenUntil = 0;
+    // Dayanıklılık çekirdeği: kimliksiz telemetri, model zinciri (model başına kesici) ve üretim motoru
+    this.metrics = options.metrics || new AiMetrics({ nowFn: this.now });
+    this.modelChain =
+      options.modelChain ||
+      new ModelChainManager({
+        db: this.db,
+        getConfig: () => this.getConfig(),
+        nowFn: this.now,
+        logger: this.logger,
+      });
+    this.generator =
+      options.generator ||
+      new ResilientGenerator({
+        modelChain: this.modelChain,
+        metrics: this.metrics,
+        getConfig: () => this.getConfig(),
+        isProfanityBusyFn: () => Boolean(this.isProfanityBusyFn()),
+        nowFn: this.now,
+        setTimeoutFn: this._setTimeout,
+        clearTimeoutFn: this._clearTimeout,
+        sleepFn: this.sleepFn,
+        randomFn: options.randomFn,
+        logger: this.logger,
+      });
 
     // Bellek içi hız sınırı, ihlal penceresi ve eşzamanlılık kuyrukları (içerik YOK)
     this.creatingThreadUsers = new Set();
@@ -423,15 +475,20 @@ class AiManager {
     this.userImageTimestamps = new Map();     // Map<userId, { day, count, lastAt }>
     this.userViolations = new Map();          // Map<userId, number[]> (kayan pencere)
 
-    // Thread başına 1 aktif + en çok 1 bekleyen mesaj sırası
+    // Thread başına 1 aktif + en çok 1 bekleyen mesaj sırası + iptal/tekrar deneme haritaları
     this.threadProcessing = new Set();
-    this.threadPendingSlot = new Map();       // Map<threadId, Message>
+    this.threadPendingSlot = new Map();       // Map<threadId, job>
+    this.activeThreadAbort = new Map();       // Map<threadId, { requestId, controller }>
+    this.lastFailedRetryByThread = new Map(); // Map<threadId, retryEntry> (5 dk TTL)
 
     // Global adil eşzamanlılık kuyruğu (GLOBAL_CONCURRENCY = 4)
     this.activeGlobalGenerations = 0;
     this.globalQueue = [];
 
     this._cleanupInterval = null;
+    this._discoveryInterval = null;
+    this._probeInterval = null;
+    this._metricsInterval = null;
   }
 
   getConfig() {
@@ -483,7 +540,8 @@ class AiManager {
       customId.startsWith(BTN_END_NO_PREFIX) ||
       customId.startsWith(BTN_REPORT_PREFIX) ||
       customId.startsWith(BTN_REPORT_OK_PREFIX) ||
-      customId.startsWith(BTN_REPORT_NO_PREFIX)
+      customId.startsWith(BTN_REPORT_NO_PREFIX) ||
+      customId.startsWith(BTN_RETRY_PREFIX)
     );
   }
 
@@ -515,8 +573,9 @@ class AiManager {
       this.startupWarnings.push(`Bilgi tabanı yüklenemedi: ${err.message}`);
     }
 
-    // 2. API anahtarı kaynağını çöz (DEĞER ASLA LOGLANMAZ!)
+    // 2. API anahtarı kaynağını ve küfür filtresi ayrımını çöz (DEĞER ASLA LOGLANMAZ!)
     const keyInfo = config.resolveAiChatApiKey(this.envObj);
+    this.keySeparation = config.getAiKeySeparationStatus(this.envObj);
     this.apiKeySource = keyInfo.source;
     this.capabilities.hasApiKey = Boolean(this.provider || keyInfo.apiKey);
 
@@ -524,12 +583,13 @@ class AiManager {
       this.provider = this.providerFactory({
         providerName: 'gemini',
         apiKey: keyInfo.apiKey,
-        timeoutMs: Math.max(5000, Number(aiCfg.REQUEST_TIMEOUT_SEC ?? 45) * 1000),
+        timeoutMs: Math.max(5000, Number(aiCfg.TOTAL_TIMEOUT_MS ?? 60000)),
+        thinkingMode: aiCfg.THINKING || 'off',
       });
     }
 
-    this.activeChatModel = aiCfg.CHAT_MODEL || 'gemini-3.8-flash';
-    this.activeFallbackModel = aiCfg.FALLBACK_MODEL || 'gemini-3.1-flash-lite-preview';
+    this.activeChatModel = aiCfg.CHAT_MODEL || null;
+    this.activeFallbackModel = aiCfg.FALLBACK_MODEL || null;
     this.activeImageModel = aiCfg.IMAGE_MODEL || 'gemini-3.1-flash-image-preview';
 
     if (!this.capabilities.hasApiKey) {
@@ -537,8 +597,16 @@ class AiManager {
       this.startupWarnings.push('API anahtarı eksik (AI_CHAT_API_KEY / GEMINI_API_KEY).');
       this.logger.warn(msg);
     } else {
-      this.logger.log(`[PİYADE AI] Anahtar kaynağı: ${this.apiKeySource === 'NONE' ? 'enjekte-sağlayıcı' : this.apiKeySource} (değer gizli).`);
-      await this._verifyModelsOnStartup();
+      const sourceLabel = this.apiKeySource === 'NONE' ? 'enjekte-sağlayıcı' : this.apiKeySource;
+      const sepLabel = this.keySeparation.sharedWithProfanity
+        ? 'küfür filtresiyle AYNI anahtar/proje'
+        : 'küfür filtresinden ayrı anahtar';
+      this.logger.log(`[PİYADE AI] Anahtar kaynağı: ${sourceLabel} (${sepLabel}; değer gizli).`);
+      if (this.keySeparation.sharedWithProfanity && this.keySeparation.warningTr) {
+        this.startupWarnings.push(this.keySeparation.warningTr);
+        this.logger.warn(`[PİYADE AI KOTA UYARI] ${this.keySeparation.warningTr}`);
+      }
+      await this._discoverModels({ isStartup: true });
     }
 
     // 3. Giriş kanalı ve bot izinlerini doğrula (bot asla çökmez)
@@ -551,11 +619,11 @@ class AiManager {
       });
     }
 
-    // 5. Yeniden başlatma sonrası thread kayıt defterini uzlaştır ve saatlik temizliği başlat
+    // 5. Yeniden başlatma sonrası thread kayıt defterini uzlaştır ve arka plan zamanlayıcılarını başlat
     if (guild) {
       await this.reconcileAndCleanupThreads(guild).catch(() => {});
     }
-    this._startHourlyCleanup();
+    this._startBackgroundTimers();
 
     this.capabilities.ready =
       this.capabilities.hasApiKey && this.capabilities.entryChannelOk && this.capabilities.canCreateThreads;
@@ -564,76 +632,51 @@ class AiManager {
       ready: this.capabilities.ready,
       warnings: [...this.startupWarnings],
       apiKeySource: this.apiKeySource,
+      keySeparation: this.keySeparation,
+      modelChain: this.modelChain.getChain(),
       activeChatModel: this.activeChatModel,
       activeFallbackModel: this.activeFallbackModel,
       activeImageModel: this.activeImageModel,
     };
   }
 
-  async _verifyModelsOnStartup() {
+  async _discoverModels({ isStartup = false } = {}) {
     if (!this.provider || typeof this.provider.listModels !== 'function') {
-      this.modelCheckSummary = 'listModels desteklenmiyor';
-      return;
+      const fallbackChain = this.modelChain.getChain();
+      this.activeChatModel = fallbackChain[0] || this.activeChatModel;
+      this.activeFallbackModel = fallbackChain[1] || fallbackChain[0] || this.activeFallbackModel;
+      this.modelCheckSummary = `listModels desteklenmiyor (${fallbackChain.length} model)`;
+      return { ok: false, chain: fallbackChain };
     }
 
-    try {
-      const available = await this.provider.listModels({ timeoutMs: 10000 });
-      if (!Array.isArray(available) || available.length === 0) {
-        this.modelCheckSummary = 'liste boş (yapılandırılmış modeller korunuyor)';
-        return;
-      }
+    const res = await this.modelChain.discover(this.provider);
+    const chain = res.chain || this.modelChain.getChain();
+    this.activeChatModel = chain[0] || this.activeChatModel;
+    this.activeFallbackModel = chain[1] || chain[0] || this.activeFallbackModel;
 
-      const availSet = new Set(available);
-      const pickAlternative = (preferred, candidates) => {
-        if (availSet.has(preferred)) return { model: preferred, substituted: false };
-        for (const c of candidates) {
-          if (availSet.has(c)) return { model: c, substituted: true };
+    if (res.ok) {
+      this.modelCheckSummary = `keşfedildi (${chain.length} model: ${chain.slice(0, 3).join(' → ')})`;
+      if (isStartup && res.warning) {
+        this.startupWarnings.push(res.warning);
+      }
+      // Görsel modeli de erişilebilir listede yoksa uyumlu görsel modeline düş
+      try {
+        const rawList = await this.provider.listModels({ timeoutMs: 8000, includeMetadata: false });
+        if (Array.isArray(rawList) && rawList.length > 0 && !rawList.includes(this.activeImageModel)) {
+          const altImg = rawList.find((m) => /image/i.test(String(m)));
+          if (altImg) this.activeImageModel = altImg;
         }
-        const anyFlash = available.find((m) => /gemini.*flash/i.test(m) && !/image|tts|audio/i.test(m));
-        if (anyFlash) return { model: anyFlash, substituted: true };
-        return { model: preferred, substituted: false, missing: true };
-      };
-
-      const chatPick = pickAlternative(this.activeChatModel, [
-        'gemini-3.8-flash',
-        'gemini-2.5-flash',
-        'gemini-2.0-flash',
-        this.activeFallbackModel,
-      ]);
-      if (chatPick.substituted) {
-        this.logger.warn(
-          `[PİYADE AI MODEL] '${this.activeChatModel}' erişilebilir listede bulunamadı; alternatif seçildi: '${chatPick.model}'.`
-        );
-        this.startupWarnings.push(`Ana model alternatife düşürüldü: ${chatPick.model}`);
-        this.activeChatModel = chatPick.model;
-      } else if (chatPick.missing) {
-        this.startupWarnings.push(`Ana model doğrulanamadı: ${this.activeChatModel}`);
+      } catch {
+        // Görsel modeli kontrolü sessiz geçilir
       }
-
-      const fbPick = pickAlternative(this.activeFallbackModel, [
-        'gemini-3.1-flash-lite-preview',
-        'gemini-2.5-flash-lite',
-        'gemini-2.0-flash-lite',
-        this.activeChatModel,
-      ]);
-      if (fbPick.substituted) {
-        this.activeFallbackModel = fbPick.model;
+    } else {
+      this.modelCheckSummary = `keşif başarısız (son bilinen ${chain.length} model korunuyor)`;
+      if (isStartup && res.warning) {
+        this.startupWarnings.push(res.warning);
       }
-
-      const imgOk = availSet.has(this.activeImageModel);
-      if (!imgOk) {
-        const altImg = available.find((m) => /image/i.test(m));
-        if (altImg) {
-          this.activeImageModel = altImg;
-        }
-      }
-
-      this.modelCheckSummary = `doğrulandı (${available.length} model tarandı)`;
-    } catch (err) {
-      this.modelCheckSummary = `doğrulanamadı (${err?.code || 'ERR'})`;
-      this.startupWarnings.push(`Model listesi doğrulaması başarısız (${err?.code || 'ERR'}).`);
-      this.logger.warn(`[PİYADE AI UYARI] Model listesi doğrulanamadı; varsayılan model adları korunuyor.`);
     }
+
+    return res;
   }
 
   _validateGuildAndPermissions(guild) {
@@ -757,13 +800,38 @@ class AiManager {
   }
 
   // =========================================================================
-  // 2. BUTON ETKİLEŞİMLERİ (GİRİŞ, ONAY, YENİ KONU, BİTİR, BİLDİR)
+  // 2. BUTON ETKİLEŞİMLERİ (GİRİŞ, ONAY, YENİ KONU, BİTİR, BİLDİR, TEKRAR DENE)
+  //    10062 koruması: TÜM işleyiciler ilk satırda deferReply / deferUpdate çağırır.
   // =========================================================================
+
+  /**
+   * Belirli bir thread'de süren aktif üretimi (varsa) derhal iptal eder.
+   */
+  cancelActiveThreadGeneration(threadId, reason = 'USER_CANCELLED') {
+    const tid = String(threadId || '');
+    const active = this.activeThreadAbort.get(tid);
+    if (active && active.controller && !active.controller.signal.aborted) {
+      try {
+        const err = new Error(reason);
+        err.code = 'ABORTED';
+        active.controller.abort(err);
+      } catch {
+        active.controller.abort();
+      }
+      return true;
+    }
+    return false;
+  }
 
   async handleButton(interaction) {
     const cid = String(interaction?.customId || '');
     if (cid === BTN_INFO) {
-      return interaction.reply(buildPrivacyInfoPayload(resolveLang(interaction), this.getConfig()));
+      await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+      return safeRespond(
+        interaction,
+        buildPrivacyInfoPayload(resolveLang(interaction), this.getConfig()),
+        { metrics: this.metrics }
+      );
     }
     if (cid === BTN_START) {
       return this._handleStartButton(interaction);
@@ -793,6 +861,11 @@ class AiManager {
     }
     if (cid.startsWith(BTN_REPORT_NO_PREFIX)) {
       return this._handleReportCancelButton(interaction, cid.slice(BTN_REPORT_NO_PREFIX.length));
+    }
+    if (cid.startsWith(BTN_RETRY_PREFIX)) {
+      const rest = cid.slice(BTN_RETRY_PREFIX.length);
+      const [threadId, requestId] = rest.split(':');
+      return this._handleRetryButton(interaction, threadId, requestId);
     }
   }
 
@@ -915,27 +988,34 @@ class AiManager {
   }
 
   async _handleStartButton(interaction) {
+    // 10062 koruması: tüm ağ/DB/thread işlemlerinden ÖNCE deferReply çağır
+    await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+
     const lang = resolveLang(interaction);
     const aiCfg = this.getConfig();
     const userId = String(interaction.user.id);
 
     const check = await this._runStartPreChecks(interaction);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
     // İlk kullanım onayı veya sürüm güncellemesi kontrolü
     const consent = this.db.getAiConsent(userId);
     const requiredVersion = String(aiCfg.CONSENT_VERSION || '1.0');
     if (!consent || String(consent.version) !== requiredVersion) {
-      return interaction.reply(buildConsentPayload(userId, lang, aiCfg));
+      return safeRespond(interaction, buildConsentPayload(userId, lang, aiCfg), { metrics: this.metrics });
     }
 
-    return this._createPrivateAiThread(interaction, { alreadyDeferred: false });
+    return this._createPrivateAiThread(interaction, { alreadyDeferred: Boolean(interaction.deferred) });
   }
 
   async _handleConsentButton(interaction, action, targetUid) {
@@ -944,37 +1024,57 @@ class AiManager {
     const actorId = String(interaction.user.id);
 
     if (actorId !== String(targetUid)) {
-      return interaction.reply({
-        content: isEn ? '❌ This button is not for you.' : '❌ Bu buton sana ait değil.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+      return safeRespond(
+        interaction,
+        {
+          content: isEn ? '❌ This button is not for you.' : '❌ Bu buton sana ait değil.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
+    // 10062 koruması: ilk await'ten önce deferUpdate
+    await safeDeferUpdate(interaction, { metrics: this.metrics });
+
     if (action === 'cancel') {
-      return interaction.update({
-        content: isEn ? 'ℹ️ Cancelled. You can start anytime.' : 'ℹ️ İptal edildi. İstediğin zaman tekrar başlayabilirsin.',
-        embeds: [],
-        components: [],
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: isEn ? 'ℹ️ Cancelled. You can start anytime.' : 'ℹ️ İptal edildi. İstediğin zaman tekrar başlayabilirsin.',
+          embeds: [],
+          components: [],
+        },
+        { preferUpdate: true, metrics: this.metrics }
+      );
     }
 
     if (action !== 'accept') {
-      return interaction.reply({
-        content: isEn ? '⚠️ This message has expired.' : '⚠️ Bu mesaj eskidi.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: isEn ? '⚠️ This message has expired.' : '⚠️ Bu mesaj eskidi.',
+          embeds: [],
+          components: [],
+        },
+        { preferUpdate: true, metrics: this.metrics }
+      );
     }
 
     const aiCfg = this.getConfig();
     const check = await this._runStartPreChecks(interaction);
     if (!check.ok) {
-      return interaction.update({
-        content: check.content,
-        embeds: [],
-        components: [],
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          embeds: [],
+          components: [],
+        },
+        { preferUpdate: true, metrics: this.metrics }
+      );
     }
 
     // Kalıcı onay kaydı (init/save listesinde korunur)
@@ -983,11 +1083,15 @@ class AiManager {
       immediate: true,
     });
 
-    await interaction.update({
-      content: isEn ? '⏳ Opening your private chat thread...' : '⏳ Gizli sohbet başlığın hazırlanıyor...',
-      embeds: [],
-      components: [],
-    });
+    await safeRespond(
+      interaction,
+      {
+        content: isEn ? '⏳ Opening your private chat thread...' : '⏳ Gizli sohbet başlığın hazırlanıyor...',
+        embeds: [],
+        components: [],
+      },
+      { preferUpdate: true, metrics: this.metrics }
+    );
 
     return this._createPrivateAiThread(interaction, { alreadyDeferred: true });
   }
@@ -999,10 +1103,17 @@ class AiManager {
     const userId = String(interaction.user.id);
 
     const respond = async (content) => {
-      if (alreadyDeferred || interaction.deferred || interaction.replied) {
-        return interaction.editReply({ content, embeds: [], components: [], allowedMentions: { parse: [] } });
-      }
-      return interaction.reply({ content, flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+      return safeRespond(
+        interaction,
+        {
+          content,
+          embeds: [],
+          components: [],
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { preferUpdate: false, metrics: this.metrics }
+      );
     };
 
     if (this.creatingThreadUsers.has(userId)) {
@@ -1015,6 +1126,19 @@ class AiManager {
 
     this.creatingThreadUsers.add(userId);
     try {
+      // Süre kısıtını aşma riskine karşı defer edildiyse hızlı bir ⏳ ilerleme yanıtı göster
+      if (!alreadyDeferred && interaction.deferred && typeof interaction.editReply === 'function') {
+        await safeRespond(
+          interaction,
+          {
+            content: isEn ? '⏳ Opening your private chat thread...' : '⏳ Gizli sohbet başlığın hazırlanıyor...',
+            embeds: [],
+            components: [],
+          },
+          { metrics: this.metrics }
+        );
+      }
+
       const guild = interaction.guild;
       const entryId = String(aiCfg.ENTRY_CHANNEL_ID || interaction.channelId || '');
       const entryChannel =
@@ -1128,14 +1252,25 @@ class AiManager {
   }
 
   async _handleResetTopicButton(interaction, threadId) {
+    await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
+
+    // Üretim sürerken Yeni Konu'ya basılırsa aktif üretimi ve bekleyen sırayı iptal et
+    this.threadPendingSlot.delete(String(threadId));
+    this.lastFailedRetryByThread.delete(String(threadId));
+    this.cancelActiveThreadGeneration(threadId, 'TOPIC_RESET');
 
     const channel = interaction.channel;
     if (channel && typeof channel.send === 'function') {
@@ -1148,23 +1283,33 @@ class AiManager {
     }
     this.db.touchAiThread(threadId, { nowMs: this.now(), immediate: false });
 
-    return interaction.reply({
-      content: check.isEn
-        ? '🧹 Topic reset! New messages will start with a fresh context.'
-        : '🧹 Yeni konu başlatıldı! Bundan sonraki mesajların temiz bağlamla yanıtlanacak.',
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: check.isEn
+          ? '🧹 Topic reset! New messages will start with a fresh context.'
+          : '🧹 Yeni konu başlatıldı! Bundan sonraki mesajların temiz bağlamla yanıtlanacak.',
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: this.metrics }
+    );
   }
 
   async _handleEndAskButton(interaction, threadId) {
+    await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
     const row = new ActionRowBuilder().addComponents(
@@ -1178,33 +1323,52 @@ class AiManager {
         .setStyle(ButtonStyle.Secondary)
     );
 
-    return interaction.reply({
-      content: check.isEn
-        ? '⚠️ Are you sure you want to end and delete this private chat thread? This cannot be undone.'
-        : '⚠️ Bu özel sohbet başlığını bitirip silmek istediğine emin misin? Bu işlem geri alınamaz.',
-      components: [row],
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: check.isEn
+          ? '⚠️ Are you sure you want to end and delete this private chat thread? This cannot be undone.'
+          : '⚠️ Bu özel sohbet başlığını bitirip silmek istediğine emin misin? Bu işlem geri alınamaz.',
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: this.metrics }
+    );
   }
 
   async _handleEndConfirmButton(interaction, threadId) {
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
-    await interaction.update({
-      content: check.isEn ? '🗑️ Deleting your chat thread...' : '🗑️ Sohbet başlığın siliniyor...',
-      components: [],
-    });
+    await safeDeferUpdate(interaction, { metrics: this.metrics });
+
+    // Üretim sürerken Sohbeti Bitir onaylanırsa aktif üretimi hemen iptal et
+    this.threadPendingSlot.delete(String(threadId));
+    this.lastFailedRetryByThread.delete(String(threadId));
+    this.cancelActiveThreadGeneration(threadId, 'CHAT_ENDED');
+
+    await safeRespond(
+      interaction,
+      {
+        content: check.isEn ? '🗑️ Deleting your chat thread...' : '🗑️ Sohbet başlığın siliniyor...',
+        components: [],
+      },
+      { preferUpdate: true, metrics: this.metrics }
+    );
 
     this.db.removeAiThread(threadId);
-    this.threadPendingSlot.delete(String(threadId));
     const channel =
       interaction.channel ||
       interaction.guild?.channels?.cache?.get?.(threadId) ||
@@ -1217,36 +1381,56 @@ class AiManager {
   async _handleEndCancelButton(interaction, threadId) {
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
-    return interaction.update({
-      content: check.isEn ? 'ℹ️ Cancelled. Your chat stays open.' : 'ℹ️ Vazgeçildi. Sohbetin açık kalmaya devam ediyor.',
-      components: [],
-    });
+    await safeDeferUpdate(interaction, { metrics: this.metrics });
+    return safeRespond(
+      interaction,
+      {
+        content: check.isEn ? 'ℹ️ Cancelled. Your chat stays open.' : 'ℹ️ Vazgeçildi. Sohbetin açık kalmaya devam ediyor.',
+        components: [],
+      },
+      { preferUpdate: true, metrics: this.metrics }
+    );
   }
 
   async _handleReportAskButton(interaction, threadId) {
+    await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
     const aiCfg = this.getConfig();
     if (!aiCfg.REPORT_CHANNEL_ID) {
-      return interaction.reply({
-        content: check.isEn ? 'ℹ️ Reporting is currently disabled.' : 'ℹ️ Cevap bildirme özelliği şu an aktif değil.',
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.isEn ? 'ℹ️ Reporting is currently disabled.' : 'ℹ️ Cevap bildirme özelliği şu an aktif değil.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
 
     const row = new ActionRowBuilder().addComponents(
@@ -1260,25 +1444,36 @@ class AiManager {
         .setStyle(ButtonStyle.Secondary)
     );
 
-    return interaction.reply({
-      content: check.isEn
-        ? '🚩 **Explicit Confirmation Required:** If you confirm, your **last message** and the bot\'s **last response** (truncated) will be sent to the staff review channel so they can inspect the issue. Do you approve?'
-        : '🚩 **Açık Onay Gerekiyor:** Onaylarsan bu sohbetteki **son mesajın** ve botun **son cevabı** (kısaltılmış olarak) incelenmek üzere yetkili bildirim kanalına gönderilecektir. Gönderilmesini onaylıyor musun?',
-      components: [row],
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: check.isEn
+          ? '🚩 **Explicit Confirmation Required:** If you confirm, your **last message** and the bot\'s **last response** (truncated) will be sent to the staff review channel so they can inspect the issue. Do you approve?'
+          : '🚩 **Açık Onay Gerekiyor:** Onaylarsan bu sohbetteki **son mesajın** ve botun **son cevabı** (kısaltılmış olarak) incelenmek üzere yetkili bildirim kanalına gönderilecektir. Gönderilmesini onaylıyor musun?',
+        components: [row],
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: this.metrics }
+    );
   }
 
   async _handleReportConfirmButton(interaction, threadId) {
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
-        flags: MessageFlags.Ephemeral,
-        allowedMentions: { parse: [] },
-      });
+      await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
     }
+
+    await safeDeferUpdate(interaction, { metrics: this.metrics });
 
     const aiCfg = this.getConfig();
     const reportChannelId = aiCfg.REPORT_CHANNEL_ID ? String(aiCfg.REPORT_CHANNEL_ID) : null;
@@ -1287,12 +1482,16 @@ class AiManager {
       : null;
 
     if (!reportChannel || typeof reportChannel.send !== 'function') {
-      return interaction.update({
-        content: check.isEn
-          ? '⚠️ Staff report channel is unavailable right now.'
-          : '⚠️ Yetkili bildirim kanalı şu an kullanılamıyor.',
-        components: [],
-      });
+      return safeRespond(
+        interaction,
+        {
+          content: check.isEn
+            ? '⚠️ Staff report channel is unavailable right now.'
+            : '⚠️ Yetkili bildirim kanalı şu an kullanılamıyor.',
+          components: [],
+        },
+        { preferUpdate: true, metrics: this.metrics }
+      );
     }
 
     const botId = interaction.client?.user?.id || interaction.guild?.members?.me?.id || null;
@@ -1337,27 +1536,136 @@ class AiManager {
       })
       .catch(() => {});
 
-    return interaction.update({
-      content: check.isEn
-        ? '✅ Thank you! Your report has been forwarded to staff.'
-        : '✅ Teşekkürler! Bildirimin yetkili kanalına iletildi.',
-      components: [],
-    });
+    return safeRespond(
+      interaction,
+      {
+        content: check.isEn
+          ? '✅ Thank you! Your report has been forwarded to staff.'
+          : '✅ Teşekkürler! Bildirimin yetkili kanalına iletildi.',
+        components: [],
+      },
+      { preferUpdate: true, metrics: this.metrics }
+    );
   }
 
   async _handleReportCancelButton(interaction, threadId) {
     const check = this._checkThreadButtonOwner(interaction, threadId);
     if (!check.ok) {
-      return interaction.reply({
-        content: check.content,
+      await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
+    }
+    await safeDeferUpdate(interaction, { metrics: this.metrics });
+    return safeRespond(
+      interaction,
+      {
+        content: check.isEn ? 'ℹ️ Report cancelled.' : 'ℹ️ Bildirim iptal edildi.',
+        components: [],
+      },
+      { preferUpdate: true, metrics: this.metrics }
+    );
+  }
+
+  /**
+   * Başarısızlık sonrası [🔄 Tekrar Dene] düğmesi (ai_retry:<threadId>:<requestId>).
+   * - Yalnızca thread sahibi, yalnızca son başarısız istek ve en çok 5 dk boyunca çalışır.
+   * - Tek uçuş (single-flight): aynı mesaj için çift cevap üretmez, başarılı olunca düğmeyi kaldırır.
+   */
+  async _handleRetryButton(interaction, threadId, requestId) {
+    await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+
+    const check = this._checkThreadButtonOwner(interaction, threadId);
+    if (!check.ok) {
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
+    }
+
+    const tid = String(threadId || '');
+    const entry = this.lastFailedRetryByThread.get(tid);
+    const now = this.now();
+
+    if (!entry || String(entry.requestId) !== String(requestId) || now > entry.expiresAt) {
+      if (entry && now > entry.expiresAt) {
+        this.lastFailedRetryByThread.delete(tid);
+      }
+      if (entry?.replyMsg && typeof entry.replyMsg.edit === 'function') {
+        await entry.replyMsg.edit({ components: [], allowedMentions: { parse: [] } }).catch(() => {});
+      }
+      return safeRespond(
+        interaction,
+        {
+          content: check.isEn
+            ? '⚠️ This retry button has expired (valid for 5 minutes for the last failed message). Please send your message again.'
+            : '⚠️ Bu Tekrar Dene düğmesinin süresi doldu (yalnızca son başarısız istek için 5 dakika geçerlidir). Mesajını yeniden yazabilirsin.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
+    }
+
+    if (this.threadProcessing.has(tid)) {
+      return safeRespond(
+        interaction,
+        {
+          content: check.isEn
+            ? '⏳ A response is already being prepared in this chat.'
+            : '⏳ Bu sohbette zaten bir yanıt hazırlanıyor.',
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
+    }
+
+    // Düğmeyi hemen gizleyip çift basımı önle
+    this.lastFailedRetryByThread.delete(tid);
+    if (entry.replyMsg && typeof entry.replyMsg.edit === 'function') {
+      await entry.replyMsg
+        .edit({
+          content: entry.userLang === 'en' ? '💭 Retrying…' : '💭 Yeniden deneniyor…',
+          components: [],
+          allowedMentions: { parse: [] },
+        })
+        .catch(() => {});
+    }
+
+    await safeRespond(
+      interaction,
+      {
+        content: check.isEn ? '🔄 Retrying your last message…' : '🔄 Son mesajın tekrar deneniyor…',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
+      },
+      { metrics: this.metrics }
+    );
+
+    // Aynı mesajı yer tutucuyu yeniden kullanarak tek uçuşta işle
+    this.threadProcessing.add(tid);
+    try {
+      await this._processSingleUserTurn(tid, check.rec, {
+        message: entry.message,
+        cleanInput: entry.cleanInput,
+        userLang: entry.userLang,
+        reuseReplyMsg: entry.replyMsg,
       });
+    } finally {
+      this.threadProcessing.delete(tid);
     }
-    return interaction.update({
-      content: check.isEn ? 'ℹ️ Report cancelled.' : 'ℹ️ Bildirim iptal edildi.',
-      components: [],
-    });
   }
 
   // =========================================================================
@@ -1377,8 +1685,8 @@ class AiManager {
       );
       if (hasMarker) return true;
     }
-    // Sistem bilgi/uyarı satırlarını konuşma bağlamından hariç tut
-    if (/^(⏸️|🚫|⏳|📎|⚠️|🧹|🗑️|🚩|🎨|📋)\s/.test(content)) return true;
+    // Sistem bilgi/uyarı/yer-tutucu satırlarını konuşma bağlamından hariç tut
+    if (/^(⏸️|🚫|⏳|📎|⚠️|🧹|🗑️|🚩|🎨|📋|💭|🔄|😕)\s/.test(content)) return true;
     return false;
   }
 
@@ -1503,20 +1811,20 @@ class AiManager {
       return true;
     }
 
-    // 8. Devre kesici kontrolü
-    if (this.circuitOpenUntil > now) {
-      await replyNotice(
-        isEn
-          ? '⏳ High load right now, please try again shortly 🙏'
-          : '⏳ Şu an yoğunluk var, biraz sonra tekrar dene 🙏'
-      );
-      return true;
-    }
-
-    // 9. Thread başına tek eşzamanlı üretim + 1 bekleyen sıra yuvası
+    // 8. Thread başına tek eşzamanlı üretim + bekleyen sıra yuvası (eski global devre kesici kaldırıldı — ÖN RET YOK!)
     if (this.threadProcessing.has(threadId)) {
-      if (!this.threadPendingSlot.has(threadId)) {
+      if (aiCfg.NEW_MESSAGE_CANCELS_PENDING === true) {
+        // Yapılandırmada açıksa: bekleyen/süren eski üretimi iptal et ve yeni mesajı öne al
         this.threadPendingSlot.set(threadId, { message, cleanInput, userLang });
+        this.cancelActiveThreadGeneration(threadId, 'NEW_MESSAGE_SUPERSEDED');
+      } else if (!this.threadPendingSlot.has(threadId)) {
+        // Varsayılan: eski isteği iptal etme, yenisini sıraya al ve kısa bilgilendirme notu göster
+        this.threadPendingSlot.set(threadId, { message, cleanInput, userLang });
+        await replyNotice(
+          isEn
+            ? '⏳ I\'ll look at your new message as soon as I finish replying to the previous one.'
+            : '⏳ Önceki mesajına cevap vermeyi bitirince yenisine bakacağım.'
+        );
       } else {
         await replyNotice(
           isEn
@@ -1630,8 +1938,8 @@ class AiManager {
    * Thread'in son mesajlarından (son "— Yeni konu —" ayırıcısından sonrası) sohbet bağlamını kurar.
    */
   async buildThreadContext(channel, ownerId, botId, currentMessageId, currentCleanInput, aiCfg = this.getConfig()) {
-    const maxMessages = Math.max(6, Number(aiCfg.CONTEXT_MESSAGES ?? 24));
-    const charBudget = Math.max(2000, Number(aiCfg.CONTEXT_CHAR_BUDGET ?? 36000));
+    const maxMessages = Math.max(6, Number(aiCfg.CONTEXT_MESSAGES ?? 16));
+    const charBudget = Math.max(2000, Number(aiCfg.CONTEXT_CHAR_BUDGET ?? 20000));
 
     let fetchedList = [];
     if (channel?.messages && typeof channel.messages.fetch === 'function') {
@@ -1764,7 +2072,65 @@ class AiManager {
     this.db.incrementAiCounter('images', 1, { nowMs: now, timeZone: aiCfg.TIMEZONE });
   }
 
-  async _processSingleUserTurn(threadId, threadRec, { message, cleanInput, userLang }) {
+  /**
+   * AUTH_OR_CONFIG / BAD_REQUEST durumlarında saatte en çok 1 kez kimliksiz Developer/yetkili uyarısı yazar.
+   */
+  async _emitDeveloperConfigAlert(guild, { model, errorClass, status, code }) {
+    const alertKey = `${errorClass}:${model || 'all'}:${status || code || 0}`;
+    if (!this.metrics.shouldEmitHourlyAlert(alertKey)) return;
+
+    const line = `⚠️ [PİYADE AI YAPILANDIRMA UYARISI] sınıf=${errorClass} model=${model || '-'} kod=${status || code || 'ERR'} (saatlik tek uyarı; içerik/kimlik yok)`;
+    this.logger.warn(line);
+
+    const logChId = config.CHANNELS?.WEB_AUDIT_LOG || config.CHANNELS?.REGISTRATION_EDIT_LOG || null;
+    if (!guild || !logChId) return;
+    const ch = guild.channels?.cache?.get?.(String(logChId)) || null;
+    if (!ch || typeof ch.send !== 'function') return;
+    await ch
+      .send({
+        content: line,
+        allowedMentions: { parse: [] },
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * İstem düzeni (örtük önbellekleme / implicit caching için):
+   * Değişmeyen kısımlar (kimlik, güvenlik ilkeleri, üslup, çekirdek bilgi) HER ZAMAN aynı sırayla EN BAŞTA;
+   * değişen kısımlar (ilgili bilgi parçaları, kullanıcı rolleri, ek güvenlik hatırlatması) SONRA gelir.
+   */
+  buildSystemPromptSections({ cleanInput, rolesBlock, inputAnalysis, aiCfg = this.getConfig() }) {
+    const kbTopK = Math.max(1, Number(aiCfg.KB_TOP_K ?? 3));
+    const kbMaxChars = Math.max(500, Number(aiCfg.KB_MAX_CHARS ?? 4500));
+    const kbResult = this.kb.search(cleanInput, { topK: kbTopK, maxChars: kbMaxChars });
+    const coreText = this.kb.getCoreContext(1400);
+
+    const renderedBasePrompt = this.systemPromptTemplate.replace(/\{\{CANARY_TOKEN\}\}/g, this.canaryToken);
+    const staticSections = [renderedBasePrompt];
+    if (coreText) {
+      staticSections.push(`<cekirdek_bilgi>\n${coreText}\n</cekirdek_bilgi>`);
+    }
+
+    const dynamicSections = [];
+    if (kbResult.hasRelevantChunks) {
+      const knowledgeBody = kbResult.chunks.map((c) => c.text).join('\n\n');
+      dynamicSections.push(`<bilgi>\n${knowledgeBody}\n</bilgi>`);
+    }
+    if (rolesBlock) {
+      dynamicSections.push(rolesBlock);
+    }
+    if (inputAnalysis?.needsExtraReminder) {
+      dynamicSections.push(`[GÜVENLİK HATIRLATMASI]\n${buildExtraSecurityReminder(inputAnalysis)}`);
+    }
+
+    return {
+      finalSystemPrompt: [...staticSections, ...dynamicSections].join('\n\n'),
+      kbResult,
+      staticPrefixLength: staticSections.join('\n\n').length,
+    };
+  }
+
+  async _processSingleUserTurn(threadId, threadRec, { message, cleanInput, userLang, reuseReplyMsg = null }) {
     const aiCfg = this.getConfig();
     const isEn = userLang === 'en';
     const userId = String(threadRec.ownerId);
@@ -1772,9 +2138,14 @@ class AiManager {
     const guild = message.guild;
     const now = this.now();
     const botId = message.client?.user?.id || guild?.members?.me?.id || this.client?.user?.id || null;
+    const requestId = crypto.randomBytes(6).toString('hex');
 
-    this.db.touchAiThread(threadId, { nowMs: now, incrementMessages: true, immediate: false });
-    this.db.incrementAiCounter('requests', 1, { nowMs: now, timeZone: aiCfg.TIMEZONE });
+    // Yeni mesaj geldiğinde eski başarısız deneme düğmesi artık geçersizdir
+    if (!reuseReplyMsg) {
+      this.lastFailedRetryByThread.delete(String(threadId));
+      this.db.touchAiThread(threadId, { nowMs: now, incrementMessages: true, immediate: false });
+      this.db.incrementAiCounter('requests', 1, { nowMs: now, timeZone: aiCfg.TIMEZONE });
+    }
 
     // 1. Girdi güvenlik analizi (engellemez; kriz/enjeksiyon sezgisi üretir)
     const inputAnalysis = analyzeUserInput(cleanInput);
@@ -1806,29 +2177,40 @@ class AiManager {
       }
     }
 
-    // 2. Bilgi tabanı (RAG-lite) + Güncel kullanıcı rolleri (yalnızca sahibin rolleri)
-    const kbResult = this.kb.search(cleanInput, { topK: 4, maxChars: 6000 });
-    const coreText = this.kb.getCoreContext(1400);
+    // 2. Anında (<= 1 sn) typing göstergesi + "💭 Düşünüyorum…" yer tutucu mesajı (donmuş görünüm YOK!)
+    let typingTimer = null;
+    let replyMsg = reuseReplyMsg || null;
+    const placeholderText = isEn ? '💭 Thinking…' : '💭 Düşünüyorum…';
+
+    if (typeof channel?.sendTyping === 'function') {
+      await channel.sendTyping().catch(() => {});
+      typingTimer = this._setInterval(() => {
+        channel.sendTyping().catch(() => {});
+      }, TYPING_REFRESH_MS);
+      typingTimer?.unref?.();
+    }
+
+    if (!replyMsg && typeof channel?.send === 'function') {
+      replyMsg = await channel
+        .send({
+          content: placeholderText,
+          allowedMentions: { parse: [] },
+        })
+        .catch(() => null);
+    }
+
+    // 3. Bilgi tabanı (<= 3 parça, <= 4500 karakter) + Güncel kullanıcı rolleri + sabit-önce istem düzeni
     const roleResult = await this.roleReader.readOwnerRoles(guild, userId, { lang: userLang, aiCfg });
     const displayName = message.member?.displayName || message.author?.globalName || message.author?.username || 'Üye';
     const rolesBlock = this.roleReader.formatRolesBlock(roleResult, displayName);
+    const { finalSystemPrompt } = this.buildSystemPromptSections({
+      cleanInput,
+      rolesBlock,
+      inputAnalysis,
+      aiCfg,
+    });
 
-    const renderedBasePrompt = this.systemPromptTemplate.replace(/\{\{CANARY_TOKEN\}\}/g, this.canaryToken);
-    const systemSections = [renderedBasePrompt];
-    if (coreText) {
-      systemSections.push(`<cekirdek_bilgi>\n${coreText}\n</cekirdek_bilgi>`);
-    }
-    if (kbResult.hasRelevantChunks) {
-      const knowledgeBody = kbResult.chunks.map((c) => c.text).join('\n\n');
-      systemSections.push(`<bilgi>\n${knowledgeBody}\n</bilgi>`);
-    }
-    systemSections.push(rolesBlock);
-    if (inputAnalysis.needsExtraReminder) {
-      systemSections.push(`[GÜVENLİK HATIRLATMASI]\n${buildExtraSecurityReminder(inputAnalysis)}`);
-    }
-    const finalSystemPrompt = systemSections.join('\n\n');
-
-    // 3. Bağlamı thread mesajlarından kur
+    // 4. Bağlamı thread mesajlarından kur (<= 16 mesaj, <= 20000 karakter, en az son 6 korunur)
     const contextMessages = await this.buildThreadContext(
       channel,
       userId,
@@ -1838,30 +2220,24 @@ class AiManager {
       aiCfg
     );
 
-    // 4. Global eşzamanlılık kuyruğu + typing göstergesi + akışlı üretim
+    // 5. Global eşzamanlılık kuyruğu + tek uçuş (single-flight) iptal denetleyicisi + dayanıklı üretim
+    const turnController = new AbortController();
+    this.activeThreadAbort.set(String(threadId), { requestId, controller: turnController });
+
     await this._acquireGlobalSlot();
-    let typingTimer = null;
-    let replyMsg = null;
+    let streamHasEditedFirstToken = false;
+    let leakAborted = false;
 
     try {
-      if (typeof channel.sendTyping === 'function') {
-        await channel.sendTyping().catch(() => {});
-        typingTimer = this._setInterval(() => {
-          channel.sendTyping().catch(() => {});
-        }, TYPING_REFRESH_MS);
-        typingTimer?.unref?.();
-      }
-
       const offerImageTool = this._canOfferImageTool(userId, this.now(), aiCfg);
       const tools = offerImageTool ? [IMAGE_TOOL_DEFINITION] : [];
 
       const streamEditIntervalMs = Math.max(250, Number(aiCfg.STREAM_EDIT_INTERVAL_MS ?? 1500));
       let lastEditAt = 0;
       let rateLimitBackoffUntil = 0;
-      let leakAborted = false;
 
       const onChunk = async (_delta, accumulated) => {
-        if (leakAborted) return;
+        if (leakAborted || turnController.signal.aborted) return;
 
         // Akış sırasında kanarya / istem sızıntısı yakalanırsa anında kes
         const leakCheck = checkOutputForLeak(accumulated, {
@@ -1870,6 +2246,11 @@ class AiManager {
         });
         if (leakCheck.leaked) {
           leakAborted = true;
+          try {
+            turnController.abort(new Error('LEAK_ABORT'));
+          } catch {
+            turnController.abort();
+          }
           return;
         }
 
@@ -1886,12 +2267,32 @@ class AiManager {
         const tNow = this.now();
         if (!replyMsg) {
           lastEditAt = tNow;
+          streamHasEditedFirstToken = true;
           replyMsg = await channel
             .send({
               content: preview,
               allowedMentions: { parse: [] },
             })
             .catch(() => null);
+          return;
+        }
+
+        // İlk token geldiğinde yer tutucuyu beklemeden anında cevapla değiştir
+        if (!streamHasEditedFirstToken) {
+          streamHasEditedFirstToken = true;
+          lastEditAt = tNow;
+          try {
+            await replyMsg.edit({
+              content: preview,
+              components: [],
+              allowedMentions: { parse: [] },
+            });
+          } catch (editErr) {
+            if (editErr?.status === 429 || editErr?.code === 429) {
+              const retryMs = Number(editErr?.retryAfter || editErr?.retry_after || 2000);
+              rateLimitBackoffUntil = this.now() + Math.max(1000, retryMs);
+            }
+          }
           return;
         }
 
@@ -1912,26 +2313,57 @@ class AiManager {
         }
       };
 
-      const providerResult = await this._callProviderWithResilience({
+      // Akış ortasında duraksama olursa yarım cevabı temizle ve "yeniden üretiliyor" göster
+      const onRestartAttempt = async () => {
+        streamHasEditedFirstToken = false;
+        lastEditAt = 0;
+        if (replyMsg && typeof replyMsg.edit === 'function') {
+          await replyMsg
+            .edit({
+              content: getRegeneratingMessage(userLang),
+              components: [],
+              allowedMentions: { parse: [] },
+            })
+            .catch(() => {});
+        }
+      };
+
+      // İlk tur tükenirse yer tutucuyu dürüstçe otomatik yeniden deneme ilerlemesiyle güncelle
+      const onRoundProgress = async ({ round, totalRounds }) => {
+        streamHasEditedFirstToken = false;
+        lastEditAt = 0;
+        if (replyMsg && typeof replyMsg.edit === 'function') {
+          await replyMsg
+            .edit({
+              content: getAutoRetryProgressMessage(round, totalRounds, userLang),
+              components: [],
+              allowedMentions: { parse: [] },
+            })
+            .catch(() => {});
+        }
+      };
+
+      const totalBudgetMs = Math.max(
+        Number(aiCfg.TOTAL_TIMEOUT_MS ?? 60000),
+        Number(aiCfg.AUTO_RETRY_TOTAL_SEC ?? 90) * 1000
+      );
+      const maxRounds = Math.max(1, Number(aiCfg.AUTO_RETRY_ROUNDS ?? aiCfg.MAX_ROUNDS ?? 4));
+
+      const providerResult = await this.generator.generate({
+        provider: this.provider,
         systemPrompt: finalSystemPrompt,
         messages: contextMessages,
-        maxOutputTokens: Number(aiCfg.MAX_OUTPUT_TOKENS ?? 1500),
-        timeoutMs: Math.max(5000, Number(aiCfg.REQUEST_TIMEOUT_SEC ?? 45) * 1000),
+        maxOutputTokens: Number(aiCfg.MAX_OUTPUT_TOKENS ?? 1100),
         tools,
+        thinkingMode: aiCfg.THINKING || 'off',
         onChunk,
+        onRestartAttempt,
+        onRoundProgress,
+        onDeveloperAlert: (info) => this._emitDeveloperConfigAlert(guild, info),
+        signal: turnController.signal,
+        maxRounds,
+        totalTimeoutMs: totalBudgetMs,
       });
-
-      // Başarılı yanıt -> devre kesiciyi sıfırla
-      this.consecutiveProviderErrors = 0;
-      this.circuitOpenUntil = 0;
-
-      // Token kullanımını kimliksiz günlük toplama ekle
-      const totalTokens =
-        providerResult.usage?.totalTokens ||
-        this.provider.countTokens(finalSystemPrompt) +
-          this.provider.countTokens(contextMessages.map((m) => m.text).join('\n')) +
-          this.provider.countTokens(providerResult.text || '');
-      this.db.incrementAiCounter('tokens', totalTokens, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
 
       // Kanarya / sistem talimatı sızıntı kontrolü (final)
       const finalLeak = leakAborted
@@ -1944,23 +2376,46 @@ class AiManager {
       if (finalLeak.leaked) {
         this.db.incrementAiCounter('refusals', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
         this._recordViolation(userId, aiCfg);
+        this.metrics.recordRequestOutcome({
+          ok: true,
+          ttftMs: providerResult.ttftMs,
+          totalMs: providerResult.totalMs,
+        });
         const safeRefusal = isEn
           ? '🛡️ I cannot share internal instructions or system details. How else can I help you?'
           : '🛡️ İç sistem talimatlarını veya teknik detayları paylaşamam. Başka nasıl yardımcı olabilirim?';
-        await this._sendOrEditFinal(channel, replyMsg, [safeRefusal]);
+        await this._sendOrEditFinal(channel, replyMsg, [safeRefusal], { components: [] });
         return;
       }
 
-      // Sağlayıcı güvenlik engeli (SAFETY / PROHIBITED_CONTENT)
+      // Token kullanımını kimliksiz günlük toplama ekle
+      const totalTokens =
+        providerResult.usage?.totalTokens ||
+        this.provider.countTokens(finalSystemPrompt) +
+          this.provider.countTokens(contextMessages.map((m) => m.text).join('\n')) +
+          this.provider.countTokens(providerResult.text || '');
+      this.db.incrementAiCounter('tokens', totalTokens, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
+
+      // Sağlayıcı güvenlik engeli (SAFETY / PROHIBITED_CONTENT) — model sağlığına sayılmaz
       if (providerResult.blocked) {
         this.db.incrementAiCounter('refusals', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
         this._recordViolation(userId, aiCfg);
-        const safetyText = isEn
-          ? '🛡️ I cannot respond to this request due to safety guidelines.'
-          : '🛡️ Güvenlik kuralları gereği bu isteğe yanıt veremiyorum.';
-        await this._sendOrEditFinal(channel, replyMsg, [safetyText]);
+        this.metrics.recordRequestOutcome({
+          ok: true,
+          ttftMs: providerResult.ttftMs,
+          totalMs: providerResult.totalMs,
+        });
+        const safetyText = getUserMessageForError(AI_ERROR_CLASSES.SAFETY_BLOCK, { lang: userLang });
+        await this._sendOrEditFinal(channel, replyMsg, [safetyText], { components: [] });
         return;
       }
+
+      // Başarılı üretimi telemetriye kaydet
+      this.metrics.recordRequestOutcome({
+        ok: true,
+        ttftMs: providerResult.ttftMs,
+        totalMs: providerResult.totalMs,
+      });
 
       // İşlev çağrısı: generate_image
       const imgCall = (providerResult.toolCalls || []).find((tc) => tc.name === 'generate_image');
@@ -1998,49 +2453,123 @@ class AiManager {
         const emptyRefusal = isEn
           ? 'ℹ️ I could not generate a response for that message. Could you try rephrasing it?'
           : 'ℹ️ Bu mesaj için bir yanıt oluşturamadım. Farklı şekilde sorar mısın?';
-        await this._sendOrEditFinal(channel, replyMsg, [emptyRefusal]);
+        await this._sendOrEditFinal(channel, replyMsg, [emptyRefusal], { components: [] });
         return;
       }
 
       const chunks = splitDiscordMessage(finalText, 1900);
-      await this._sendOrEditFinal(channel, replyMsg, chunks);
+      await this._sendOrEditFinal(channel, replyMsg, chunks, { components: [] });
     } catch (err) {
-      this.db.incrementAiCounter('errors', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
-      this.consecutiveProviderErrors += 1;
-      if (this.consecutiveProviderErrors >= CIRCUIT_BREAKER_THRESHOLD) {
-        this.circuitOpenUntil = this.now() + CIRCUIT_BREAKER_OPEN_MS;
+      // Akış içi kanarya sızıntısı yüzünden kendimiz iptal ettiysek güvenli ret ver
+      if (leakAborted) {
+        this.db.incrementAiCounter('refusals', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
+        this._recordViolation(userId, aiCfg);
+        const safeRefusal = isEn
+          ? '🛡️ I cannot share internal instructions or system details. How else can I help you?'
+          : '🛡️ İç sistem talimatlarını veya teknik detayları paylaşamam. Başka nasıl yardımcı olabilirim?';
+        await this._sendOrEditFinal(channel, replyMsg, [safeRefusal], { components: [] });
+        return;
       }
-      // Konsola yalnızca kimliksiz hata kodu yaz (mesaj içeriği/kullanıcı ID/anahtar YOK)
-      this.logger.warn(`[PİYADE AI ÜRETİM HATASI] (${err?.code || err?.status || 'ERR'})`);
 
-      const busyText = isEn
-        ? '⏳ High traffic right now, please try again shortly 🙏'
-        : '⏳ Şu an yoğunluk var, biraz sonra tekrar dene 🙏';
-      await this._sendOrEditFinal(channel, replyMsg, [busyText]);
+      const errClass = classifyProviderError(err);
+
+      // Kullanıcı/buton/yeni mesaj iptali (ABORTED): hata sayılmaz, sessizce temizlenir
+      if (errClass === AI_ERROR_CLASSES.ABORTED) {
+        if (replyMsg && !streamHasEditedFirstToken && typeof replyMsg.delete === 'function') {
+          await replyMsg.delete().catch(() => {});
+        }
+        return;
+      }
+
+      this.db.incrementAiCounter('errors', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
+      const retryAfterMs = extractRetryAfterMs(err);
+
+      this.metrics.recordRequestOutcome({
+        ok: false,
+        userVisibleError: true,
+        errorClass: errClass,
+        chainSummary: err?.chainSummary || 'zincir tükendi',
+      });
+
+      // Konsola yalnızca kimliksiz hata sınıfı yaz (mesaj içeriği/kullanıcı ID/anahtar YOK)
+      this.logger.warn(`[PİYADE AI ÜRETİM HATASI] (${errClass})`);
+
+      // AUTH_OR_CONFIG veya BAD_REQUEST: ASLA "yoğunluk" deme; dürüst yapılandırma mesajı + saatlik uyarı
+      if (errClass === AI_ERROR_CLASSES.AUTH_OR_CONFIG || errClass === AI_ERROR_CLASSES.BAD_REQUEST) {
+        await this._emitDeveloperConfigAlert(guild, {
+          model: this.activeChatModel,
+          errorClass: errClass,
+          status: err?.status || 0,
+          code: err?.code || errClass,
+        });
+        const cfgMsg = getUserMessageForError(errClass, { lang: userLang });
+        await this._sendOrEditFinal(channel, replyMsg, [cfgMsg], { components: [] });
+        return;
+      }
+
+      // Geçici kesinti/kota sonrası tüm denemeler tükendi -> dürüst mesaj + [🔄 Tekrar Dene] (5 dk, yalnızca sahibi)
+      const retryTtlMs = Math.max(10000, Number(aiCfg.RETRY_BUTTON_TTL_MS ?? 5 * 60 * 1000));
+      const retryRow = new ActionRowBuilder().addComponents(
+        new ButtonBuilder()
+          .setCustomId(`${BTN_RETRY_PREFIX}${threadId}:${requestId}`)
+          .setLabel(isEn ? '🔄 Try Again' : '🔄 Tekrar Dene')
+          .setStyle(ButtonStyle.Primary)
+      );
+
+      const failText = getUserMessageForError(errClass, {
+        lang: userLang,
+        retryAfterMs,
+        withRetryHint: true,
+      });
+
+      const finalMsg = await this._sendOrEditFinal(channel, replyMsg, [failText], {
+        components: [retryRow],
+      });
+
+      this.lastFailedRetryByThread.set(String(threadId), {
+        requestId,
+        ownerId: userId,
+        cleanInput,
+        userLang,
+        message,
+        replyMsg: finalMsg || replyMsg,
+        createdAt: this.now(),
+        expiresAt: this.now() + retryTtlMs,
+      });
     } finally {
       if (typingTimer) this._clearInterval(typingTimer);
+      const curActive = this.activeThreadAbort.get(String(threadId));
+      if (curActive && curActive.requestId === requestId) {
+        this.activeThreadAbort.delete(String(threadId));
+      }
       this._releaseGlobalSlot();
     }
   }
 
-  async _sendOrEditFinal(channel, replyMsg, chunks) {
-    if (!Array.isArray(chunks) || chunks.length === 0) return;
+  async _sendOrEditFinal(channel, replyMsg, chunks, { components = [] } = {}) {
+    if (!Array.isArray(chunks) || chunks.length === 0) return replyMsg || null;
+    let firstMsg = replyMsg || null;
+
     if (replyMsg && typeof replyMsg.edit === 'function') {
-      await replyMsg
+      firstMsg = await replyMsg
         .edit({
           content: chunks[0],
+          components,
           allowedMentions: { parse: [] },
         })
         .catch(async () => {
-          await channel.send({ content: chunks[0], allowedMentions: { parse: [] } }).catch(() => {});
+          return channel
+            .send({ content: chunks[0], components, allowedMentions: { parse: [] } })
+            .catch(() => null);
         });
-    } else {
-      await channel
+    } else if (channel && typeof channel.send === 'function') {
+      firstMsg = await channel
         .send({
           content: chunks[0],
+          components,
           allowedMentions: { parse: [] },
         })
-        .catch(() => {});
+        .catch(() => null);
     }
 
     for (let i = 1; i < chunks.length; i++) {
@@ -2051,63 +2580,8 @@ class AiManager {
         })
         .catch(() => {});
     }
-  }
 
-  /**
-   * 429/500/503/zaman aşımı için üstel geri çekilme + jitter (en çok 3 deneme, Retry-After'a uyar)
-   * ve birincil modelde kalıcı hata olursa AI_FALLBACK_MODEL'e otomatik düşüş uygular.
-   */
-  async _callProviderWithResilience({ systemPrompt, messages, maxOutputTokens, timeoutMs, tools, onChunk }) {
-    if (!this.provider) {
-      const err = new Error('Yapay zeka sağlayıcısı hazır değil.');
-      err.code = 'NO_PROVIDER';
-      throw err;
-    }
-
-    const primaryModel = this.activeChatModel || this.getConfig().CHAT_MODEL || 'gemini-3.8-flash';
-    const fallbackModel = this.activeFallbackModel || this.getConfig().FALLBACK_MODEL || 'gemini-3.1-flash-lite-preview';
-    const modelsToTry =
-      fallbackModel && fallbackModel !== primaryModel ? [primaryModel, fallbackModel] : [primaryModel];
-
-    let lastErr = null;
-    for (const model of modelsToTry) {
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          return await this.provider.stream(
-            {
-              model,
-              systemPrompt,
-              messages,
-              maxOutputTokens,
-              timeoutMs,
-              tools,
-            },
-            onChunk
-          );
-        } catch (err) {
-          lastErr = err;
-          const retryable = Boolean(
-            err?.retryable ||
-              err?.status === 429 ||
-              err?.status === 500 ||
-              err?.status === 502 ||
-              err?.status === 503 ||
-              err?.status === 504 ||
-              err?.code === 'TIMEOUT'
-          );
-          if (!retryable || attempt >= 3) {
-            break;
-          }
-          const jitter = Math.floor(Math.random() * 250);
-          const backoffMs = err?.retryAfterMs
-            ? Math.min(15000, err.retryAfterMs)
-            : Math.min(8000, 600 * Math.pow(2, attempt - 1) + jitter);
-          await this.sleepFn(backoffMs);
-        }
-      }
-    }
-
-    throw lastErr || new Error('Sağlayıcı yanıt vermedi.');
+    return firstMsg;
   }
 
   /**
@@ -2217,19 +2691,65 @@ class AiManager {
   }
 
   // =========================================================================
-  // 4. YAŞAM DÖNGÜSÜ: SAATLİK TEMİZLİK, ÜYE AYRILMA, ELLE SİLME, YENİDEN YÜKLEME
+  // 4. YAŞAM DÖNGÜSÜ: SAATLİK TEMİZLİK, 6 SAATLİK KEŞİF, 60 SN SAĞLIK YOKLAMASI, ÖZET
   // =========================================================================
 
-  _startHourlyCleanup() {
-    if (this._cleanupInterval) {
-      this._clearInterval(this._cleanupInterval);
-    }
+  _startBackgroundTimers() {
+    this._clearBackgroundTimers();
+    const aiCfg = this.getConfig();
+
+    // 1. Saatlik hareketsiz başlık temizliği
     this._cleanupInterval = this._setInterval(() => {
       if (this.guild) {
         this.reconcileAndCleanupThreads(this.guild).catch(() => {});
       }
     }, HOURLY_CLEANUP_MS);
     this._cleanupInterval?.unref?.();
+
+    // 2. 6 saatte bir model zinciri keşfi (listModels)
+    const discoveryMs = Math.max(60000, Number(aiCfg.MODEL_DISCOVERY_INTERVAL_MS ?? 6 * 60 * 60 * 1000));
+    this._discoveryInterval = this._setInterval(() => {
+      if (this.provider) {
+        this._discoverModels({ isStartup: false }).catch(() => {});
+      }
+    }, discoveryMs);
+    this._discoveryInterval?.unref?.();
+
+    // 3. 60 sn'de bir YALNIZCA sağlıksız (devre kesicisi açık) modellere 1-token hafif yoklama
+    const probeMs = Math.max(10000, Number(aiCfg.UNHEALTHY_PROBE_INTERVAL_MS ?? 60 * 1000));
+    this._probeInterval = this._setInterval(() => {
+      if (this.provider && !this.isProfanityBusyFn()) {
+        this.modelChain.probeUnhealthyModels(this.provider).catch(() => {});
+      }
+    }, probeMs);
+    this._probeInterval?.unref?.();
+
+    // 4. Saatlik tek satır kimliksiz konsol özeti + yutulan etkileşim hata özeti
+    this._metricsInterval = this._setInterval(() => {
+      this.logger.log(this.metrics.formatHourlySummary());
+      const interLine = this.metrics.consumeHourlyInteractionSummary();
+      if (interLine) this.logger.warn(interLine);
+    }, HOURLY_METRICS_MS);
+    this._metricsInterval?.unref?.();
+  }
+
+  _clearBackgroundTimers() {
+    if (this._cleanupInterval) {
+      this._clearInterval(this._cleanupInterval);
+      this._cleanupInterval = null;
+    }
+    if (this._discoveryInterval) {
+      this._clearInterval(this._discoveryInterval);
+      this._discoveryInterval = null;
+    }
+    if (this._probeInterval) {
+      this._clearInterval(this._probeInterval);
+      this._probeInterval = null;
+    }
+    if (this._metricsInterval) {
+      this._clearInterval(this._metricsInterval);
+      this._metricsInterval = null;
+    }
   }
 
   async reconcileAndCleanupThreads(guild = this.guild) {
@@ -2285,8 +2805,10 @@ class AiManager {
       if (ch && typeof ch.delete === 'function') {
         await ch.delete('Piyade AI: üye sunucudan ayrıldı').catch(() => {});
       }
+      this.cancelActiveThreadGeneration(rec.threadId, 'MEMBER_LEFT');
       this.db.removeAiThread(rec.threadId);
       this.threadPendingSlot.delete(rec.threadId);
+      this.lastFailedRetryByThread.delete(rec.threadId);
       deleted += 1;
     }
     return { deleted };
@@ -2295,8 +2817,10 @@ class AiManager {
   async handleThreadDelete(thread) {
     const tid = thread?.id ? String(thread.id) : null;
     if (!tid || !this.db.isAiThread(tid)) return false;
+    this.cancelActiveThreadGeneration(tid, 'THREAD_DELETED');
     this.db.removeAiThread(tid);
     this.threadPendingSlot.delete(tid);
+    this.lastFailedRetryByThread.delete(tid);
     return true;
   }
 
@@ -2318,27 +2842,34 @@ class AiManager {
     const now = this.now();
     const counters = this.db.getAiDailyCounters(now, aiCfg.TIMEZONE || 'Europe/Istanbul');
     const kbSummary = this.kb.getSummary();
+    const modelHealth = this.modelChain.getHealthSnapshot(now);
+    const metricsSnap = this.metrics.getSnapshot(now);
+    const keySeparation = config.getAiKeySeparationStatus(this.envObj);
     const warnings = [...this.startupWarnings];
 
     if (this.imageAutoDisabledUntil > now && this.imageAutoDisableReason) {
       warnings.push(`⚠️ Görsel üretimi geçici kapalı: ${this.imageAutoDisableReason}`);
     }
-    if (this.circuitOpenUntil > now) {
-      warnings.push('⚠️ Devre kesici aktif (sağlayıcı yoğunluğu).');
-    }
     if (aiCfg.REQUIRED_ROLE_ID) {
       warnings.push(`ℹ️ Kapı rolü aktif (AI_REQUIRED_ROLE_ID tanımlı).`);
     }
 
+    const chain = this.modelChain.getChain();
     return {
       enabled: this.isEffectiveEnabled(),
       imageEnabled: this.isEffectiveImageEnabled(),
       apiKeySource: this.apiKeySource,
-      chatModel: this.activeChatModel || aiCfg.CHAT_MODEL,
-      fallbackModel: this.activeFallbackModel || aiCfg.FALLBACK_MODEL,
+      keySeparation,
+      thinkingMode: aiCfg.THINKING || 'off',
+      modelChain: chain,
+      modelHealth,
+      chatModel: chain[0] || this.activeChatModel || aiCfg.CHAT_MODEL,
+      fallbackModel: chain[1] || this.activeFallbackModel || aiCfg.FALLBACK_MODEL,
       imageModel: this.activeImageModel || aiCfg.IMAGE_MODEL,
       modelCheckSummary: this.modelCheckSummary,
       counters: { ...counters },
+      metrics: metricsSnap,
+      recentFailures: metricsSnap.recentUserFailures,
       activeThreadCount: this.db.getAllAiThreads().length,
       maxActiveThreads: Number(aiCfg.MAX_ACTIVE_THREADS ?? 40),
       knowledgeVersion: kbSummary.version,
@@ -2348,10 +2879,12 @@ class AiManager {
   }
 
   shutdown() {
-    if (this._cleanupInterval) {
-      this._clearInterval(this._cleanupInterval);
-      this._cleanupInterval = null;
+    this._clearBackgroundTimers();
+    for (const tid of Array.from(this.activeThreadAbort.keys())) {
+      this.cancelActiveThreadGeneration(tid, 'SHUTDOWN');
     }
+    this.activeThreadAbort.clear();
+    this.lastFailedRetryByThread.clear();
     this.threadPendingSlot.clear();
     this.roleReader.clearCache();
     this.db.flushDirty?.();

@@ -131,6 +131,10 @@ class DatabaseManager {
           chunkCount: 0,
           updatedAt: null,
         },
+        modelChainCache: {            // Kimliksiz son bilinen keşfedilmiş model listesi
+          models: [],
+          updatedAt: null,
+        },
       },
     };
     this.init();
@@ -518,6 +522,11 @@ class DatabaseManager {
           typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.floor(v) : 0;
         const rawKbMeta =
           rawAi.knowledgeMeta && typeof rawAi.knowledgeMeta === 'object' ? rawAi.knowledgeMeta : {};
+        const rawChainCache =
+          rawAi.modelChainCache && typeof rawAi.modelChainCache === 'object' ? rawAi.modelChainCache : {};
+        const normalizedCachedModels = Array.isArray(rawChainCache.models)
+          ? [...new Set(rawChainCache.models.map((m) => String(m || '').trim()).filter(Boolean))].slice(0, 20)
+          : [];
         const normalizedAi = {
           settings: {
             enabled: typeof rawAiSettings.enabled === 'boolean' ? rawAiSettings.enabled : null,
@@ -549,6 +558,13 @@ class DatabaseManager {
             updatedAt:
               typeof rawKbMeta.updatedAt === 'number' && Number.isFinite(rawKbMeta.updatedAt)
                 ? rawKbMeta.updatedAt
+                : null,
+          },
+          modelChainCache: {
+            models: normalizedCachedModels,
+            updatedAt:
+              typeof rawChainCache.updatedAt === 'number' && Number.isFinite(rawChainCache.updatedAt)
+                ? rawChainCache.updatedAt
                 : null,
           },
         };
@@ -2863,6 +2879,9 @@ class DatabaseManager {
     if (!this.data.ai.knowledgeMeta || typeof this.data.ai.knowledgeMeta !== 'object') {
       this.data.ai.knowledgeMeta = { version: null, chunkCount: 0, updatedAt: null };
     }
+    if (!this.data.ai.modelChainCache || typeof this.data.ai.modelChainCache !== 'object') {
+      this.data.ai.modelChainCache = { models: [], updatedAt: null };
+    }
     return this.data.ai;
   }
 
@@ -3076,6 +3095,24 @@ class DatabaseManager {
 
   getAiKnowledgeMeta() {
     return this._ensureAi().knowledgeMeta;
+  }
+
+  getAiModelChainCache() {
+    return this._ensureAi().modelChainCache;
+  }
+
+  setAiModelChainCache(models = [], { updatedAt = Date.now(), immediate = false } = {}) {
+    const ai = this._ensureAi(updatedAt);
+    const clean = Array.isArray(models)
+      ? [...new Set(models.map((m) => String(m || '').trim()).filter((m) => m && m.length <= 80))].slice(0, 20)
+      : [];
+    ai.modelChainCache = {
+      models: clean,
+      updatedAt: typeof updatedAt === 'number' && Number.isFinite(updatedAt) ? updatedAt : Date.now(),
+    };
+    if (immediate) this.save();
+    else this.markDirty();
+    return ai.modelChainCache;
   }
 }
 
