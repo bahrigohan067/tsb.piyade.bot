@@ -60,11 +60,27 @@ class LlmProvider {
   }
 
   /**
-   * Sağlayıcının erişilebilir model adlarını listeler.
-   * @returns {Promise<string[]>}
+   * Sağlayıcının erişilebilir model adlarını (veya includeMetadata:true ise üstverilerini) listeler.
+   * @param {{ timeoutMs?: number, includeMetadata?: boolean }} [options]
+   * @returns {Promise<Array<string | { name: string, supportedGenerationMethods?: string[], deprecated?: boolean, description?: string }>>}
    */
-  async listModels() {
+  async listModels(/* options */) {
     return [];
+  }
+
+  /**
+   * Sağlıksız (devre kesicisi açık) bir model için 1 token'lık hafif sağlık yoklaması yapar.
+   * @param {string} model
+   * @param {{ timeoutMs?: number }} [options]
+   */
+  async probeModel(model, options = {}) {
+    return this.generate({
+      model,
+      messages: [{ role: 'user', text: 'ok' }],
+      maxOutputTokens: 1,
+      timeoutMs: options.timeoutMs || 6000,
+      thinkingMode: 'off',
+    });
   }
 }
 
