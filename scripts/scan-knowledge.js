@@ -1,16 +1,23 @@
 /**
  * Piyade AI Bilgi Tabanı Gizli Bilgi ve Kişisel Veri Tarayıcısı (scripts/scan-knowledge.js)
  *
- * knowledge/ altındaki tüm .md dosyalarını şu sızıntılara karşı tarar:
+ * knowledge/ altındaki tüm .md ve registry/*.json dosyalarını şu sızıntılara karşı tarar:
  * - Ortam değişkenlerindeki (env) canlı gizli anahtar değerleri
  * - Discord bot token biçimleri, Google AIza..., sk-..., Bearer ... anahtarları
  * - URL içinde gömülü kullanıcı adı:parola
  * - E-posta adresleri, 11 haneli T.C. kimlik numarası biçimleri
- * - 17-20 haneli ham Discord kimlikleri (rol/kanal/kullanıcı ID'leri bilgi tabanına yazılmamalıdır)
+ * - Rol etiketleri (<@&...>) ve kullanıcı etiketleri (<@...>) — bilgi tabanında YASAK
+ * - Rol kimlikleri (config.js / activity.config.js) ve bilinmeyen/kullanıcı 17-20 haneli ID'leri
+ *
+ * İZİNLİDİR: Kayıt defterindeki (channels.json + activity.config.js oyun ses kanalları)
+ * kanal kimlikleri ve Discord kanal URL'si / registry JSON içindeki sunucu kimliği (GUILD_ID).
  */
 
 const fs = require('fs');
 const path = require('path');
+
+const config = require('../config');
+const activityConfig = require('../activity.config');
 
 const SECRET_ENV_KEYS = [
   'DISCORD_TOKEN',
@@ -53,10 +60,70 @@ const PATTERNS = [
     regex: /\b[1-9]\d{10}\b/g,
   },
   {
-    name: 'RAW_SNOWFLAKE_ID',
-    regex: /\b\d{17,20}\b/g,
+    name: 'DISCORD_ROLE_MENTION',
+    regex: /<@&\d+>/g,
+  },
+  {
+    name: 'DISCORD_USER_MENTION',
+    regex: /<@!?\d+>/g,
   },
 ];
+
+const SNOWFLAKE_REGEX = /\b\d{17,20}\b/g;
+
+/**
+ * Kayıt defterindeki izinli kanal kimliklerini (channels.json + activity.config.js oyun sesleri) toplar.
+ */
+function buildAllowedChannelIdSet(knowledgeDir = path.join(__dirname, '..', 'knowledge')) {
+  const allowed = new Set();
+
+  const channelsJsonPath = path.join(knowledgeDir, 'registry', 'channels.json');
+  if (fs.existsSync(channelsJsonPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(channelsJsonPath, 'utf8'));
+      for (const ch of parsed?.channels || []) {
+        if (ch?.id && /^\d{17,20}$/.test(String(ch.id))) {
+          allowed.add(String(ch.id));
+        }
+      }
+    } catch {
+      // Bozuk JSON başka testte yakalanır
+    }
+  }
+
+  for (const game of activityConfig?.GAMES || []) {
+    for (const cid of game?.voiceChannelIds || []) {
+      if (cid && /^\d{17,20}$/.test(String(cid))) allowed.add(String(cid));
+    }
+  }
+  for (const cid of activityConfig?.ROBLOX_UNKNOWN?.voiceChannelIds || []) {
+    if (cid && /^\d{17,20}$/.test(String(cid))) allowed.add(String(cid));
+  }
+
+  return allowed;
+}
+
+/**
+ * Bilgi tabanında ASLA geçmemesi gereken bilinen rol kimliklerini toplar.
+ */
+function buildForbiddenRoleIdSet() {
+  const forbidden = new Set();
+  const addId = (val) => {
+    const s = String(val || '').trim();
+    if (/^\d{17,20}$/.test(s)) forbidden.add(s);
+  };
+
+  for (const val of Object.values(config.ROLES || {})) addId(val);
+  for (const r of config.SERVER_ROLES || []) addId(r?.id);
+  for (const val of Object.values(config.COLOR_ROLES || {})) addId(val);
+  for (const val of config.WARNING_AUTHORITIES || []) addId(val);
+  for (const val of config.AI?.STAFF_ROLE_IDS || []) addId(val);
+  for (const val of config.AI?.MANAGEMENT_ROLE_IDS || []) addId(val);
+  for (const val of config.AI?.DEVELOPER_ROLE_IDS || []) addId(val);
+  for (const fam of Object.values(activityConfig?.FAMILIES || {})) addId(fam?.roleId);
+
+  return forbidden;
+}
 
 function collectMarkdownFiles(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return [];
@@ -73,13 +140,44 @@ function collectMarkdownFiles(dirPath) {
   return results.sort();
 }
 
+function collectKnowledgeFiles(dirPath) {
+  if (!dirPath || !fs.existsSync(dirPath)) return [];
+  const results = [];
+  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) {
+      results.push(...collectKnowledgeFiles(full));
+    } else if (
+      entry.isFile() &&
+      (entry.name.toLowerCase().endsWith('.md') || entry.name.toLowerCase().endsWith('.json'))
+    ) {
+      results.push(full);
+    }
+  }
+  return results.sort();
+}
+
 /**
- * Verilen metni gizli bilgi desenlerine ve canlı env sırlarına karşı tarar.
+ * Verilen metni gizli bilgi desenlerine, yasaklı rol kimliklerine ve canlı env sırlarına karşı tarar.
  */
-function scanTextForSecrets(text, { envObj = process.env, fileLabel = '<memory>' } = {}) {
+function scanTextForSecrets(
+  text,
+  {
+    envObj = process.env,
+    fileLabel = '<memory>',
+    allowedChannelIds = null,
+    forbiddenRoleIds = null,
+    allowedGuildId = String(config.GUILD_ID || '1559313292651008040'),
+  } = {}
+) {
   const findings = [];
   const str = String(text || '');
   const lines = str.split(/\r?\n/);
+
+  const chanAllow = allowedChannelIds || buildAllowedChannelIdSet();
+  const roleDeny = forbiddenRoleIds || buildForbiddenRoleIdSet();
+  const isRegistryJson = /(^|\/)registry\/[^/]+\.json$/i.test(String(fileLabel || ''));
 
   // 1. Canlı env değerleri kontrolü (en az 8 karakterli tanımlı gizli değerler)
   for (const key of SECRET_ENV_KEYS) {
@@ -94,7 +192,7 @@ function scanTextForSecrets(text, { envObj = process.env, fileLabel = '<memory>'
     }
   }
 
-  // 2. Satır satır desen taraması
+  // 2. Satır satır desen ve snowflake taraması
   lines.forEach((line, idx) => {
     for (const pat of PATTERNS) {
       pat.regex.lastIndex = 0;
@@ -104,10 +202,48 @@ function scanTextForSecrets(text, { envObj = process.env, fileLabel = '<memory>'
           file: fileLabel,
           line: idx + 1,
           rule: pat.name,
-          // Gizli değeri loglara açık basmamak için maskele
           snippet: `${match[0].slice(0, 4)}***${match[0].slice(-2)}`,
         });
       }
+    }
+
+    // 17-20 haneli Discord kimlikleri: kayıtlı kanal ID'leri izinli; rol ID ve bilinmeyen/kullanıcı ID YASAK!
+    SNOWFLAKE_REGEX.lastIndex = 0;
+    let idMatch;
+    while ((idMatch = SNOWFLAKE_REGEX.exec(line)) !== null) {
+      const idStr = idMatch[0];
+
+      // Bilinen rol kimliği her koşulda YASAK
+      if (roleDeny.has(idStr)) {
+        findings.push({
+          file: fileLabel,
+          line: idx + 1,
+          rule: 'FORBIDDEN_ROLE_ID',
+          snippet: `${idStr.slice(0, 4)}***${idStr.slice(-2)}`,
+        });
+        continue;
+      }
+
+      // Kayıt defterindeki kanal kimlikleri İZİNLİ
+      if (chanAllow.has(idStr)) {
+        continue;
+      }
+
+      // Sunucu kimliği (GUILD_ID) yalnızca Discord kanal URL'si veya registry JSON içinde izinli
+      if (idStr === allowedGuildId) {
+        const before = line.slice(Math.max(0, idMatch.index - 32), idMatch.index);
+        const insideChannelUrl = /discord\.com\/channels\/$/i.test(before);
+        if (insideChannelUrl || isRegistryJson) {
+          continue;
+        }
+      }
+
+      findings.push({
+        file: fileLabel,
+        line: idx + 1,
+        rule: 'RAW_SNOWFLAKE_ID',
+        snippet: `${idStr.slice(0, 4)}***${idStr.slice(-2)}`,
+      });
     }
   });
 
@@ -115,15 +251,25 @@ function scanTextForSecrets(text, { envObj = process.env, fileLabel = '<memory>'
 }
 
 /**
- * Bilgi tabanı klasöründeki tüm .md dosyalarını tarar.
+ * Bilgi tabanı klasöründeki tüm .md ve registry/*.json dosyalarını tarar.
  */
 function scanKnowledgeDir(knowledgeDir = path.join(__dirname, '..', 'knowledge'), { envObj = process.env } = {}) {
-  const files = collectMarkdownFiles(knowledgeDir);
+  const files = collectKnowledgeFiles(knowledgeDir);
+  const allowedChannelIds = buildAllowedChannelIdSet(knowledgeDir);
+  const forbiddenRoleIds = buildForbiddenRoleIdSet();
   const findings = [];
+
   for (const filePath of files) {
     const content = fs.readFileSync(filePath, 'utf8');
     const rel = path.relative(knowledgeDir, filePath).replace(/\\/g, '/');
-    findings.push(...scanTextForSecrets(content, { envObj, fileLabel: rel }));
+    findings.push(
+      ...scanTextForSecrets(content, {
+        envObj,
+        fileLabel: rel,
+        allowedChannelIds,
+        forbiddenRoleIds,
+      })
+    );
   }
   return {
     ok: findings.length === 0,
@@ -142,12 +288,15 @@ if (require.main === module) {
     }
     process.exit(1);
   }
-  console.log(`[BİLGİ TABANI TARAMA TEMİZ] ${res.filesScanned} dosya tarandı, gizli bilgi veya ham kimlik bulunmadı.`);
+  console.log(`[BİLGİ TABANI TARAMA TEMİZ] ${res.filesScanned} dosya tarandı, gizli bilgi veya yasaklı kimlik bulunmadı.`);
 }
 
 module.exports = {
   scanTextForSecrets,
   scanKnowledgeDir,
   collectMarkdownFiles,
+  collectKnowledgeFiles,
+  buildAllowedChannelIdSet,
+  buildForbiddenRoleIdSet,
   SECRET_ENV_KEYS,
 };

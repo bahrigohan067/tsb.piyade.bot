@@ -94,6 +94,17 @@ function formatAiStatusMessage(st, isEn = false) {
       ? 'None'
       : 'Yok';
 
+  const aud = st.knowledgeByAudience || { public: st.knowledgeChunks || 0, staff: 0, management: 0, developer: 0 };
+  const reg = st.registryValidation || {};
+  const regMissing = Array.isArray(reg.missingChannels) ? reg.missingChannels.length : 0;
+  const regLastStr = reg.lastValidatedAt
+    ? new Date(reg.lastValidatedAt).toISOString().slice(11, 19)
+    : '-';
+  const regStatusLineEn = `• **Registry & KB:** channels=\`${reg.validChannels ?? 0}/${reg.totalChannels ?? 0}\` (missing:\`${regMissing}\`, check:\`${regLastStr}\`) | KB \`v${st.knowledgeVersion || '-'}\` (\`${st.knowledgeChunks || 0}\`: pub=${aud.public || 0}, staff=${aud.staff || 0}, mgmt=${aud.management || 0})`;
+  const regStatusLineTr = `• **Kayıt Defteri & KB:** kanal=\`${reg.validChannels ?? 0}/${reg.totalChannels ?? 0}\` (eksik:\`${regMissing}\`, kontrol:\`${regLastStr}\`) | KB \`v${st.knowledgeVersion || '-'}\` (\`${st.knowledgeChunks || 0}\`: genel=${aud.public || 0}, yetkili=${aud.staff || 0}, yön=${aud.management || 0})`;
+  const guardCountersLineEn = `• **KB/Guard Counters:** cards=\`${m.channelCardUses || 0}\` linkValRemoved=\`${m.linksRemovedByValidation || 0}\` staffBlocked=\`${m.unauthorizedStaffBlocks || 0}\` rules=\`${m.ruleAnswers || 0}\``;
+  const guardCountersLineTr = `• **Bilgi/Koruma Sayaç:** kart=\`${m.channelCardUses || 0}\` linkDoğr=\`${m.linksRemovedByValidation || 0}\` yetkisizEngel=\`${m.unauthorizedStaffBlocks || 0}\` kural=\`${m.ruleAnswers || 0}\``;
+
   const lines = isEn
     ? [
         `**🤖 Piyade AI — System Status**`,
@@ -105,7 +116,9 @@ function formatAiStatusMessage(st, isEn = false) {
         `**Last 1h Telemetry (anonymous):**`,
         `• req=\`${m.totalRequests || 0}\` ok=\`${m.successRatePct ?? 100}%\` failover=\`${m.failovers || 0}\` hedge=\`${m.hedges || 0}\`(backup:${m.hedgeBackupWins || 0}) autoRetry=\`${m.autoRetries || 0}\`(ok:${m.autoRetrySuccesses || 0}, active:${m.activeAutoRetries || 0})`,
         `• **Latency:** TTFT p50=\`${fmtMsVal(m.ttftP50)}\` p95=\`${fmtMsVal(m.ttftP95)}\` | Total p50=\`${fmtMsVal(m.totalP50)}\` p95=\`${fmtMsVal(m.totalP95)}\` | **Top Error:** ${topErrLabel} | 429/min=\`${m.rateLimitedLastMin || 0}\``,
-        `• **Today (${c.day || '-'}):** req=\`${c.requests || 0}\` tok=\`${c.tokens || 0}\` img=\`${c.images || 0}\` err=\`${c.errors || 0}\` ref=\`${c.refusals || 0}\` rl=\`${c.rateLimited || 0}\` | Threads: \`${st.activeThreadCount}/${st.maxActiveThreads}\` | KB: \`v${st.knowledgeVersion || '-'}\` (${st.knowledgeChunks || 0})`,
+        `• **Today (${c.day || '-'}):** req=\`${c.requests || 0}\` tok=\`${c.tokens || 0}\` img=\`${c.images || 0}\` err=\`${c.errors || 0}\` ref=\`${c.refusals || 0}\` rl=\`${c.rateLimited || 0}\` | Threads: \`${st.activeThreadCount}/${st.maxActiveThreads}\``,
+        regStatusLineEn,
+        guardCountersLineEn,
       ]
     : [
         `**🤖 Piyade AI — Sistem Durumu**`,
@@ -117,7 +130,9 @@ function formatAiStatusMessage(st, isEn = false) {
         `**Son 1 Saat Ölçüm (kimliksiz):**`,
         `• istek=\`${m.totalRequests || 0}\` başarı=\`%${m.successRatePct ?? 100}\` failover=\`${m.failovers || 0}\` hedge=\`${m.hedges || 0}\`(yedek:${m.hedgeBackupWins || 0}) otoRetry=\`${m.autoRetries || 0}\`(başarı:${m.autoRetrySuccesses || 0}, aktif:${m.activeAutoRetries || 0})`,
         `• **Gecikme:** ilk-token p50=\`${fmtMsVal(m.ttftP50)}\` p95=\`${fmtMsVal(m.ttftP95)}\` | toplam p50=\`${fmtMsVal(m.totalP50)}\` p95=\`${fmtMsVal(m.totalP95)}\` | **En Sık Hata:** ${topErrLabel} | 429/dk=\`${m.rateLimitedLastMin || 0}\``,
-        `• **Bugün (${c.day || '-'}):** istek=\`${c.requests || 0}\` tok=\`${c.tokens || 0}\` görsel=\`${c.images || 0}\` hata=\`${c.errors || 0}\` ret=\`${c.refusals || 0}\` rl=\`${c.rateLimited || 0}\` | Başlık: \`${st.activeThreadCount}/${st.maxActiveThreads}\` | KB: \`v${st.knowledgeVersion || '-'}\` (${st.knowledgeChunks || 0})`,
+        `• **Bugün (${c.day || '-'}):** istek=\`${c.requests || 0}\` tok=\`${c.tokens || 0}\` görsel=\`${c.images || 0}\` hata=\`${c.errors || 0}\` ret=\`${c.refusals || 0}\` rl=\`${c.rateLimited || 0}\` | Başlık: \`${st.activeThreadCount}/${st.maxActiveThreads}\``,
+        regStatusLineTr,
+        guardCountersLineTr,
       ];
 
   if (warnings.length > 0) {
@@ -397,12 +412,20 @@ async function execute(interaction, deps = {}) {
 
   if (sub === 'bilgi-yenile') {
     const summary = mgr.reloadKnowledgeBase();
+    const regVal =
+      typeof mgr.validateRegistry === 'function' ? await mgr.validateRegistry(guild).catch(() => null) : null;
+    const regNoteTr = regVal
+      ? ` • Kayıt defteri: **${regVal.validChannels}/${regVal.totalChannels}** kanal geçerli (eksik: ${regVal.missingChannels.length}).`
+      : '';
+    const regNoteEn = regVal
+      ? ` • Registry: **${regVal.validChannels}/${regVal.totalChannels}** channels valid (missing: ${regVal.missingChannels.length}).`
+      : '';
     return safeRespond(
       interaction,
       {
         content: isEn
-          ? `📚 Knowledge base reloaded: **v${summary.version}** (**${summary.chunkCount}** chunks).`
-          : `📚 Bilgi tabanı yeniden yüklendi: **v${summary.version}** (**${summary.chunkCount}** parça).`,
+          ? `📚 Knowledge base reloaded: **v${summary.version}** (**${summary.chunkCount}** chunks).${regNoteEn}`
+          : `📚 Bilgi tabanı yeniden yüklendi: **v${summary.version}** (**${summary.chunkCount}** parça).${regNoteTr}`,
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       },
