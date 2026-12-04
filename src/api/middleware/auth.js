@@ -22,16 +22,31 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
 
   if (actorType === ACTOR_TYPES.SITE_GUEST) {
     return (
+      (m === 'GET' && normPath === '/capabilities') ||
       (m === 'GET' && normPath === '/games') ||
       (m === 'GET' && normPath === '/roblox/lookup')
     );
   }
 
   if (actorType === ACTOR_TYPES.SITE_SERVICE) {
-    if (m === 'GET' && (normPath === '/games' || normPath === '/roblox/lookup' || normPath === '/directory')) {
+    if (
+      m === 'GET' &&
+      (normPath === '/capabilities' ||
+        normPath === '/games' ||
+        normPath === '/roblox/lookup' ||
+        normPath === '/directory' ||
+        normPath === '/site-applications' ||
+        /^\/site-applications\/[^/]+$/.test(normPath))
+    ) {
       return true;
     }
-    if (m === 'POST' && (normPath === '/roblox/avatars' || normPath === '/directory/lookup')) {
+    if (
+      m === 'POST' &&
+      (normPath === '/roblox/avatars' ||
+        normPath === '/directory/lookup' ||
+        normPath === '/site-applications' ||
+        /^\/site-applications\/[^/]+\/withdraw$/.test(normPath))
+    ) {
       return true;
     }
     if ((m === 'PUT' || m === 'DELETE') && /^\/roblox\/site-claims\/[^/]+$/.test(normPath)) {
