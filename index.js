@@ -8,6 +8,7 @@ const activityTracker = require('./src/utils/activityTracker');
 const privateRoomManager = require('./src/utils/privateRoomManager');
 const voiceStayManager = require('./src/utils/voiceStayManager');
 const aiManager = require('./src/ai/aiManager');
+const siteApplicationService = require('./src/services/siteApplicationService');
 
 /**
  * Discord Bot Intent listesini oluşturur.
@@ -185,6 +186,12 @@ if (require.main === module) {
       aiManager.shutdown();
     } catch (err) {
       console.error('[KAPANIŞ HATASI] aiManager.shutdown:', err.message);
+    }
+
+    try {
+      siteApplicationService.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] siteApplicationService.shutdown:', err.message);
     }
 
     try {

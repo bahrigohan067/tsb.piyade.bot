@@ -13,6 +13,8 @@ const gamesRoutes = require('./routes/games');
 const robloxRoutes = require('./routes/roblox');
 const statsRoutes = require('./routes/stats');
 const directoryRoutes = require('./routes/directory');
+const capabilitiesRoutes = require('./routes/capabilities');
+const siteApplicationsRoutes = require('./routes/siteApplications');
 
 function createApp(clientOrGetter) {
   const app = express();
@@ -70,6 +72,8 @@ function createApp(clientOrGetter) {
   app.use('/api/roblox', robloxRoutes);
   app.use('/api/stats', statsRoutes);
   app.use('/api/directory', directoryRoutes);
+  app.use('/api/capabilities', capabilitiesRoutes);
+  app.use('/api/site-applications', siteApplicationsRoutes);
 
   // 404 Yakalayıcı (Tüm eşleşmeyen /api rotaları için)
   app.use('/api', (req, res) => {

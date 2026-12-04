@@ -10,6 +10,7 @@ const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const voiceStayManager = require('../utils/voiceStayManager');
 const aiManager = require('../ai/aiManager');
+const siteApplicationService = require('../services/siteApplicationService');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -121,6 +122,9 @@ module.exports = {
             });
             aiManager.initForGuild(guild, client).catch((err) => {
               console.error('[PİYADE AI BAŞLATMA HATASI]:', err.message);
+            });
+            siteApplicationService.initForGuild(guild, client).catch((err) => {
+              console.error('[SİTE BAŞVURU BAŞLATMA HATASI]:', err.message);
             });
           }, 5000);
         } else {

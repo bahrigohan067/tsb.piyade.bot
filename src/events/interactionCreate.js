@@ -43,6 +43,7 @@ const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
+const siteApplicationService = require('../services/siteApplicationService');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -803,6 +804,11 @@ module.exports = {
         if (aiManager.isCustomId(interaction.customId)) {
           return aiManager.handleButton(interaction);
         }
+
+        // [M] SİTE GOOGLE BAŞVURULARI BUTONLARI (sapp_ok:<id>, sapp_no:<id>)
+        if (siteApplicationService.isSiteApplicationCustomId(interaction.customId)) {
+          return siteApplicationService.handleButton(interaction);
+        }
       }
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
@@ -868,6 +874,11 @@ module.exports = {
         if (interaction.customId.startsWith('modal_reject_staff_')) {
           const applicantId = interaction.customId.replace('modal_reject_staff_', '');
           return handleRejectModalSubmit(interaction, applicantId);
+        }
+
+        // [B2] Site Google Başvurusu Yetkili Red Sebebi Formu (sapp_no_modal:<id>)
+        if (siteApplicationService.isSiteApplicationCustomId(interaction.customId)) {
+          return siteApplicationService.handleModalSubmit(interaction);
         }
 
         // [C] Sözlü Uyarı Formu Gönderimi
