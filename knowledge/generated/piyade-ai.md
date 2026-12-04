@@ -2,7 +2,8 @@
 title: Piyade AI Kullanım Rehberi
 tags: piyade ai, yapay zeka, asistan, sohbet baslat, yeni konu, sohbeti bitir, gizlilik, limit, gorsel, ai, assistant, thread, privacy
 lang: tr,en
-updated: 2026-12-02
+audience: public
+updated: 2026-12-04
 ---
 ## Piyade AI Nedir ve Nasıl Kullanılır? (TR)
 - **Piyade AI**, Piyade World topluluğunun genel amaçlı ve sunucu/site bilgili yapay zeka asistanıdır.

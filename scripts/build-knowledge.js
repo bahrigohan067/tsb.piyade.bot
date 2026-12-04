@@ -22,12 +22,13 @@ const { scanKnowledgeDir } = require('./scan-knowledge');
 
 const TODAY = new Date().toISOString().slice(0, 10);
 
-function frontmatter({ title, tags, lang = 'tr,en' }) {
+function frontmatter({ title, tags, lang = 'tr,en', audience = 'public' }) {
   return [
     '---',
     `title: ${title}`,
     `tags: ${tags.join(', ')}`,
     `lang: ${lang}`,
+    `audience: ${audience}`,
     `updated: ${TODAY}`,
     '---',
     '',
@@ -220,44 +221,38 @@ function buildPrivateRoomsDoc() {
 }
 
 /**
- * 5) Uyarı Sistemi ve Kural Cetveli (warningManager.js)
+ * 5) Uyarı Sistemi Özeti (warningManager.js — Yalnızca herkese açık katılımcı kuralları;
+ *    yetkili kuralları Y1–Y5 kesinlikle public generated dosyasına YAZILMAZ, yalnızca
+ *    audience: staff olan manual/staff.*.md dosyalarında bulunur.)
  */
 function buildWarningsAndRulesDoc() {
   const participantRules = Object.values(RULES).filter((r) => r.category === 'participant');
-  const staffRules = Object.values(RULES).filter((r) => r.category === 'staff');
 
   const trPart = participantRules
-    .map((r) => `- **${r.code}** (${r.penaltyLabel}): ${r.description}`)
-    .join('\n');
-  const trStaff = staffRules
     .map((r) => `- **${r.code}** (${r.penaltyLabel}): ${r.description}`)
     .join('\n');
 
   const enPart = participantRules
     .map((r) => `- **${r.code}** (${r.penaltyLabelEn}): ${r.descriptionEn}`)
     .join('\n');
-  const enStaff = staffRules
-    .map((r) => `- **${r.code}** (${r.penaltyLabelEn}): ${r.descriptionEn}`)
-    .join('\n');
 
   return (
     frontmatter({
-      title: 'Uyarı Sistemi ve Disiplin Kural Cetveli',
-      tags: ['uyari', 'kural', 'ceza', 'puan', 'otomatik af', '30 gun', 'aski', 'askida', 'yasakli', 'timeout', 'm1', 'm2', 'y1', 'warnings', 'rules', 'points', 'amnesty', 'suspension'],
+      title: 'Uyarı Sistemi ve Disiplin Kural Özeti',
+      tags: ['uyari', 'kural', 'ceza', 'puan', 'otomatik af', '1 ay kurali', '30 gun', 'yasakli', 'timeout', 'm1', 'm2', 'm5', 'd1', 'warnings', 'rules', 'points', 'amnesty'],
+      audience: 'public',
     }) +
-    `## Uyarı Sistemi Kademeleri, Askı ve 30 Günlük Otomatik Af (TR)\n` +
-    `- **Uyarı Türleri:** Sözlü Uyarı (puan eklemez) ve Resmi Uyarı (kural maddesine göre puan, timeout, doğrudan Yasaklı veya yetki alma uygular).\n` +
-    `- **Puan Kademeleri (Uyarı 1–5):** Toplam puan arttıkça kademe rolleri yükselir. **10 puan** ve üzeri kademelerde 1 haftalık **| Askıda** karantina rolü uygulanabilir; **5. kademe / ağır ihlal** kalıcı **Yasaklı** rolü veya yasaklama ile sonuçlanır.\n` +
-    `- **Yetkili Uyarıları (Yetkili Uyarı 1–3):** Yetkililer 3 yetkili uyarısına veya Y1 ihlaline ulaştığında tüm yetkili rolleri alınır.\n` +
-    `- **30 Günlük Otomatik Af:** Üye son uyarısından itibaren **30 gün** boyunca hiç uyarı almazsa uyarı puanı ve uyarı kademesi otomatik olarak 1 kademe düşürülür.\n\n` +
-    `## Katılımcı ve Düzen Kuralları M1–M13, D1–D3 (TR)\n` +
+    `## Uyarı Sistemi Kademeleri ve 1 Ay Kuralı (TR)\n` +
+    `- **Uyarı Türleri:** Sözlü Uyarı (puan eklemez) ve Resmi Uyarı (kural maddesine göre puan, timeout, doğrudan Yasaklı veya kalıcı yasak uygular).\n` +
+    `- **Puan Kademeleri:** Uyarı 1 = 3 puan, Uyarı 2 = 6 puan, Uyarı 3 = 9 puan, toplam 10 puan = 3 gün timeout, Uyarı 4 = 12 puan, Uyarı 5 = 15 puan ve ek olarak 1 hafta Yasaklı rolü.\n` +
+    `- **1 Ay Kuralı (Otomatik Sıfırlama):** Bir kullanıcı 1 ay boyunca herhangi bir uyarı almazsa uyarı geçmişi otomasyonla sıfırlanır.\n` +
+    `- **Not:** Ayrıntılı kural tablosu ve özel durumlar (M2, M9, M13) Kurallar Kanalı ve manuel kurallar rehberinde yer alır; nihai karar yetkililere aittir.\n\n` +
+    `## Katılımcı ve Düzen Kuralları Özeti M1–M13, D1–D3 (TR)\n` +
     `${trPart}\n\n` +
-    `## Yetkili Kuralları Y1–Y5 (TR)\n` +
-    `${trStaff}\n\n` +
-    `## Warning System, Suspension & 30-Day Automatic Amnesty (EN)\n` +
-    `- Official warnings add rule points (tiers Warning 1–5), temporary timeouts, 1-week **Suspended** quarantine, or permanent **Restricted/Ban**. Staff warnings track tiers 1–3 (or immediate staff strip on Y1).\n` +
-    `- **30-Day Automatic Amnesty:** Going **30 days** without a new warning automatically reduces your warning tier/points.\n` +
-    `${enPart}\n${enStaff}\n`
+    `## Warning System & 1-Month Automatic Reset Summary (EN)\n` +
+    `- Official warnings add points toward tiers (Uyarı 1 = 3 pts, Uyarı 2 = 6 pts, Uyarı 3 = 9 pts, 10 pts = 3-day timeout, Uyarı 4 = 12 pts, Uyarı 5 = 15 pts + 1-week Yasaklı role).\n` +
+    `- **1-Month Rule:** Going 1 month without any warning automatically resets the user's warning history.\n` +
+    `${enPart}\n`
   );
 }
 
