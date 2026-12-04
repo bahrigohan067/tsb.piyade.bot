@@ -1,0 +1,377 @@
+{
+  "version": "1.0.0",
+  "sitePlaceholder": "{{SITE}}",
+  "pages": [
+    {
+      "path": "/",
+      "title": { "tr": "Anasayfa", "en": "Home" },
+      "summary": {
+        "tr": "Piyade World web sitesi anasayfası: topluluk tanıtımı, canlı aktif/oyunda üye istatistikleri, aylık oyun sıralaması, Anılarımız şeridi ve SSS.",
+        "en": "Piyade World homepage: community overview, live active/playing stats, monthly game leaderboard, Memories showcase, and FAQ."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["anasayfa", "ana sayfa", "site", "web", "web sitesi", "piyade site", "istatistik", "anilar", "anılarımız", "link"],
+        "en": ["home", "homepage", "website", "site", "portal", "stats", "memories", "link"]
+      }
+    },
+    {
+      "path": "/kurallar",
+      "title": { "tr": "Kurallar", "en": "Rules" },
+      "summary": {
+        "tr": "Sunucu genel kuralları (M1–M13), düzen kuralları (D1–D3) ve yaptırımlar web sitesi üzerinde yer alır.",
+        "en": "Full server participant rules (M1–M13), order rules (D1–D3), and sanctions on the website."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["kurallar", "site kurallar", "genel kurallar", "kural sayfasi", "yaptirim"],
+        "en": ["rules", "server rules", "website rules", "guidelines"]
+      }
+    },
+    {
+      "path": "/profil",
+      "title": { "tr": "Profilim", "en": "My Profile" },
+      "summary": {
+        "tr": "Kişisel profil bilgileri, kayıtlı oyun hesapları, aylık oyun/ses etkinliği (Discord üyeleri) ve hesap ayarları.",
+        "en": "Personal profile info, linked game accounts, monthly game/voice activity (Discord members), and account settings."
+      },
+      "audience": "registered",
+      "accessNote": { "tr": "Giriş yapmış kayıtlı Discord üyeleri ve Google site üyeleri erişebilir.", "en": "Accessible to logged-in registered Discord and Google site members." },
+      "keywords": {
+        "tr": ["profil", "profilim", "hesabim", "hesabım", "etkinligim", "etkinliğim", "oyun hesaplarim"],
+        "en": ["profile", "my profile", "account", "my activity", "game accounts"]
+      }
+    },
+    {
+      "path": "/sunucular",
+      "title": { "tr": "Piyade Sunucuları", "en": "Piyade Servers" },
+      "summary": {
+        "tr": "Piyade topluluğuna bağlı Discord sunucularının tanıtım ve katılım kartları.",
+        "en": "Directory and showcase cards of Discord servers affiliated with the Piyade community."
+      },
+      "audience": "registered",
+      "accessNote": { "tr": "Kayıtlı Discord üyeleri ve Google site üyeleri erişebilir.", "en": "Accessible to registered Discord and Google site members." },
+      "keywords": {
+        "tr": ["sunucular", "piyade sunuculari", "piyade sunucuları", "sunucularimiz", "diger sunucular"],
+        "en": ["servers", "piyade servers", "our servers", "discord servers"]
+      }
+    },
+    {
+      "path": "/sohbet",
+      "title": { "tr": "Sohbet", "en": "Chat" },
+      "summary": {
+        "tr": "Kayıtlı Discord ve Google site üyeleri için ortak Genel Sohbet ve birebir özel mesajlaşma alanı (30 gün otomatik silme).",
+        "en": "Shared General Chat and 1-on-1 private messaging for registered Discord and Google site members (30-day auto-deletion)."
+      },
+      "audience": "registered",
+      "accessNote": { "tr": "Kayıtlı Discord üyeleri ve Google site üyeleri erişebilir.", "en": "Accessible to registered Discord and Google site members." },
+      "keywords": {
+        "tr": ["sohbet", "site sohbet", "genel sohbet", "mesajlasma", "dm", "chat"],
+        "en": ["chat", "site chat", "general chat", "messaging", "dm"]
+      }
+    },
+    {
+      "path": "/kayit",
+      "title": { "tr": "Kayıt Ol", "en": "Register" },
+      "summary": {
+        "tr": "Discord ile giriş yapan kayıtsız üyeler için web üzerinden 3 adımlı kayıt başvuru sayfası.",
+        "en": "3-step web registration page for unregistered Discord members."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Kayıtsız Discord üyelerine yöneliktir.", "en": "For unregistered Discord members." },
+      "keywords": {
+        "tr": ["kayit", "kayıt", "site kayit", "kayit ol", "basvuru"],
+        "en": ["register", "registration", "sign up", "apply"]
+      }
+    },
+    {
+      "path": "/giris",
+      "title": { "tr": "Giriş Merkezi", "en": "Login Center" },
+      "summary": {
+        "tr": "Discord ile Giriş veya Google ile Devam Et seçeneklerinin bulunduğu oturum açma sayfası.",
+        "en": "Sign-in page supporting Discord OAuth2 and Google OAuth2/OIDC."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["giris", "giriş", "oturum ac", "login", "discord ile giris", "google ile giris"],
+        "en": ["login", "sign in", "auth", "discord login", "google login"]
+      }
+    },
+    {
+      "path": "/uye-ol",
+      "title": { "tr": "Google ile Site Üyeliği", "en": "Google Site Signup" },
+      "summary": {
+        "tr": "Google hesabıyla web sitesine üye olma sihirbazı (4 adım, ortak 1 Roblox = 1 üye doğrulaması).",
+        "en": "4-step website signup wizard using a Google account (enforcing shared 1 Roblox = 1 member rule)."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["uye ol", "üye ol", "google uyelik", "google üyelik", "site uyeligi"],
+        "en": ["sign up", "google signup", "create account", "site membership"]
+      }
+    },
+    {
+      "path": "/bildir",
+      "title": { "tr": "İhlal Bildir", "en": "Report Abuse" },
+      "summary": {
+        "tr": "Taciz, uygunsuz içerik, telif/DMCA, dolandırıcılık ve KVKK ihlallerini takip koduyla bildirme sayfası.",
+        "en": "Submit abuse, safety, DMCA/copyright, fraud, and privacy reports with a tracking code."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["bildir", "ihlal bildir", "sikayet", "şikayet", "dmca", "raporla"],
+        "en": ["report", "abuse", "report abuse", "dmca", "violation"]
+      }
+    },
+    {
+      "path": "/sohbet/gizlilik",
+      "title": { "tr": "Sohbet Gizliliği", "en": "Chat Privacy" },
+      "summary": {
+        "tr": "Site sohbeti güvenlik kuralları ve 30 günlük otomatik mesaj/dosya silme politikası.",
+        "en": "Website chat safety guidelines and 30-day automatic message/file deletion policy."
+      },
+      "audience": "registered",
+      "accessNote": { "tr": "Kayıtlı üyeler görebilir.", "en": "Visible to registered members." },
+      "keywords": {
+        "tr": ["sohbet gizlilik", "30 gun silme", "sohbet saklama"],
+        "en": ["chat privacy", "30-day deletion", "chat retention"]
+      }
+    },
+    {
+      "path": "/yasal/kvkk-aydinlatma",
+      "title": { "tr": "KVKK Aydınlatma Metni", "en": "KVKK Privacy Notice" },
+      "summary": {
+        "tr": "6698 sayılı KVKK kapsamında kişisel veri işleme ve haklar aydınlatma metni.",
+        "en": "KVKK personal data processing notice and data subject rights."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["kvkk", "yasal", "aydinlatma", "kisisel veri"],
+        "en": ["kvkk", "legal", "privacy notice", "personal data"]
+      }
+    },
+    {
+      "path": "/yasal/acik-riza",
+      "title": { "tr": "Açık Rıza Metni", "en": "Explicit Consent Notice" },
+      "summary": {
+        "tr": "Sohbet inceleme, oyun kullanıcı adı görünürlüğü ve yurt dışı aktarım açık rıza maddeleri.",
+        "en": "Explicit consent terms for moderation review, game usernames, and international processing."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["acik riza", "açık rıza", "onay metni", "yasal"],
+        "en": ["explicit consent", "consent", "legal"]
+      }
+    },
+    {
+      "path": "/yasal/gizlilik-politikasi",
+      "title": { "tr": "Gizlilik Politikası", "en": "Privacy Policy" },
+      "summary": {
+        "tr": "Web sitesi ve Discord botu gizlilik ilkeleri ve güvenlik tedbirleri.",
+        "en": "Website and Discord bot privacy policy and data security measures."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["gizlilik", "gizlilik politikasi", "yasal", "veri guvenligi"],
+        "en": ["privacy", "privacy policy", "legal"]
+      }
+    },
+    {
+      "path": "/yasal/cerez-politikasi",
+      "title": { "tr": "Çerez Politikası", "en": "Cookie Policy" },
+      "summary": {
+        "tr": "Sitede kullanılan zorunlu çerezler ve tarayıcı depolama envanteri.",
+        "en": "Inventory of strictly necessary cookies and browser storage used on the site."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["cerez", "çerez", "cookie", "yasal"],
+        "en": ["cookie", "cookies", "cookie policy", "legal"]
+      }
+    },
+    {
+      "path": "/yasal/kvkk-basvuru",
+      "title": { "tr": "KVKK Başvuru Formu", "en": "KVKK Request Form" },
+      "summary": {
+        "tr": "KVKK m.11 kapsamında veri erişim, düzeltme veya silme başvurusu (en geç 30 gün yanıt).",
+        "en": "Online KVKK Article 11 request form for access, correction, or deletion (answered within 30 days)."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["kvkk basvuru", "kvkk başvuru", "veri silme", "yasal basvuru"],
+        "en": ["kvkk request", "data deletion", "legal request"]
+      }
+    },
+    {
+      "path": "/yasal/kunye",
+      "title": { "tr": "Künye", "en": "Imprint / Legal Notice" },
+      "summary": {
+        "tr": "5651 sayılı Kanun kapsamında topluluk künyesi ve resmi iletişim bilgileri.",
+        "en": "Legal imprint and official contact information."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["kunye", "künye", "iletisim", "yasal"],
+        "en": ["imprint", "legal notice", "contact"]
+      }
+    },
+    {
+      "path": "/yasal/telif-dmca",
+      "title": { "tr": "Telif Hakkı / DMCA", "en": "Copyright / DMCA" },
+      "summary": {
+        "tr": "5846 sayılı FSEK ve DMCA telif ihlali bildirim ve kaldırma prosedürü.",
+        "en": "Copyright / DMCA notice-and-takedown procedure."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["telif", "dmca", "telif hakki", "yasal"],
+        "en": ["copyright", "dmca", "legal"]
+      }
+    },
+    {
+      "path": "/yasal/kotuye-kullanim",
+      "title": { "tr": "Kötüye Kullanım ve İhlal Politikası", "en": "Abuse & Violation Policy" },
+      "summary": {
+        "tr": "Kötüye kullanım, güvenlik ve içerik ihlali inceleme süreleri ve itiraz yolları.",
+        "en": "Abuse and safety violation review process and appeal rules."
+      },
+      "audience": "public",
+      "accessNote": { "tr": "Herkese açıktır.", "en": "Open to everyone." },
+      "keywords": {
+        "tr": ["kotuye kullanim", "kötüye kullanım", "ihlal politikasi", "yasal"],
+        "en": ["abuse policy", "violation policy", "legal"]
+      }
+    },
+    {
+      "path": "/yonetim/uyari",
+      "title": { "tr": "Yönetim — Uyarı Ver", "en": "Admin — Issue Warning" },
+      "summary": {
+        "tr": "Üyelere sözlü veya resmi uyarı verilen web paneli; uyarıların buradan verilmesi önerilir.",
+        "en": "Web panel for issuing verbal or official warnings; using this panel is recommended for issuing warnings."
+      },
+      "audience": "staff",
+      "accessNote": {
+        "tr": "Site kodunda (roles.config.js / requireManagement) yalnızca Discord ile giriş yapan Yönetmenlik ve Developer rolleri erişebilir; genel Yetkili rolü sitede bu ekrana erişemez.",
+        "en": "In site code (requireManagement), only Discord-authenticated Yönetmenlik and Developer roles can access this panel; general Staff role cannot open it on the site."
+      },
+      "keywords": {
+        "tr": ["yonetim uyari", "uyari ver", "uyarı paneli", "yetkili uyari paneli", "web uyari"],
+        "en": ["admin warn", "issue warning", "staff warning panel", "web warning"]
+      }
+    },
+    {
+      "path": "/yonetim/uyeler",
+      "title": { "tr": "Yönetim — Üyeler", "en": "Admin — Members" },
+      "summary": {
+        "tr": "Üyelerin detaylı kayıt, profil ve sicil bilgilerinin incelendiği yetkili web paneli.",
+        "en": "Staff web panel for viewing detailed member registration, profile, and disciplinary records."
+      },
+      "audience": "staff",
+      "accessNote": {
+        "tr": "Site kodunda (roles.config.js / requireManagement) yalnızca Discord ile giriş yapan Yönetmenlik ve Developer rolleri erişebilir; genel Yetkili rolü sitede bu ekrana erişemez.",
+        "en": "In site code (requireManagement), only Discord-authenticated Yönetmenlik and Developer roles can access this panel."
+      },
+      "keywords": {
+        "tr": ["yonetim uyeler", "uye bilgileri", "üye bilgileri", "sicil", "yetkili paneli"],
+        "en": ["admin members", "member records", "member lookup", "staff panel"]
+      }
+    },
+    {
+      "path": "/yonetim/anilar",
+      "title": { "tr": "Yönetim — Anılar", "en": "Admin — Memories" },
+      "summary": {
+        "tr": "Anasayfadaki Anılarımız şeridini yöneten yönetim paneli; normal yetkilileri ilgilendirmez, yalnızca yönetim (Yönetmenlik/Developer) kullanımı içindir.",
+        "en": "Management panel for the homepage Memories media showcase; strictly for management (Yönetmenlik/Developer), not regular staff."
+      },
+      "audience": "management",
+      "accessNote": {
+        "tr": "Yalnızca taze doğrulanmış Discord Yönetmenlik ve Developer rolleri erişebilir (yetkilileri ilgilendirmez).",
+        "en": "Restricted to freshly verified Discord Yönetmenlik and Developer roles (not for regular staff)."
+      },
+      "keywords": {
+        "tr": ["yonetim anilar", "anilar paneli", "galeri yonetimi"],
+        "en": ["admin gallery", "admin memories", "memories management"]
+      }
+    },
+    {
+      "path": "/yonetim/bildirimler",
+      "title": { "tr": "Yönetim — Site Bildirimleri", "en": "Admin — Site Reports" },
+      "summary": {
+        "tr": "Siteden gelen ihlal, Telif/DMCA ve gizlilik bildirimlerinin yönetildiği üst yönetim paneli.",
+        "en": "Management panel for reviewing submitted abuse, DMCA, and privacy reports."
+      },
+      "audience": "management",
+      "accessNote": {
+        "tr": "Yalnızca Discord Yönetmenlik ve Developer rolleri erişebilir.",
+        "en": "Restricted to Discord Yönetmenlik and Developer roles."
+      },
+      "keywords": {
+        "tr": ["yonetim bildirimler", "site bildirimleri", "ihlal yonetimi"],
+        "en": ["admin reports", "site reports", "report management"]
+      }
+    },
+    {
+      "path": "/yonetim/sunucular",
+      "title": { "tr": "Yönetim — Sunucular", "en": "Admin — Servers" },
+      "summary": {
+        "tr": "Sunucularımız vitrinindeki Discord davet kartlarını yöneten Developer paneli.",
+        "en": "Developer-only panel managing Discord invite cards on the Our Servers showcase."
+      },
+      "audience": "developer",
+      "accessNote": {
+        "tr": "Yalnızca Developer rolü erişebilir.",
+        "en": "Developer role only."
+      },
+      "keywords": {
+        "tr": ["yonetim sunucular", "sunucu vitrini yonetimi"],
+        "en": ["admin servers", "server directory admin"]
+      }
+    },
+    {
+      "path": "/yonetim/kvkk",
+      "title": { "tr": "Yönetim — KVKK Başvuruları", "en": "Admin — KVKK Requests" },
+      "summary": {
+        "tr": "KVKK m.11 başvurularının ve 30 günlük yanıt takibinin yapıldığı Developer paneli.",
+        "en": "Developer-only panel managing KVKK Article 11 applications and 30-day response tracking."
+      },
+      "audience": "developer",
+      "accessNote": {
+        "tr": "Yalnızca Developer rolü erişebilir.",
+        "en": "Developer role only."
+      },
+      "keywords": {
+        "tr": ["yonetim kvkk", "kvkk yonetim paneli"],
+        "en": ["admin kvkk", "kvkk admin"]
+      }
+    },
+    {
+      "path": "/sohbet/moderasyon",
+      "title": { "tr": "Sohbet Moderasyonu", "en": "Chat Moderation" },
+      "summary": {
+        "tr": "Site sohbeti rapor vakaları ve yaptırımlarının yönetildiği panel.",
+        "en": "Moderation panel for website chat reports and sanctions."
+      },
+      "audience": "management",
+      "accessNote": {
+        "tr": "Site kodunda Community Official (ve açıksa Developer) rolüne açıktır.",
+        "en": "Restricted to Community Official (and Developer if enabled)."
+      },
+      "keywords": {
+        "tr": ["sohbet moderasyon", "chat moderasyon", "vaka paneli"],
+        "en": ["chat moderation", "moderation panel"]
+      }
+    }
+  ]
+}

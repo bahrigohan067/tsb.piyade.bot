@@ -1,0 +1,697 @@
+{
+  "version": "1.0.0",
+  "guildPlaceholder": "{{GUILD}}",
+  "channelUrlTemplate": "https://discord.com/channels/{{GUILD}}/{id}",
+  "channels": [
+    {
+      "id": "1569046685202645012",
+      "fallbackName": "Sunucu Önsöz Kanalı",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Sunucunun tanıtımını içerir.",
+        "en": "Contains the introduction and overview of the server."
+      },
+      "features": {
+        "tr": ["Sunucu tanıtım metinleri yer alır."],
+        "en": ["Provides the server introduction."]
+      },
+      "whenToUse": {
+        "tr": "Sunucu hakkında genel tanıtım ve ilk bilgi almak istediğinde.",
+        "en": "When you want a general introduction to the server."
+      },
+      "keywords": {
+        "tr": ["onsoz", "onsöz", "tanitim", "tanıtım", "hosgeldin", "hoşgeldin", "sunucu hakkinda", "bilgi"],
+        "en": ["preface", "intro", "introduction", "welcome", "about server", "overview"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559322793139642369",
+      "fallbackName": "Kurallar Kanalı",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Sunucu kuralları ve yaptırımlar bu kanalda yazılıdır.",
+        "en": "Lists all server rules, penalty points, and sanctions."
+      },
+      "features": {
+        "tr": ["Genel kurallar (M1–M13), düzen kuralları (D1–D3) ve uyarı ceza kademeleri bulunur."],
+        "en": ["Contains general rules (M1–M13), order rules (D1–D3), and warning tiers."]
+      },
+      "whenToUse": {
+        "tr": "Sunucu kurallarını, ceza puanlarını ve yaptırımları okumak istediğinde.",
+        "en": "When you want to read the server rules, points, and penalties."
+      },
+      "keywords": {
+        "tr": ["kural", "kurallar", "yaptirim", "yaptırım", "ceza", "madde", "m1", "m2", "m5", "d1", "yasak"],
+        "en": ["rule", "rules", "sanction", "penalty", "punishment", "guidelines", "terms"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/kurallar"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559616598333984818",
+      "fallbackName": "Duyuru",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Sunucuda yapılan etkinlikler, gelişmeler ve güncellemeler bu kanalda duyurulur.",
+        "en": "Server events, developments, and updates are announced here."
+      },
+      "features": {
+        "tr": ["Etkinlik ve güncelleme bildirimleri paylaşılır.", "D1 kuralı gereği önemli kanallara anlamsız/boş mesaj atılmaz."],
+        "en": ["Official event and update announcements.", "Per rule D1, do not post meaningless or empty messages in important channels."]
+      },
+      "whenToUse": {
+        "tr": "Etkinlikleri, yeni özellikleri ve sunucu duyurularını takip etmek istediğinde.",
+        "en": "When you want to follow events, updates, and server announcements."
+      },
+      "keywords": {
+        "tr": ["duyuru", "duyurular", "etkinlik", "guncelleme", "güncelleme", "haber", "gelisme"],
+        "en": ["announcement", "announcements", "event", "events", "update", "updates", "news"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1563879121514401812",
+      "fallbackName": "Feedback",
+      "type": "forum",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Etiket seçerek geri bildirim gönderisi oluşturulur; yetkililer gönderilere cevap yazar.",
+        "en": "Create feedback posts with tags; staff reply to your posts here."
+      },
+      "features": {
+        "tr": [
+          "Forum kanalıdır; gönderi açarken \"Etiketleri Seç\" kısmından etiket seçilir.",
+          "Etiketler: Sunucu Bot Düzeni, Sunucu Düzeni, Oyun İçi İlerleme, Etkinlik Düzenlemesi."
+        ],
+        "en": [
+          "Forum channel where you pick tags when creating a post.",
+          "Tags: Sunucu Bot Düzeni, Sunucu Düzeni, Oyun İçi İlerleme, Etkinlik Düzenlemesi."
+        ]
+      },
+      "whenToUse": {
+        "tr": "Sunucu, bot, oyun içi ilerleme veya etkinlikler hakkında öneri/geri bildirim paylaşmak istediğinde.",
+        "en": "When you want to submit suggestions or feedback about the server, bot, in-game progress, or events."
+      },
+      "keywords": {
+        "tr": ["feedback", "geri bildirim", "oneri", "öneri", "tavsiye", "sikayet", "şikayet", "etiket", "bot duzeni", "sunucu duzeni", "oyun ici ilerleme", "etkinlik duzenlemesi"],
+        "en": ["feedback", "suggestion", "suggestions", "ideas", "tags", "forum", "improve"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1563923439121604720",
+      "fallbackName": "Uyarılar",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Bir üyeye uyarı verildiğinde bu kanalda belirtilir; üye aldığı ceza hakkında buradan detaylı bilgi alabilir.",
+        "en": "Issued member warnings are posted here so members can check full details of their penalties."
+      },
+      "features": {
+        "tr": ["Verilen uyarıların kaydı ve ceza ayrıntıları burada paylaşılır."],
+        "en": ["Displays issued warning records and penalty details."]
+      },
+      "whenToUse": {
+        "tr": "Aldığın bir uyarının veya cezanın detaylarını görmek istediğinde.",
+        "en": "When you want to check details about a warning or penalty."
+      },
+      "keywords": {
+        "tr": ["uyari", "uyarı", "uyarilar", "uyarılar", "ceza bilgisi", "puanim", "puanım", "uyari log"],
+        "en": ["warning", "warnings", "penalty log", "my warnings", "warning details", "points"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/kurallar", "/profil"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1567302031687815308",
+      "fallbackName": "Piyade Adı Geçen Sunucuların Linki",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "\"Piyade\" adı geçen tüm Discord sunucularımızın davetiyeleri bu kanalda paylaşılır.",
+        "en": "Contains invite links to all Discord servers affiliated with Piyade."
+      },
+      "features": {
+        "tr": ["Tüm resmi Piyade Discord sunucularının davet bağlantıları tek kanalda yer alır."],
+        "en": ["Lists official invites for all Piyade Discord servers."]
+      },
+      "whenToUse": {
+        "tr": "Diğer Piyade Discord sunucularının davet bağlantılarını bulmak istediğinde.",
+        "en": "When looking for invite links to other Piyade Discord servers."
+      },
+      "keywords": {
+        "tr": ["piyade sunuculari", "sunucu linki", "davet", "davetiye", "diger sunucular", "bagli sunucular"],
+        "en": ["piyade servers", "server links", "invites", "other servers", "affiliated servers"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/sunucular"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1571924585052373163",
+      "fallbackName": "Satış Grubumuz",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Robux, aylık Discord bot yapımı ve aylık site yapımı gibi ürünler bu grup ile iletişime geçilerek satışa sunulur.",
+        "en": "Official sales channel for Robux, monthly Discord bot development, and monthly website development."
+      },
+      "features": {
+        "tr": [
+          "Ürünler: Robux, aylık Discord bot yapımı ve aylık site yapımı.",
+          "İletişim yalnızca bu resmi kanal üzerinden yapılır.",
+          "M2 kuralı gereği üyeler kendi satış/reklamını yapamaz; resmi satış yalnızca bu kanaldadır."
+        ],
+        "en": [
+          "Products: Robux, monthly Discord bot creation, and monthly website creation.",
+          "Contact is made only through this official channel.",
+          "Per rule M2, regular members cannot sell or advertise; official sales happen only here."
+        ]
+      },
+      "whenToUse": {
+        "tr": "Topluluğun resmi Robux, aylık bot veya aylık site satışı hakkında bilgi almak ve iletişime geçmek istediğinde.",
+        "en": "When asking about the community's official Robux, monthly bot, or monthly website sales."
+      },
+      "keywords": {
+        "tr": ["satis", "satış", "robux", "bot yapimi", "bot yapımı", "site yapimi", "site yapımı", "magaza", "mağaza", "urun", "ürün", "satin al"],
+        "en": ["sales", "shop", "robux", "bot development", "website development", "buy", "store"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": {
+        "tr": "Fiyat, kampanya, garanti veya teslim süresi belirtilmez; alışveriş yalnızca bu resmi kanal üzerinden yapılmalıdır.",
+        "en": "No prices, promotions, guarantees, or delivery times are quoted; only transact through this official channel."
+      }
+    },
+    {
+      "id": "1576930946547056710",
+      "fallbackName": "Yetkili Alım",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Kanaldaki formu doldurarak yetkili olma şansı yakalanır; form onaylanırsa yetkili olarak alınır.",
+        "en": "Fill out the application form in this channel for a chance to join the staff team if approved."
+      },
+      "features": {
+        "tr": ["Yetkili başvuru formu bu kanalda bulunur; onaylanan adaylar yetkili ekibine alınır."],
+        "en": ["Contains the staff application form; approved applicants join staff."]
+      },
+      "whenToUse": {
+        "tr": "Sunucuda yetkili olmak ve başvuru formunu doldurmak istediğinde.",
+        "en": "When you want to apply to become a staff member."
+      },
+      "keywords": {
+        "tr": ["yetkili alim", "yetkili alım", "yetkili ol", "yetkili basvuru", "yetkili başvuru", "mod ol", "admin ol"],
+        "en": ["staff application", "become staff", "apply staff", "moderator application", "recruitment"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559315565615521823",
+      "fallbackName": "Sohbet",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Genel sohbet burada yapılır; tüm üyeler yazabilir.",
+        "en": "General server chat where all members can talk."
+      },
+      "features": {
+        "tr": ["Tüm üyeler normal sohbet edebilir.", "Slash komutları normal sohbette kullanılmaz (Bot komut kanalı kullanılır)."],
+        "en": ["Open for general conversation by all members.", "Slash commands must not be used here (use the Bot Commands channel)."]
+      },
+      "whenToUse": {
+        "tr": "Diğer üyelerle genel sohbet etmek istediğinde.",
+        "en": "When you want to chat with other server members."
+      },
+      "keywords": {
+        "tr": ["sohbet", "genel sohbet", "chat", "muhabbet", "konus", "konuş", "yazisma"],
+        "en": ["chat", "general chat", "talk", "conversation", "hangout"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/sohbet"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559316020227739806",
+      "fallbackName": "Medya",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Fotoğraf, video, link ve URL paylaşılır; medya kanalında sohbet edilemez.",
+        "en": "Share photos, videos, links, and URLs; chatting is blocked by the bot here."
+      },
+      "features": {
+        "tr": ["Yalnızca fotoğraf, video, link ve URL paylaşımı içindir.", "Bu kanalda sohbet edilemez; bot düz metin sohbetine engel koymuştur."],
+        "en": ["Only for photos, videos, links, and URLs.", "No chatting allowed; the bot automatically restricts plain text chat."]
+      },
+      "whenToUse": {
+        "tr": "Fotoğraf, ekran görüntüsü, video veya bağlantı paylaşmak istediğinde.",
+        "en": "When you want to share images, videos, links, or URLs."
+      },
+      "keywords": {
+        "tr": ["medya", "fotograf", "fotoğraf", "resim", "video", "link", "url", "gorsel", "görsel", "paylas", "paylaş"],
+        "en": ["media", "photo", "image", "picture", "video", "link", "url", "share media"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1569286557859586089",
+      "fallbackName": "Global chat",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Tüm Piyade sunucularında bulunan üyeler arası ortak iletişim burada gerçekleşir.",
+        "en": "Cross-server communication channel connecting members across all Piyade Discord servers."
+      },
+      "features": {
+        "tr": ["Tüm Piyade sunucularındaki üyelerle tek kanaldan iletişim kurulur."],
+        "en": ["Connects members across every Piyade Discord server."]
+      },
+      "whenToUse": {
+        "tr": "Diğer Piyade sunucularındaki üyelerle ortak sohbet etmek istediğinde.",
+        "en": "When you want to talk with members across all Piyade servers."
+      },
+      "keywords": {
+        "tr": ["global", "global chat", "ortak sohbet", "sunucular arasi", "sunucular arası"],
+        "en": ["global", "global chat", "cross server", "network chat"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/sunucular"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559316204030533722",
+      "fallbackName": "Bot komut kanalı",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Botun slash komutları buradan kullanılır; normal sohbette slash komutları kullanılmaz ve bu kanalda sohbet edilemez.",
+        "en": "Use bot slash commands here; slash commands are not allowed in regular chat, and chatting is not allowed here."
+      },
+      "features": {
+        "tr": [
+          "Botun tüm slash komutları (/profilim, /aktivitem, /oyun, /dil vb.) bu kanalda kullanılır.",
+          "Bu kanalda sohbet edilemez (M5 kuralı: +3 puan).",
+          "Normal sohbette slash komutu kullanılmaz."
+        ],
+        "en": [
+          "All bot slash commands (/profile, /activity, /game, /language, etc.) must be used here.",
+          "Chatting is not allowed in this channel (Rule M5: +3 points).",
+          "Do not run slash commands in regular chat."
+        ]
+      },
+      "whenToUse": {
+        "tr": "Herhangi bir bot slash komutunu çalıştırmak istediğinde.",
+        "en": "Whenever you want to run any bot slash command."
+      },
+      "keywords": {
+        "tr": ["bot komut", "komut", "komutlar", "slash", "profilim", "aktivitem", "oyun", "dil", "komut kanali"],
+        "en": ["bot commands", "command", "commands", "slash", "profile", "activity", "game", "language"]
+      },
+      "relatedCommands": ["/profilim", "/aktivitem", "/oyun", "/dil"],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559605214690934854",
+      "fallbackName": "Rol İstek",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Buradan isim etiketinin rengi değiştirilir.",
+        "en": "Change your username display color from the color panel here."
+      },
+      "features": {
+        "tr": ["İsim rengi seçim paneli bu kanaldadır (Siyah, Mavi, Pembe, Kırmızı, Yeşil, Sarı)."],
+        "en": ["Hosts the name color picker panel (Black, Blue, Pink, Red, Green, Yellow)."]
+      },
+      "whenToUse": {
+        "tr": "Sunucudaki isim rengini değiştirmek veya renk rolü seçmek istediğinde.",
+        "en": "When you want to change your display name color."
+      },
+      "keywords": {
+        "tr": ["rol istek", "isim rengi", "rol rengi", "rengi", "rengimi", "renk", "renk rolu", "renk rolü", "etiket rengi", "siyah", "mavi", "pembe", "kirmizi", "yesil", "sari"],
+        "en": ["role request", "name color", "role color", "color", "color role", "nickname color"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1577650375140446269",
+      "fallbackName": "Sayı say",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Eğlence kanalıdır; sırayla sayılar sayılır.",
+        "en": "Fun counting channel where members count numbers in order."
+      },
+      "features": {
+        "tr": ["Sırayla sayı sayılan topluluk eğlence kanalıdır."],
+        "en": ["Community fun channel for sequential counting."]
+      },
+      "whenToUse": {
+        "tr": "Sırayla sayı sayma eğlencesine katılmak istediğinde.",
+        "en": "When you want to join the counting game."
+      },
+      "keywords": {
+        "tr": ["sayi say", "sayı say", "sayi", "sayı", "eglence", "eğlence", "sayma"],
+        "en": ["counting", "count", "numbers", "fun channel"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559605626198302741",
+      "fallbackName": "Kayıt kanalı",
+      "type": "text",
+      "category": "genel",
+      "audience": "unregistered",
+      "summary": {
+        "tr": "Sunucuya kayıt buradan yapılır. Yalnızca Kayıtsız rolü olan görebilir; kayıt olan üyede bu kanal görünmez.",
+        "en": "Server registration happens here. Only visible to members with the Unregistered role; hidden once registered."
+      },
+      "features": {
+        "tr": [
+          "Yalnızca Kayıtsız rolüne sahip yeni üyeler görebilir.",
+          "Kayıt onaylandıktan sonra kanal üye için görünmez olur."
+        ],
+        "en": [
+          "Visible only to members with the Unregistered role.",
+          "Becomes hidden automatically after registration is approved."
+        ]
+      },
+      "whenToUse": {
+        "tr": "Henüz kayıt olmamış bir üye Discord üzerinden kayıt olmak istediğinde.",
+        "en": "When an unregistered member wants to register via Discord."
+      },
+      "keywords": {
+        "tr": ["kayit", "kayıt", "kayit kanali", "kayıt kanalı", "kayit ol", "kayıt ol", "kayitsiz", "kayıtsız", "basvuru"],
+        "en": ["register", "registration", "registration channel", "unregistered", "sign up"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/kayit"],
+      "notes": {
+        "tr": "Kayıtlı üyeler bu kanalı göremez; kayıt olduktan sonra gizlenir.",
+        "en": "Registered members cannot see this channel; it is hidden after registration."
+      }
+    },
+    {
+      "id": "1577583465186984017",
+      "fallbackName": "Piyade AI kanalı",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Yapay zeka asistanı Piyade AI ile kişiye özel gizli sohbet bu kanaldan başlatılır.",
+        "en": "Start a private chat thread with the Piyade AI assistant from this channel."
+      },
+      "features": {
+        "tr": ["Mavi Piyade AI kartındaki \"Sohbet Başlat\" butonuyla kişiye özel gizli alt başlık açılır."],
+        "en": ["Click \"Start Chat\" on the blue Piyade AI card to open your private thread."]
+      },
+      "whenToUse": {
+        "tr": "Piyade AI yapay zeka asistanıyla yeni bir özel sohbet açmak istediğinde.",
+        "en": "When you want to start a private chat with Piyade AI."
+      },
+      "keywords": {
+        "tr": ["piyade ai", "yapay zeka", "ai kanali", "ai kanalı", "asistan", "sohbet baslat"],
+        "en": ["piyade ai", "ai channel", "assistant", "start chat", "artificial intelligence"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1559927197056241816",
+      "fallbackName": "Salon 1",
+      "type": "voice",
+      "category": "ses",
+      "audience": "public",
+      "summary": {
+        "tr": "Ana sesli sohbet kanalıdır; desteklenen bir oyun bitince otomatik dönüş kanalı olarak da kullanılır.",
+        "en": "Main voice lounge channel; also serves as the automatic return channel after finishing a supported game."
+      },
+      "features": {
+        "tr": ["Genel sesli sohbet kanalıdır.", "Oyun bitince (otomatik dönüş açıksa) üyeler oyun kanalından Salon 1'e döner."],
+        "en": ["Main voice hangout.", "Members return here automatically after finishing a game (if enabled)."]
+      },
+      "whenToUse": {
+        "tr": "Sesli sohbete katılmak veya oyun sonrası bekleme kanalını bulmak istediğinde.",
+        "en": "When joining general voice chat or looking for the main voice lounge."
+      },
+      "keywords": {
+        "tr": ["salon 1", "salon", "ses", "ses kanali", "ses kanalı", "sesli sohbet", "lobi", "donus"],
+        "en": ["lounge 1", "lounge", "voice", "voice channel", "voice chat", "return channel"]
+      },
+      "relatedCommands": ["/aktivitem"],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1566217437752463390",
+      "fallbackName": "Salon 2",
+      "type": "voice",
+      "category": "ses",
+      "audience": "public",
+      "summary": {
+        "tr": "İkinci genel sesli sohbet kanalıdır.",
+        "en": "Secondary general voice lounge channel."
+      },
+      "features": {
+        "tr": ["Genel sesli sohbet için kullanılır."],
+        "en": ["Used for general voice conversation."]
+      },
+      "whenToUse": {
+        "tr": "İkinci bir genel sesli sohbet salonuna geçmek istediğinde.",
+        "en": "When you want a second general voice lounge."
+      },
+      "keywords": {
+        "tr": ["salon 2", "salon", "ses", "ses kanali", "sesli sohbet"],
+        "en": ["lounge 2", "lounge", "voice", "voice channel", "voice chat"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1569807615318564874",
+      "fallbackName": "AFK",
+      "type": "voice",
+      "category": "ses",
+      "audience": "public",
+      "summary": {
+        "tr": "Bilgisayar başında değilken veya kısa mola verirken beklenen AFK ses kanalıdır.",
+        "en": "AFK voice channel for members who are away from keyboard."
+      },
+      "features": {
+        "tr": ["AFK kanalında aylık ses süresi sayılmaz ve otomatik oyun ses aktarımı yapılmaz."],
+        "en": ["Excluded from monthly voice duration tracking and automatic game voice transfers."]
+      },
+      "whenToUse": {
+        "tr": "Seste kalıp bilgisayar başından ayrılacağında.",
+        "en": "When stepping away from keyboard while staying in voice."
+      },
+      "keywords": {
+        "tr": ["afk", "afk kanali", "afk kanalı", "mola", "uzakta", "ses kanali"],
+        "en": ["afk", "afk channel", "away", "idle voice"]
+      },
+      "relatedCommands": ["/aktivitem"],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1576645331360284913",
+      "fallbackName": "Özel Oda Oluşturma/Bekleme",
+      "type": "voice",
+      "category": "ses",
+      "audience": "public",
+      "summary": {
+        "tr": "Günlük özel ses odası kurma (yetkililer) ve açık özel odalara erişim isteme (herkes) için bekleme ses kanalıdır.",
+        "en": "Voice lobby for creating daily private rooms (staff) and requesting access to open private rooms (everyone)."
+      },
+      "features": {
+        "tr": [
+          "Bu kanala girildiğinde bot komut kanalına Oda Kur / Odaya Katıl butonları gönderilir.",
+          "Bu bekleme kanalında aylık ses süresi sayılmaz ve otomatik oyun aktarımı yapılmaz."
+        ],
+        "en": [
+          "Joining this lobby posts Create Room / Join Room buttons in the bot command channel.",
+          "Excluded from monthly voice time counting and auto game transfers."
+        ]
+      },
+      "whenToUse": {
+        "tr": "Özel oda açmak (yetkiliysen) veya bir özel odaya katılma isteği göndermek istediğinde.",
+        "en": "When creating a private room (staff) or requesting to join a private room."
+      },
+      "keywords": {
+        "tr": ["ozel oda", "özel oda", "bekleme", "oda kur", "odaya katil", "odaya katıl", "private room", "lobi"],
+        "en": ["private room", "create room", "join room", "waiting lobby", "private voice"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
+      "id": "1563924740710727882",
+      "fallbackName": "Yetkili Kuralları",
+      "type": "text",
+      "category": "yetkili",
+      "audience": "staff",
+      "summary": {
+        "tr": "Yetkililerin uyması gereken kurallar (Y1–Y5) bu kanalda yer alır.",
+        "en": "Contains the staff code of conduct rules (Y1–Y5)."
+      },
+      "features": {
+        "tr": ["Y1–Y5 yetkili disiplin maddeleri ve yaptırımları burada yazılıdır."],
+        "en": ["Lists staff disciplinary rules Y1–Y5 and sanctions."]
+      },
+      "whenToUse": {
+        "tr": "Yetkili görev ve disiplin kurallarını (Y1–Y5) incelemek istediğinde.",
+        "en": "When staff need to review the staff rules (Y1–Y5)."
+      },
+      "keywords": {
+        "tr": ["yetkili kurallari", "yetkili kuralları", "y1", "y2", "y3", "y4", "y5", "yetkili disiplin", "yetkili uyari"],
+        "en": ["staff rules", "staff guidelines", "y1", "y2", "y3", "y4", "y5", "staff warning"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+    },
+    {
+      "id": "1559621928187199488",
+      "fallbackName": "Kayıt Başvuru Kanalı",
+      "type": "text",
+      "category": "yetkili",
+      "audience": "staff",
+      "summary": {
+        "tr": "Kayıt formu istekleri buraya gelir; bilgiler doldurulduğunda onaylanır, reddedilirse yetkili sebebini yazar.",
+        "en": "Incoming member registration applications arrive here for staff approval or rejection with a reason."
+      },
+      "features": {
+        "tr": ["Yeni kayıt başvuruları onay/red butonlarıyla buraya düşer.", "Reddedilirse yetkili red sebebini girer."],
+        "en": ["Displays pending registration requests with approve/reject actions.", "Staff enter a reason when rejecting."]
+      },
+      "whenToUse": {
+        "tr": "Yetkililer bekleyen kayıt başvurularını inceleyip onaylayacağı veya reddedeceği zaman.",
+        "en": "When staff review and approve or reject registration applications."
+      },
+      "keywords": {
+        "tr": ["kayit basvuru", "kayıt başvuru", "basvuru onay", "başvuru onay", "kayit onay", "yetkili kayit"],
+        "en": ["registration applications", "approve registration", "staff registration queue"]
+      },
+      "relatedCommands": ["/kayit-bilgi"],
+      "relatedPages": ["/yonetim/uyeler"],
+      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+    },
+    {
+      "id": "1563923294602666125",
+      "fallbackName": "Uyarı Panel",
+      "type": "text",
+      "category": "yetkili",
+      "audience": "staff",
+      "summary": {
+        "tr": "Discord üzerinden sözlü ve resmi uyarılar bu kanaldan verilir (web üzerinden /yonetim/uyari kullanımı önerilir).",
+        "en": "Discord channel for issuing verbal and official warnings (using /yonetim/uyari on the website is recommended)."
+      },
+      "features": {
+        "tr": ["Discord içi uyarı verme buton paneli bu kanaldadır."],
+        "en": ["Hosts the Discord warning issuance button panel."]
+      },
+      "whenToUse": {
+        "tr": "Yetkililer bir üyeye Discord içinden uyarı vereceği zaman.",
+        "en": "When staff issue a warning via Discord."
+      },
+      "keywords": {
+        "tr": ["uyari panel", "uyarı panel", "uyari ver", "uyarı ver", "ceza ver", "sozlu uyari", "resmi uyari"],
+        "en": ["warning panel", "issue warning", "staff warn panel"]
+      },
+      "relatedCommands": ["/uyari-panel", "/uyari-iptal"],
+      "relatedPages": ["/yonetim/uyari"],
+      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+    },
+    {
+      "id": "1563911595590156361",
+      "fallbackName": "Uygunsuz Kelime",
+      "type": "text",
+      "category": "yetkili",
+      "audience": "staff",
+      "summary": {
+        "tr": "Sunucuda herhangi bir yerde uygunsuz kelime kullanılınca otomatik log buraya düşer.",
+        "en": "Automated profanity/inappropriate language detection logs are sent here."
+      },
+      "features": {
+        "tr": ["Küfür/argo filtresi tespit kayıtları buraya düşer."],
+        "en": ["Receives automated profanity filter alert logs."]
+      },
+      "whenToUse": {
+        "tr": "Yetkililer uygunsuz kelime tespit kayıtlarını inceleyeceği zaman.",
+        "en": "When staff inspect inappropriate language alerts."
+      },
+      "keywords": {
+        "tr": ["uygunsuz kelime", "kufur log", "küfür log", "argo log", "filtre log", "moderasyon log"],
+        "en": ["profanity log", "inappropriate language log", "filter log"]
+      },
+      "relatedCommands": [],
+      "relatedPages": [],
+      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+    },
+    {
+      "id": "1570045724580913152",
+      "fallbackName": "Denetim Logu",
+      "type": "text",
+      "category": "yetkili",
+      "audience": "management",
+      "summary": {
+        "tr": "Sistem ve yönetim denetim logları buraya düşer; normal yetkilileri ilgilendirmez, yalnızca yönetim (Yönetmenlik/Developer) içindir.",
+        "en": "System and management audit logs; intended strictly for management (Yönetmenlik/Developer), not regular staff."
+      },
+      "features": {
+        "tr": ["Web paneli denetim logları ve kayıt düzenleme logları buraya düşer.", "Yalnızca üst yönetim (Yönetmenlik / Developer) kullanımı içindir."],
+        "en": ["Receives web panel audit logs and registration edit logs.", "Restricted to management (Yönetmenlik / Developer) only."]
+      },
+      "whenToUse": {
+        "tr": "Yönetmenlik veya Developer sistem denetim kayıtlarını inceleyeceği zaman.",
+        "en": "When management (Yönetmenlik/Developer) inspects audit records."
+      },
+      "keywords": {
+        "tr": ["denetim logu", "audit log", "yonetim log", "yönetim log", "kayit duzenleme log"],
+        "en": ["audit log", "management log", "admin audit"]
+      },
+      "relatedCommands": [],
+      "relatedPages": ["/yonetim/uyeler", "/yonetim/anilar"],
+      "notes": { "tr": "Yetkilileri ilgilendirmez; yalnızca Yönetmenlik ve Developer erişir.", "en": "Management/Developer only; not for regular staff." }
+    }
+  ]
+}

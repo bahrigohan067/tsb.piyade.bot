@@ -310,10 +310,14 @@ module.exports = {
     // Mesaj, bağlam, hız, maliyet ve görsel sınırları
     MAX_INPUT_CHARS: 2000,
     MAX_OUTPUT_TOKENS: 1100,
+    KB_FULL_RULES_MAX_OUTPUT_TOKENS: 2200,                  // "Tüm kuralları listele" sorularında geniş çıktı bütçesi
     CONTEXT_MESSAGES: 16,
     CONTEXT_CHAR_BUDGET: 20000,
     KB_TOP_K: 3,
     KB_MAX_CHARS: 4500,
+    KB_TOTAL_CHAR_BUDGET: 6500,                             // Kart + bilgi parçaları toplam karakter bütçesi
+    REGISTRY_MAX_CARDS: 6,                                  // Gezinme / kanal sorularında zorunlu seçilecek en çok kart
+    CHANNEL_VISIBILITY_CACHE_TTL_MS: 60 * 1000,             // Kullanıcı başına kanal görünürlük önbelleği (60 sn)
     USER_PER_HOUR: 20,
     USER_PER_DAY: 80,
     USER_COOLDOWN_SEC: 2,
@@ -352,13 +356,48 @@ module.exports = {
     CONSENT_VERSION: '1.0',
     EXEMPT_FROM_PROFANITY_FILTER: true,                     // Kayıtlı AI thread'leri küfür filtresi taramasından muaftır
     ABUSE_NOTIFY_STAFF: false,                              // Varsayılan: yetkililere otomatik bildirim YOK
-    // Bağlantı izin listesi (varsayılan yalnızca Piyade site adresi; Discord davet kodları ayrı liste)
+    // Site adresi ve bağlantı izin listesi (yer tutucu {{SITE}} çalışma zamanında buradan çözülür)
+    SITE_BASE_URL: (
+      process.env.SITE_BASE_URL ||
+      process.env.AI_SITE_URL ||
+      process.env.SITE_URL ||
+      'https://piyade-team-tsb.up.railway.app'
+    )
+      .trim()
+      .replace(/\/+$/, ''),
     LINK_ALLOWLIST: [
-      (process.env.AI_SITE_URL || process.env.SITE_URL || 'https://piyade-team-tsb.up.railway.app')
+      (
+        process.env.SITE_BASE_URL ||
+        process.env.AI_SITE_URL ||
+        process.env.SITE_URL ||
+        'https://piyade-team-tsb.up.railway.app'
+      )
         .trim()
         .replace(/\/+$/, ''),
     ].filter(Boolean),
     LINK_ALLOWLIST_DISCORD_INVITES: [],                     // Yalnızca Piyade sunucularına ait davet kodları eklenebilir (varsayılan boş)
+    // Audience (görünürlük) rol tanımları (env ile virgülle ayrılmış olarak değiştirilebilir)
+    STAFF_ROLE_IDS: (
+      process.env.AI_STAFF_ROLE_IDS ||
+      '1568543109720317992,1559614111128490044,1561777507223601353'
+    )
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    MANAGEMENT_ROLE_IDS: (
+      process.env.AI_MANAGEMENT_ROLE_IDS ||
+      '1559614111128490044,1561777507223601353'
+    )
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+    DEVELOPER_ROLE_IDS: (
+      process.env.AI_DEVELOPER_ROLE_IDS ||
+      '1561777507223601353'
+    )
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
     // Rol okuma gizleme listesi (renk rolleri ve bot rolleri; disiplin/uyarı rolleri ROLE_INCLUDE_DISCIPLINE ile gizlenir)
     ROLE_HIDE_IDS: [
       '1559926335995117590', // ®️| Sunucu Botları
