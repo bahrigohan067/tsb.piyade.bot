@@ -100,6 +100,7 @@ class DatabaseManager {
         games: {},
       },
       siteRobloxClaims: {},           // Site Google üyelerinin Roblox hesabı sahiplenmeleri: { [robloxId]: { ownerRef, at } }
+      siteApplications: {},           // Site Google üyelerinin yetkili onay-red başvuruları: { [applicationId]: { ... } }
       privateRooms: {                 // Özel Oda (Private Rooms) kalıcı kayıtları (rooms, requests, prompts)
         rooms: {},
         requests: {},
@@ -386,6 +387,71 @@ class DatabaseManager {
           }
         }
 
+        // Site Google başvuruları (siteApplications) doğrulama ve yükleme (kişisel veri azaltma korunur)
+        const normalizedSiteApplications = {};
+        const validSiteAppStatuses = new Set(['pending', 'approved', 'rejected', 'withdrawn', 'expired']);
+        if (
+          parsed.siteApplications &&
+          typeof parsed.siteApplications === 'object' &&
+          !Array.isArray(parsed.siteApplications)
+        ) {
+          for (const [rawAppId, app] of Object.entries(parsed.siteApplications)) {
+            if (!app || typeof app !== 'object') continue;
+            const appId = String(app.id || rawAppId || '').trim();
+            if (!/^ga_[0-9a-fA-F]{24}$/.test(appId)) continue;
+            const rawApplicant = app.applicant && typeof app.applicant === 'object' ? app.applicant : null;
+            const ownerRef = typeof rawApplicant?.ownerRef === 'string' ? rawApplicant.ownerRef.trim() : '';
+            if (!/^m_[A-Za-z0-9_-]{1,64}$/.test(ownerRef)) continue;
+            const status = validSiteAppStatuses.has(app.status) ? app.status : 'pending';
+            const createdAt =
+              typeof app.createdAt === 'number' && Number.isFinite(app.createdAt) && app.createdAt > 0
+                ? Math.floor(app.createdAt)
+                : Date.now();
+            const decidedAt =
+              typeof app.decidedAt === 'number' && Number.isFinite(app.decidedAt) && app.decidedAt > 0
+                ? Math.floor(app.decidedAt)
+                : null;
+            const cleanGames = Array.isArray(app.games)
+              ? app.games
+                  .filter((g) => g && g.id && g.username)
+                  .slice(0, 4)
+                  .map((g) => ({
+                    id: String(g.id).trim().toLowerCase(),
+                    username: String(g.username).slice(0, 100),
+                    verified: Boolean(g.verified),
+                    ...(g.robloxId ? { robloxId: String(g.robloxId) } : {}),
+                    ...(g.robloxProfileUrl ? { robloxProfileUrl: String(g.robloxProfileUrl) } : {}),
+                  }))
+              : [];
+
+            normalizedSiteApplications[appId] = {
+              id: appId,
+              source: 'google',
+              status,
+              createdAt,
+              decidedAt,
+              decidedBy: app.decidedBy ? String(app.decidedBy) : null,
+              reason: typeof app.reason === 'string' ? app.reason.slice(0, 300) : null,
+              cardMessageId: app.cardMessageId ? String(app.cardMessageId) : null,
+              cardChannelId: app.cardChannelId ? String(app.cardChannelId) : null,
+              applicant: {
+                ownerRef,
+                nickname: typeof rawApplicant.nickname === 'string' ? rawApplicant.nickname.slice(0, 64) : '',
+                accountName: typeof rawApplicant.accountName === 'string' ? rawApplicant.accountName.slice(0, 64) : '',
+                ageGroup: rawApplicant.ageGroup === '13-17' ? '13-17' : '18+',
+                parentConsent: Boolean(rawApplicant.parentConsent),
+                lang: rawApplicant.lang === 'en' ? 'en' : 'tr',
+              },
+              games: cleanGames,
+              robloxSnapshot:
+                app.robloxSnapshot && typeof app.robloxSnapshot === 'object' && !Array.isArray(app.robloxSnapshot)
+                  ? { ...app.robloxSnapshot }
+                  : null,
+              notes: typeof app.notes === 'string' ? app.notes.slice(0, 300) : null,
+            };
+          }
+        }
+
         // Özel Oda (privateRooms) kalıcı kayıtlarını doğrula ve yükle
         const rawPrivateRooms =
           parsed.privateRooms && typeof parsed.privateRooms === 'object' && !Array.isArray(parsed.privateRooms)
@@ -600,6 +666,7 @@ class DatabaseManager {
           activityManual: normalizedActivityManual,
           activityAllTime: normalizedActivityAllTime,
           siteRobloxClaims: normalizedSiteRobloxClaims,
+          siteApplications: normalizedSiteApplications,
           privateRooms: normalizedPrivateRooms,
           ai: normalizedAi,
         };
@@ -3113,6 +3180,79 @@ class DatabaseManager {
     if (immediate) this.save();
     else this.markDirty();
     return ai.modelChainCache;
+  }
+
+  // ==========================================
+  // SİTE BAŞVURULARI (Google ile Giriş — siteApplications)
+  // ==========================================
+
+  _ensureSiteApplications() {
+    if (
+      !this.data.siteApplications ||
+      typeof this.data.siteApplications !== 'object' ||
+      Array.isArray(this.data.siteApplications)
+    ) {
+      this.data.siteApplications = {};
+    }
+    return this.data.siteApplications;
+  }
+
+  getSiteApplication(applicationId) {
+    if (!applicationId) return null;
+    const apps = this._ensureSiteApplications();
+    const rec = apps[String(applicationId).trim()];
+    return rec && typeof rec === 'object' ? rec : null;
+  }
+
+  getAllSiteApplications() {
+    const apps = this._ensureSiteApplications();
+    return Object.values(apps).filter((r) => r && typeof r === 'object' && r.id);
+  }
+
+  findPendingSiteApplicationByOwnerRef(ownerRef) {
+    const target = String(ownerRef || '').trim();
+    if (!target) return null;
+    for (const rec of this.getAllSiteApplications()) {
+      if (rec.status === 'pending' && rec.applicant?.ownerRef === target) {
+        return rec;
+      }
+    }
+    return null;
+  }
+
+  setSiteApplication(applicationId, record, { immediate = true } = {}) {
+    const id = String(applicationId || record?.id || '').trim();
+    if (!id) return null;
+    const apps = this._ensureSiteApplications();
+    apps[id] = { ...record, id };
+    if (immediate) this.save();
+    else this.markDirty();
+    return apps[id];
+  }
+
+  updateSiteApplication(applicationId, patch, { immediate = true } = {}) {
+    const id = String(applicationId || '').trim();
+    const apps = this._ensureSiteApplications();
+    const existing = apps[id];
+    if (!existing) return null;
+    apps[id] = {
+      ...existing,
+      ...patch,
+      id,
+    };
+    if (immediate) this.save();
+    else this.markDirty();
+    return apps[id];
+  }
+
+  deleteSiteApplication(applicationId, { immediate = true } = {}) {
+    const id = String(applicationId || '').trim();
+    const apps = this._ensureSiteApplications();
+    if (!Object.prototype.hasOwnProperty.call(apps, id)) return false;
+    delete apps[id];
+    if (immediate) this.save();
+    else this.markDirty();
+    return true;
   }
 }
 
