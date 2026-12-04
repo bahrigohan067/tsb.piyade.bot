@@ -67,6 +67,12 @@ class AiMetrics {
 
     // Developer yapılandırma uyarısı saatlik hız sınırı
     this.lastDevAlertByKey = new Map();
+
+    // Bilgi tabanı, kayıt defteri ve görünürlük kimliksiz sayaçları
+    this.channelCardUses = 0;
+    this.linksRemovedByValidation = 0;
+    this.unauthorizedStaffBlocks = 0;
+    this.ruleAnswers = 0;
   }
 
   _prune(nowMs = this.now()) {
@@ -185,6 +191,22 @@ class AiMetrics {
     }
   }
 
+  recordChannelCardUse(count = 1) {
+    this.channelCardUses += Math.max(0, Number(count) || 0);
+  }
+
+  recordLinkValidationRemoved(count = 1) {
+    this.linksRemovedByValidation += Math.max(0, Number(count) || 0);
+  }
+
+  recordUnauthorizedStaffBlock(count = 1) {
+    this.unauthorizedStaffBlocks += Math.max(0, Number(count) || 0);
+  }
+
+  recordRuleAnswer(count = 1) {
+    this.ruleAnswers += Math.max(0, Number(count) || 0);
+  }
+
   /**
    * Aynı uyarı anahtarı için saatte en çok 1 kez Developer/konsol uyarısı izni verir.
    */
@@ -283,6 +305,10 @@ class AiMetrics {
         10008: this.interactionErrors[10008],
         other: this.interactionErrors.other,
       },
+      channelCardUses: this.channelCardUses,
+      linksRemovedByValidation: this.linksRemovedByValidation,
+      unauthorizedStaffBlocks: this.unauthorizedStaffBlocks,
+      ruleAnswers: this.ruleAnswers,
     };
   }
 

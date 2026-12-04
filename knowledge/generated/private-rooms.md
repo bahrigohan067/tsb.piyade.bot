@@ -2,7 +2,8 @@
 title: Günlük Özel Oda Sistemi
 tags: ozel oda, private room, lobi, bekleme, oda kur, odaya katil, 03:00, silme, yetkili, create room, join room
 lang: tr,en
-updated: 2026-12-02
+audience: public
+updated: 2026-12-04
 ---
 ## Özel Oda Nasıl Kurulur ve Nasıl Katılınır? (TR)
 - **Lobiye Giriş:** **"🔒 ÖZEL ODA Oluşturma/Bekleme"** ses kanalına girdiğinde bot komut kanalına seni etiketleyen butonlu bir mesaj gönderir.

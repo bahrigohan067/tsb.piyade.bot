@@ -2,7 +2,8 @@
 title: Discord Slash Komutları
 tags: komut, slash, profilim, aktivitem, oyun, dil, kayit, temizle, commands, profile, activity, game, language
 lang: tr,en
-updated: 2026-12-02
+audience: public
+updated: 2026-12-04
 ---
 ## Discord Slash Komutları (TR)
 Sunucuda aktif olan slash komutları şunlardır:

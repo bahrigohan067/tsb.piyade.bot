@@ -732,13 +732,13 @@ test('2. Onay akışı (sürüm değişimi dahil), gizli thread ad temizliği (<
   assert.equal(created.opts.name, '🌐 Mert Kişisinin Sohbeti');
   assert.ok(created.thread.addedMembers.includes(user.id));
 
-  // Karşılama mesajı: görsel kapalıyken "Bir resim çiz" örneği YOK; REPORT_CHANNEL_ID yokken 2 buton
+  // Karşılama mesajı: görsel kapalıyken "Bir resim çiz" örneği YOK; REPORT_CHANNEL_ID yokken 3 buton (Kanal Rehberi, Yeni Konu, Sohbeti Bitir)
   const welcomeMsg = created.thread.messagesList[0];
   const welcomeDesc = welcomeMsg.embeds[0].toJSON().description;
   assert.match(welcomeDesc, /Merhaba \*\*Mert/);
   assert.equal(/Bir resim çiz/i.test(welcomeDesc), false, 'Görsel kapalıyken resim örneği gösterilmemeli');
   const wBtns = welcomeMsg.components[0].toJSON().components;
-  assert.equal(wBtns.length, 2, 'REPORT_CHANNEL_ID boşken Cevabı Bildir gizli olmalı');
+  assert.equal(wBtns.length, 3, 'REPORT_CHANNEL_ID boşken Cevabı Bildir gizli olmalı (3 buton)');
 
   // Aynı kullanıcı tekrar Sohbet Başlat basarsa arşivdeki mevcut thread'i açıp yönlendirir (yeni thread AÇMAZ)
   created.thread.archived = true;
@@ -771,14 +771,14 @@ test('2. Onay akışı (sürüm değişimi dahil), gizli thread ad temizliği (<
   await mgr.handleButton(startV2);
   assert.match(startV2.replies[0].embeds[0].toJSON().footer.text, /v2\.0/);
 
-  // REPORT_CHANNEL_ID tanımlıysa 3. buton görünür ve açık onayla bildirim gönderir
+  // REPORT_CHANNEL_ID tanımlıysa 4. buton (Cevabı Bildir) görünür
   const welcomeWithReport = buildWelcomePayload({
     displayName: 'Mert',
     threadId: 'tid_rep',
     aiCfg: makeTestConfig({ REPORT_CHANNEL_ID: env.reportChannel.id }),
     imageEnabled: true,
   });
-  assert.equal(welcomeWithReport.components[0].toJSON().components.length, 3);
+  assert.equal(welcomeWithReport.components[0].toJSON().components.length, 4);
   assert.match(welcomeWithReport.embeds[0].toJSON().description, /Bir resim çiz/);
 
   mgr.shutdown();
@@ -1110,7 +1110,13 @@ test('5. Rol okuma (yalnızca sahip, gizli/renk/disiplin hariç), salt okunur is
   let hits = 0;
   const misses = [];
   for (const item of golden) {
-    const res = kb.search(item.q, { topK: 4, maxChars: 6000 });
+    const viewerAccess =
+      item.audience === 'staff'
+        ? { isStaff: true, isManagement: false, isDeveloper: false }
+        : item.audience === 'management'
+          ? { isStaff: true, isManagement: true, isDeveloper: false }
+          : null;
+    const res = kb.search(item.q, { topK: 4, maxChars: 6000, viewerAccess });
     const fileHit = res.chunks.some((c) => item.expectFiles.some((ef) => c.file.endsWith(ef)));
     const combinedLower = res.chunks.map((c) => c.text.toLowerCase()).join('\n');
     const kwHit = item.expectKeywords.some((kw) => combinedLower.includes(kw.toLowerCase()));

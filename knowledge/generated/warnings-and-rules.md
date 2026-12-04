@@ -1,16 +1,17 @@
 ---
-title: Uyarı Sistemi ve Disiplin Kural Cetveli
-tags: uyari, kural, ceza, puan, otomatik af, 30 gun, aski, askida, yasakli, timeout, m1, m2, y1, warnings, rules, points, amnesty, suspension
+title: Uyarı Sistemi ve Disiplin Kural Özeti
+tags: uyari, kural, ceza, puan, otomatik af, 1 ay kurali, 30 gun, yasakli, timeout, m1, m2, m5, d1, warnings, rules, points, amnesty
 lang: tr,en
-updated: 2026-12-02
+audience: public
+updated: 2026-12-04
 ---
-## Uyarı Sistemi Kademeleri, Askı ve 30 Günlük Otomatik Af (TR)
-- **Uyarı Türleri:** Sözlü Uyarı (puan eklemez) ve Resmi Uyarı (kural maddesine göre puan, timeout, doğrudan Yasaklı veya yetki alma uygular).
-- **Puan Kademeleri (Uyarı 1–5):** Toplam puan arttıkça kademe rolleri yükselir. **10 puan** ve üzeri kademelerde 1 haftalık **| Askıda** karantina rolü uygulanabilir; **5. kademe / ağır ihlal** kalıcı **Yasaklı** rolü veya yasaklama ile sonuçlanır.
-- **Yetkili Uyarıları (Yetkili Uyarı 1–3):** Yetkililer 3 yetkili uyarısına veya Y1 ihlaline ulaştığında tüm yetkili rolleri alınır.
-- **30 Günlük Otomatik Af:** Üye son uyarısından itibaren **30 gün** boyunca hiç uyarı almazsa uyarı puanı ve uyarı kademesi otomatik olarak 1 kademe düşürülür.
+## Uyarı Sistemi Kademeleri ve 1 Ay Kuralı (TR)
+- **Uyarı Türleri:** Sözlü Uyarı (puan eklemez) ve Resmi Uyarı (kural maddesine göre puan, timeout, doğrudan Yasaklı veya kalıcı yasak uygular).
+- **Puan Kademeleri:** Uyarı 1 = 3 puan, Uyarı 2 = 6 puan, Uyarı 3 = 9 puan, toplam 10 puan = 3 gün timeout, Uyarı 4 = 12 puan, Uyarı 5 = 15 puan ve ek olarak 1 hafta Yasaklı rolü.
+- **1 Ay Kuralı (Otomatik Sıfırlama):** Bir kullanıcı 1 ay boyunca herhangi bir uyarı almazsa uyarı geçmişi otomasyonla sıfırlanır.
+- **Not:** Ayrıntılı kural tablosu ve özel durumlar (M2, M9, M13) Kurallar Kanalı ve manuel kurallar rehberinde yer alır; nihai karar yetkililere aittir.
 
-## Katılımcı ve Düzen Kuralları M1–M13, D1–D3 (TR)
+## Katılımcı ve Düzen Kuralları Özeti M1–M13, D1–D3 (TR)
 - **M1** (+2 Puan): Sunucumuzda küfür/hakarete başvurmak. Bununla ilgili içerik paylaşmak.
 - **M2** (Kalıcı Yasak (Permanent Ban)): Reklam yapmak, hesap/oyun satışı gibi ticari faaliyetlerde bulunmak (Özel mesajda dahil).
 - **M3** (+1 Puan): Sunucumuzda düzenlenen etkinliklerde veya yapılacak olan kapışmalarda karşı taraf rahatsız olduğu halde kendini abartı şekilde övmek.
@@ -28,16 +29,9 @@ updated: 2026-12-02
 - **D2** (+3 Puan): Ses kanallarında ses panelini veya sohbet kanallarında sohbeti gereksiz yere çağırmak (spawnlamak).
 - **D3** (+3 Puan): Önemli ses kanallarında sürekli yolculuk yaparak gereksiz bildirim yağmuruna sebep olmak.
 
-## Yetkili Kuralları Y1–Y5 (TR)
-- **Y1** (Direkt Yetkiler Alınır): Yetkisini kendi lehine kullanmak.
-- **Y2** (+1 Yetkili Uyarı): Sunucudaki katılımcıyı yanlış yönlendirmek.
-- **Y3** (+1 Yetkili Uyarı): Yanlış işlem yapmak. (Örn: Yanlış uyarı vermek)
-- **Y4** (+1 Yetkili Uyarı): Sunucuda kendini üstün görmek.
-- **Y5** (+1 Yetkili Uyarı): Kendinden üst kademeli yetkililerin yönlendirmesini dinlememek/takmamak.
-
-## Warning System, Suspension & 30-Day Automatic Amnesty (EN)
-- Official warnings add rule points (tiers Warning 1–5), temporary timeouts, 1-week **Suspended** quarantine, or permanent **Restricted/Ban**. Staff warnings track tiers 1–3 (or immediate staff strip on Y1).
-- **30-Day Automatic Amnesty:** Going **30 days** without a new warning automatically reduces your warning tier/points.
+## Warning System & 1-Month Automatic Reset Summary (EN)
+- Official warnings add points toward tiers (Uyarı 1 = 3 pts, Uyarı 2 = 6 pts, Uyarı 3 = 9 pts, 10 pts = 3-day timeout, Uyarı 4 = 12 pts, Uyarı 5 = 15 pts + 1-week Yasaklı role).
+- **1-Month Rule:** Going 1 month without any warning automatically resets the user's warning history.
 - **M1** (+2 Points): Using profanity/insults on the server or sharing related content.
 - **M2** (Permanent Ban): Advertising or engaging in commercial activities such as account/game sales (including via DM).
 - **M3** (+1 Point): Excessive bragging/boasting during events or 1v1 matches when the opponent is uncomfortable.
@@ -54,8 +48,3 @@ updated: 2026-12-02
 - **D1** (+3 Points): Sending meaningless or spam messages in important channels.
 - **D2** (+3 Points): Spamming soundboard in voice channels or spamming text channels.
 - **D3** (+3 Points): Repeatedly joining and leaving voice channels to cause notification spam.
-- **Y1** (Immediate Removal of All Staff Roles): Using staff permissions for personal advantage.
-- **Y2** (+1 Staff Warning): Misleading a server participant/member.
-- **Y3** (+1 Staff Warning): Performing an incorrect moderation action (e.g., issuing a false warning).
-- **Y4** (+1 Staff Warning): Acting superior to other members on the server.
-- **Y5** (+1 Staff Warning): Ignoring or disobeying instructions from higher-ranking staff.
