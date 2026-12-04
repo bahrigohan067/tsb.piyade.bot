@@ -2,15 +2,19 @@
  * Piyade AI Bilgi Tabanı (RAG-lite) Yükleyici ve BM25/TF-IDF Erişim Motoru
  *
  * - knowledge/manual/*.md ve knowledge/generated/*.md dosyalarını açılışta belleğe yükler.
- * - Başlıklara (##) göre parçalara (chunk) böler.
- * - Türkçe/İngilizce karakter katlama, noktalama temizliği ve iki dilli eşanlamlı genişletme
- *   ile en ilgili en çok 4 parçayı (toplam <= 6000 karakter) seçer.
+ * - Başlıklara (##) göre parçalara (chunk) böler ve frontmatter içindeki audience
+ *   ('public' | 'registered' | 'unregistered' | 'staff' | 'management' | 'developer')
+ *   alanını ZORUNLU süzgeç olarak uygular (fail-closed: yetki verilmezse yalnızca public).
+ * - {{SITE}} ve {{GUILD}} yer tutucularını çalışma zamanındaki SITE_BASE_URL ve GUILD_ID
+ *   değerleriyle anlık olarak değiştirir.
  * - /ai bilgi-yenile komutu ile bot yeniden başlatılmadan anında yenilenebilir.
  */
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+
+const config = require('../../config');
 
 const DEFAULT_KNOWLEDGE_DIR = path.join(__dirname, '..', '..', 'knowledge');
 
@@ -48,14 +52,15 @@ const BILINGUAL_SYNONYMS = {
   rooms: ['oda', 'ozel'],
   private: ['ozel', 'gizli'],
   oda: ['room', 'rooms'],
-  warning: ['uyari', 'ceza', 'kural'],
-  warnings: ['uyari', 'ceza', 'kural'],
-  uyari: ['warning', 'warnings', 'puan'],
+  warning: ['uyari', 'ceza', 'kural', 'puan'],
+  warnings: ['uyari', 'ceza', 'kural', 'puan'],
+  uyari: ['warning', 'warnings', 'puan', 'ceza'],
   rule: ['kural', 'kurallar'],
   rules: ['kural', 'kurallar'],
   kural: ['rule', 'rules'],
-  amnesty: ['af', 'otomatik'],
-  af: ['amnesty', '30'],
+  kurallar: ['rule', 'rules'],
+  amnesty: ['af', 'otomatik', 'sifirlanir'],
+  af: ['amnesty', '30', 'ay'],
   chat: ['sohbet'],
   sohbet: ['chat'],
   profile: ['profil', 'profilim'],
@@ -77,13 +82,21 @@ const BILINGUAL_SYNONYMS = {
   sunucular: ['servers'],
   lounge: ['salon'],
   salon: ['lounge'],
-  color: ['renk'],
-  renk: ['color'],
+  color: ['renk', 'rengi', 'rol'],
+  renk: ['color', 'rengi', 'rol'],
+  rengi: ['renk', 'color', 'rol', 'istek'],
+  reng: ['renk', 'color', 'rol', 'istek'],
+  website: ['site', 'web', 'anasayfa', 'kurallar', 'profil', 'sohbet'],
+  site: ['website', 'web', 'sayfa'],
+  link: ['links', 'baglanti', 'adres'],
+  links: ['link', 'baglanti', 'adres', 'site'],
   suspended: ['aski', 'askida'],
   aski: ['suspended'],
-  shop: ['magaza', 'shopier'],
-  store: ['magaza', 'shopier'],
+  shop: ['magaza', 'shopier', 'satis'],
+  store: ['magaza', 'shopier', 'satis'],
   magaza: ['shop', 'store', 'shopier'],
+  satis: ['sales', 'robux', 'grup'],
+  sales: ['satis', 'robux'],
   mobile: ['mobil', 'telefon'],
   mobil: ['mobile', 'oyun'],
   delete: ['silme', 'silinir'],
@@ -91,6 +104,41 @@ const BILINGUAL_SYNONYMS = {
   consent: ['onay', 'riza'],
   privacy: ['gizlilik', 'kvkk'],
   gizlilik: ['privacy', 'kvkk'],
+  feedback: ['geri', 'bildirim', 'oneri', 'etiket'],
+  oneri: ['feedback', 'geri', 'bildirim'],
+  duyuru: ['announcement', 'announcements', 'etkinlik'],
+  announcement: ['duyuru', 'etkinlik'],
+  announcements: ['duyuru', 'etkinlik'],
+  medya: ['media', 'fotograf', 'video'],
+  media: ['medya', 'photo', 'video'],
+  komut: ['command', 'commands', 'slash'],
+  command: ['komut', 'slash'],
+  commands: ['komut', 'slash'],
+  sayi: ['counting', 'sayma'],
+  counting: ['sayi', 'say'],
+  onsoz: ['intro', 'introduction', 'tanitim'],
+  intro: ['onsoz', 'tanitim'],
+  introduction: ['onsoz', 'tanitim'],
+  yetkili: ['staff', 'alim'],
+  staff: ['yetkili'],
+  timeout: ['zaman', 'asimi', 'susturma'],
+  ban: ['yasak', 'kalici', 'permanent'],
+  yasakli: ['restricted', 'yasak'],
+  puan: ['point', 'points', 'kademe'],
+  point: ['puan', 'kademe'],
+  points: ['puan', 'kademe'],
+  reklam: ['advertising', 'm2'],
+  advertising: ['reklam', 'm2'],
+  taciz: ['harassment', 'm4'],
+  harassment: ['taciz', 'm4'],
+  irkcilik: ['racism', 'm11'],
+  racism: ['irkcilik', 'm11'],
+  hile: ['cheat', 'yazilim', 'm13'],
+  cheat: ['hile', 'm13'],
+  spam: ['d2', 'd3'],
+  channel: ['kanal', 'kanallar'],
+  channels: ['kanal', 'kanallar'],
+  kanal: ['channel', 'channels'],
 };
 
 /**
@@ -112,7 +160,6 @@ function normalizeText(raw) {
 function lightStem(token) {
   let t = token;
   if (t.length <= 3) return t;
-  // Basit Türkçe çoğul/hal ekleri
   const trSuffixes = ['larinin', 'lerinin', 'lardan', 'lerden', 'larin', 'lerin', 'larda', 'lerde', 'lara', 'lere', 'lari', 'leri', 'ndan', 'nden', 'sindan', 'sinden', 'daki', 'deki', 'taki', 'teki', 'dan', 'den', 'tan', 'ten', 'nin', 'nun', 'dir', 'tir', 'lar', 'ler', 'lik', 'luk', 'im', 'in', 'um', 'un'];
   for (const suf of trSuffixes) {
     if (t.length - suf.length >= 3 && t.endsWith(suf)) {
@@ -120,7 +167,6 @@ function lightStem(token) {
       break;
     }
   }
-  // Basit İngilizce çoğul/süreklilik ekleri
   if (t.length > 5 && t.endsWith('ing')) t = t.slice(0, -3);
   else if (t.length > 4 && t.endsWith('es')) t = t.slice(0, -2);
   else if (t.length > 4 && t.endsWith('s') && !t.endsWith('ss')) t = t.slice(0, -1);
@@ -156,6 +202,44 @@ function tokenizeForSearch(raw, { expandSynonyms = false } = {}) {
 }
 
 /**
+ * Audience erişim denetimi (fail-closed: viewerAccess yoksa yalnızca herkese açık parçalar).
+ */
+function isChunkAudiencePermitted(audience, viewerAccess = null) {
+  const aud = String(audience || 'public').trim().toLowerCase();
+  if (aud === 'public' || aud === 'registered' || aud === 'unregistered') {
+    return true;
+  }
+  if (!viewerAccess) return false;
+  if (aud === 'staff') {
+    return Boolean(viewerAccess.isStaff || viewerAccess.isManagement || viewerAccess.isDeveloper);
+  }
+  if (aud === 'management') {
+    return Boolean(viewerAccess.isManagement || viewerAccess.isDeveloper);
+  }
+  if (aud === 'developer') {
+    return Boolean(viewerAccess.isDeveloper);
+  }
+  return false;
+}
+
+function resolveKbPlaceholders(text, { siteBaseUrl = null, guildId = null } = {}) {
+  const base = String(
+    siteBaseUrl ||
+      config.AI?.SITE_BASE_URL ||
+      process.env.SITE_BASE_URL ||
+      process.env.AI_SITE_URL ||
+      process.env.SITE_URL ||
+      'https://piyade-team-tsb.up.railway.app'
+  )
+    .trim()
+    .replace(/\/+$/, '');
+  const gid = String(guildId || config.GUILD_ID || '1559313292651008040').trim();
+  return String(text || '')
+    .replace(/\{\{SITE\}\}/g, base)
+    .replace(/\{\{GUILD\}\}/g, gid);
+}
+
+/**
  * Markdown dosyasındaki YAML benzeri üst bilgiyi (frontmatter) ayrıştırır.
  */
 function parseFrontmatter(rawContent) {
@@ -177,6 +261,8 @@ function parseFrontmatter(rawContent) {
         .filter(Boolean);
     } else if (key === 'core') {
       meta.core = val.toLowerCase() === 'true';
+    } else if (key === 'audience') {
+      meta.audience = val.toLowerCase();
     } else {
       meta[key] = val;
     }
@@ -192,6 +278,7 @@ function splitMarkdownToChunks(fileRelPath, rawContent) {
   const title = meta.title || path.basename(fileRelPath, '.md');
   const tags = Array.isArray(meta.tags) ? meta.tags : [];
   const lang = meta.lang || 'tr,en';
+  const audience = String(meta.audience || 'public').toLowerCase();
   const updated = meta.updated || null;
   const isCore = Boolean(meta.core);
 
@@ -218,7 +305,7 @@ function splitMarkdownToChunks(fileRelPath, rawContent) {
 
   return sections.map((sec, idx) => {
     const chunkId = `${fileRelPath}#${idx + 1}`;
-    const fullText = `### ${sec.heading}\n${sec.text}`;
+    const rawFullText = `### ${sec.heading}\n${sec.text}`;
     const bodyTokens = tokenizeForSearch(sec.text);
     const headingTokens = tokenizeForSearch(`${title} ${sec.heading} ${tags.join(' ')}`);
     const termFreq = new Map();
@@ -232,14 +319,17 @@ function splitMarkdownToChunks(fileRelPath, rawContent) {
 
     return {
       id: chunkId,
+      order: idx + 1,
       file: fileRelPath,
       title,
       heading: sec.heading,
       tags,
       lang,
+      audience,
       updated,
       isCore,
-      text: fullText,
+      rawText: rawFullText,
+      text: resolveKbPlaceholders(rawFullText),
       normalizedText: normalizeText(`${title} ${sec.heading} ${tags.join(' ')} ${sec.text}`),
       tokenLength: Math.max(1, bodyTokens.length + headingTokens.length),
       termFreq,
@@ -268,6 +358,8 @@ function listMarkdownFilesRecursive(dirPath, baseDir = dirPath) {
 class KnowledgeBase {
   constructor(options = {}) {
     this.knowledgeDir = options.knowledgeDir || DEFAULT_KNOWLEDGE_DIR;
+    this.getSiteBaseUrl = options.getSiteBaseUrl || null;
+    this.getGuildId = options.getGuildId || null;
     this.chunks = [];
     this.coreChunks = [];
     this.searchableChunks = [];
@@ -276,6 +368,13 @@ class KnowledgeBase {
     this.version = '00000000';
     this.loadedAt = null;
     this.roleDescriptionMap = new Map();
+  }
+
+  _placeholderOpts(override = {}) {
+    return {
+      siteBaseUrl: override.siteBaseUrl || (this.getSiteBaseUrl ? this.getSiteBaseUrl() : null),
+      guildId: override.guildId || (this.getGuildId ? this.getGuildId() : null),
+    };
   }
 
   /**
@@ -295,7 +394,7 @@ class KnowledgeBase {
     }
 
     this.chunks = allChunks;
-    this.coreChunks = allChunks.filter((c) => c.isCore);
+    this.coreChunks = allChunks.filter((c) => c.isCore && c.audience === 'public');
     this.searchableChunks = allChunks.filter((c) => !c.isCore);
 
     // IDF (ters belge sıklığı) ve ortalama belge uzunluğu hesabı
@@ -324,7 +423,6 @@ class KnowledgeBase {
     const map = new Map();
     for (const chunk of this.chunks) {
       if (!chunk.file.includes('roles.md')) continue;
-      // Sadece Türkçe ana bölümü öncele, İngilizceyi ayrı sakla
       const isEnHeading = /\(EN\)/i.test(chunk.heading);
       for (const line of chunk.text.split(/\r?\n/)) {
         const m = line.match(/^-\s+\*\*(.+?)\*\*:\s+(.+)$/);
@@ -347,7 +445,6 @@ class KnowledgeBase {
     if (exact) {
       return lang === 'en' ? exact.en || exact.tr : exact.tr || exact.en;
     }
-    // Kısmi isim eşleşmesi (ör. "Roblox" -> "Roblox Oyun Rolü")
     for (const [k, v] of this.roleDescriptionMap.entries()) {
       if (k.includes(key) || key.includes(k)) {
         return lang === 'en' ? v.en || v.tr : v.tr || v.en;
@@ -356,32 +453,119 @@ class KnowledgeBase {
     return null;
   }
 
+  getAudienceStats() {
+    const byAudience = { public: 0, staff: 0, management: 0, developer: 0 };
+    for (const c of this.chunks) {
+      const aud = c.audience || 'public';
+      if (aud === 'staff') byAudience.staff += 1;
+      else if (aud === 'management') byAudience.management += 1;
+      else if (aud === 'developer') byAudience.developer += 1;
+      else byAudience.public += 1;
+    }
+    return {
+      total: this.chunks.length,
+      byAudience,
+    };
+  }
+
   getSummary() {
+    const aud = this.getAudienceStats();
     return {
       version: this.version,
       chunkCount: this.chunks.length,
       coreCount: this.coreChunks.length,
       searchableCount: this.searchableChunks.length,
+      byAudience: aud.byAudience,
       loadedAt: this.loadedAt,
     };
   }
 
   /**
-   * Her zaman dahil edilen kısa çekirdek topluluk tanıtım metnini döndürür.
+   * Her zaman dahil edilen kısa çekirdek topluluk tanıtım metnini döndürür ({{SITE}}/{{GUILD}} çözümlü).
    */
-  getCoreContext(maxChars = 1400) {
+  getCoreContext(maxChars = 1400, opts = {}) {
     if (this.coreChunks.length === 0) return '';
-    const joined = this.coreChunks.map((c) => c.text).join('\n\n');
+    const ph = this._placeholderOpts(opts);
+    const joined = this.coreChunks.map((c) => resolveKbPlaceholders(c.rawText, ph)).join('\n\n');
     return joined.length <= maxChars ? joined : `${joined.slice(0, maxChars - 1)}…`;
   }
 
   /**
-   * BM25 benzeri skorlama ile soruya en ilgili en çok topK (varsayılan 4) parçayı seçer.
-   * Toplam uzunluk maxChars (6000) sınırını aşmaz. Skor minScore altındaysa parça dönmez.
+   * "Tüm kuralları listele" sorularında kurallar dosyasının tamamını sırasıyla döndürür.
    */
-  search(query, { topK = 4, maxChars = 6000, minScore = 1.6 } = {}) {
+  getFullRulesChunks({ lang = 'tr', maxChars = 6500, siteBaseUrl = null, guildId = null } = {}) {
     if (this.chunks.length === 0) {
       this.load();
+    }
+    const targetSuffix = lang === 'en' ? 'manual/rules.en.md' : 'manual/rules.tr.md';
+    let ruleChunks = this.searchableChunks
+      .filter((c) => c.file.endsWith(targetSuffix))
+      .sort((a, b) => a.order - b.order);
+
+    if (ruleChunks.length === 0) {
+      ruleChunks = this.searchableChunks
+        .filter((c) => c.file.endsWith('manual/rules.tr.md'))
+        .sort((a, b) => a.order - b.order);
+    }
+
+    const ph = this._placeholderOpts({ siteBaseUrl, guildId });
+    const selected = [];
+    let totalChars = 0;
+
+    for (const chunk of ruleChunks) {
+      const rendered = resolveKbPlaceholders(chunk.rawText, ph);
+      if (totalChars + rendered.length > maxChars && selected.length > 0) {
+        const remaining = maxChars - totalChars;
+        if (remaining > 200) {
+          selected.push({ ...chunk, text: `${rendered.slice(0, remaining - 1)}…`, score: 100 });
+          totalChars = maxChars;
+        }
+        break;
+      }
+      selected.push({ ...chunk, text: rendered, score: 100 });
+      totalChars += rendered.length;
+    }
+
+    return {
+      chunks: selected,
+      totalChars,
+      topScore: selected.length > 0 ? 100 : 0,
+      hasRelevantChunks: selected.length > 0,
+    };
+  }
+
+  /**
+   * BM25 benzeri skorlama ile soruya en ilgili en çok topK parçayı seçer.
+   * Audience süzgeci ZORUNLUDUR: viewerAccess verilmezse yalnızca public/registered/unregistered parçalar aranır.
+   */
+  search(
+    query,
+    {
+      topK = 4,
+      maxChars = 6000,
+      minScore = 1.6,
+      viewerAccess = null,
+      preferRules = false,
+      includeFullRules = false,
+      lang = null,
+      siteBaseUrl = null,
+      guildId = null,
+    } = {}
+  ) {
+    if (this.chunks.length === 0) {
+      this.load();
+    }
+
+    const ph = this._placeholderOpts({ siteBaseUrl, guildId });
+
+    // "Tüm kuralları listele" özel modu -> tam kurallar tablosunu getir
+    if (includeFullRules) {
+      return this.getFullRulesChunks({
+        lang: lang || 'tr',
+        maxChars,
+        siteBaseUrl: ph.siteBaseUrl,
+        guildId: ph.guildId,
+      });
     }
 
     const qTokens = tokenizeForSearch(query, { expandSynonyms: true });
@@ -390,13 +574,32 @@ class KnowledgeBase {
       return { chunks: [], totalChars: 0, topScore: 0, hasRelevantChunks: false };
     }
 
+    // Sorgu dilini kaba hatlarıyla belirle (tercih bonusu için, diğer dili dışlamaz)
+    const inferredLang =
+      lang ||
+      (/[çğıöşüÇĞİÖŞÜ]/.test(String(query || ''))
+        ? 'tr'
+        : /\b(what|where|how|which|rules?|warnings?|channels?|website|points?|staff|private)\b/i.test(
+              String(query || '')
+            )
+          ? 'en'
+          : 'tr');
+
     const uniqueQueryTerms = [...new Set(qTokens)];
-    const N = Math.max(1, this.searchableChunks.length);
+    const eligibleChunks = this.searchableChunks.filter((c) =>
+      isChunkAudiencePermitted(c.audience, viewerAccess)
+    );
+    const N = Math.max(1, eligibleChunks.length);
     const k1 = 1.4;
     const b = 0.65;
 
+    // Sorgudaki açık kural kodları (m1..m13, d1..d3, y1..y5)
+    const ruleCodes = (rawQueryNorm.match(/\b(?:m1[0-3]|m[1-9]|d[1-3]|y[1-5])\b/g) || []);
+    // Tam komut adı eşleşmesi (ör. "/oyun", "/aktivitem", "/dil", "/profilim")
+    const slashCmds = rawQueryNorm.match(/\/[a-z0-9_-]+/g) || [];
+
     const scored = [];
-    for (const chunk of this.searchableChunks) {
+    for (const chunk of eligibleChunks) {
       let score = 0;
       let matchedTerms = 0;
 
@@ -414,11 +617,26 @@ class KnowledgeBase {
         score += termScore;
       }
 
-      // Tam komut adı eşleşmesi (ör. "/oyun", "/aktivitem", "/dil", "/profilim")
-      const slashCmds = rawQueryNorm.match(/\/[a-z0-9_-]+/g) || [];
       for (const cmd of slashCmds) {
         if (chunk.normalizedText.includes(cmd)) {
           score += 3.5;
+        }
+      }
+
+      // Açık kural kodu (M5, M13, D2, Y1 vb.) geçen parçalara güçlü eşleşme bonusu
+      for (const code of ruleCodes) {
+        const reCode = new RegExp(`\\b${code}\\b`, 'i');
+        if (reCode.test(chunk.normalizedText)) {
+          score += chunk.file.includes('manual/rules.') || chunk.file.includes('manual/staff.') ? 5.0 : 3.0;
+        }
+      }
+
+      // Özel sayılı kısa ifadeler ("salon 1", "salon 2", "1 ay", "10 puan", "15 puan", "uyari 1..5")
+      const numberedPhrases =
+        rawQueryNorm.match(/\b(?:salon\s+[12]|1\s+ay|10\s+puan|15\s+puan|uyari\s+[1-5]|minecraft\s+[12])\b/g) || [];
+      for (const phrase of numberedPhrases) {
+        if (chunk.normalizedText.includes(phrase)) {
+          score += 5.5;
         }
       }
 
@@ -427,7 +645,18 @@ class KnowledgeBase {
         score += Math.min(2.5, matchedTerms * 0.45);
       }
 
+      // Kural/uyarı sorularında kaynak kurallar dosyasına öncelik ver
+      if (preferRules && (chunk.file.includes('manual/rules.') || chunk.file.includes('warnings-and-rules.md'))) {
+        score += chunk.file.includes('manual/rules.') ? 3.2 : 0.6;
+      }
+
+      // Dil eşleşmesi önceliği: tek dilli .tr.md / .en.md belgelerde kullanıcının dilini öne çıkar
       if (score >= minScore) {
+        if (chunk.lang === inferredLang) {
+          score *= 1.28;
+        } else if ((chunk.lang === 'tr' || chunk.lang === 'en') && chunk.lang !== inferredLang) {
+          score *= 0.78;
+        }
         scored.push({ chunk, score });
       }
     }
@@ -438,12 +667,13 @@ class KnowledgeBase {
     let totalChars = 0;
     for (const item of scored) {
       if (selected.length >= topK) break;
-      const chunkLen = item.chunk.text.length;
+      const renderedText = resolveKbPlaceholders(item.chunk.rawText, ph);
+      const chunkLen = renderedText.length;
       if (totalChars + chunkLen > maxChars) {
         if (selected.length === 0 && maxChars > 200) {
           selected.push({
             ...item.chunk,
-            text: `${item.chunk.text.slice(0, maxChars - 1)}…`,
+            text: `${renderedText.slice(0, maxChars - 1)}…`,
             score: Number(item.score.toFixed(3)),
           });
           totalChars = maxChars;
@@ -452,6 +682,7 @@ class KnowledgeBase {
       }
       selected.push({
         ...item.chunk,
+        text: renderedText,
         score: Number(item.score.toFixed(3)),
       });
       totalChars += chunkLen;
@@ -471,3 +702,5 @@ module.exports = knowledgeBase;
 module.exports.KnowledgeBase = KnowledgeBase;
 module.exports.normalizeText = normalizeText;
 module.exports.tokenizeForSearch = tokenizeForSearch;
+module.exports.isChunkAudiencePermitted = isChunkAudiencePermitted;
+module.exports.resolveKbPlaceholders = resolveKbPlaceholders;

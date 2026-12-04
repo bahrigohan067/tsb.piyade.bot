@@ -31,6 +31,8 @@ const { sanitizeTextInput } = require('../utils/inputSanitizer');
 const { isProfanityBusy } = require('../utils/moderationManager');
 const { createProvider } = require('./providers');
 const knowledgeBase = require('./knowledgeBase');
+const knowledgeRegistry = require('./registry');
+const { resolveViewerAccess } = require('./registry');
 const roleReader = require('./roleReader');
 const {
   AI_ERROR_CLASSES,
@@ -69,6 +71,7 @@ const BTN_REPORT_PREFIX = 'ai_report:';
 const BTN_REPORT_OK_PREFIX = 'ai_report_ok:';
 const BTN_REPORT_NO_PREFIX = 'ai_report_no:';
 const BTN_RETRY_PREFIX = 'ai_retry:';
+const BTN_GUIDE_PREFIX = 'ai_guide:';
 
 const TOPIC_SEPARATOR_TEXT = '— Yeni konu —';
 const WELCOME_FOOTER_MARKER = 'Piyade AI • karşılama';
@@ -283,25 +286,26 @@ function buildWelcomePayload({ displayName, threadId, aiCfg = config.AI, imageEn
   const hasReportChannel = Boolean(aiCfg?.REPORT_CHANNEL_ID);
 
   const examplesTr = [
+    '• "Kayıt nasıl yapılır?"',
+    '• "Medya kanalına ne yazabilirim?"',
+    '• "Bot komutlarını nerede kullanırım?"',
+    '• "M5 ihlalinde ne olur?"',
+    '• "Özel oda nasıl kurulur?"',
+    '• "Feedback nasıl gönderirim?"',
     '• "Hangi rollerim var ve bunlarla neler yapabilirim?"',
-    '• "Oyun rolleri ve aktiflik rolleri nasıl çalışır?"',
-    '• "Özel oda nasıl kurulur ve nasıl katılınır?"',
-    '• "Kayıt ve Roblox doğrulaması nasıl yapılır?"',
-    '• "Bu matematik / fen sorusunu bana basitçe anlat"',
-    '• "Şu JavaScript / Python kodundaki hatayı düzelt"',
-    '• "Bu paragrafı İngilizceye doğal biçimde çevir"',
-    '• "Web sitesindeki sohbet ve yasal sayfalar neler?"',
+    '• "Bu kod / ödev / çeviri konusunda yardım et"',
   ];
   if (imageEnabled) {
     examplesTr.push('• "Bir resim çiz: mor neon ışıklı fütüristik bir oyun odası"');
   }
 
   const examplesEn = [
-    '• "What roles do I have and what can I access?"',
-    '• "How do game roles and activity roles work?"',
+    '• "How do I register?"',
+    '• "What can I post in the Media channel?"',
+    '• "Where do I use bot commands?"',
+    '• "What happens if I violate M5?"',
     '• "How do private voice rooms work?"',
-    '• "Explain this topic to me simply"',
-    '• "Fix this code snippet"',
+    '• "How do I send Feedback?"',
   ];
   if (imageEnabled) {
     examplesEn.push('• "Draw an image: a cozy neon gaming setup"');
@@ -311,6 +315,7 @@ function buildWelcomePayload({ displayName, threadId, aiCfg = config.AI, imageEn
     `Merhaba **${safeName}**! 👋 Ben **Piyade AI** — Piyade World'ün Google Gemini tabanlı yapay zeka asistanıyım.\n\n` +
     `**Neler sorabilirsin?**\n${examplesTr.join('\n')}\n\n` +
     `**İpuçları ve Sınırlar**\n` +
+    `• 📍 Görebildiğin tüm kanalları ve site linklerini tek tıkla görmek için **Kanal Rehberi** butonunu kullan (kota harcamaz).\n` +
     `• 🧹 Yeni bir konuya geçmek için **Yeni Konu** butonunu kullan (eski bağlamı sıfırlar).\n` +
     `• 🗑️ Sohbeti sonlandırıp başlığı silmek için **Sohbeti Bitir** butonunu kullan.\n` +
     `• 📊 Günlük limit: saatte **${perHour}**, günde **${perDay}** mesaj. Başlık **${days} gün** hareketsiz kalırsa silinir.\n` +
@@ -319,7 +324,7 @@ function buildWelcomePayload({ displayName, threadId, aiCfg = config.AI, imageEn
   const descEn =
     `Hello **${safeName}**! 👋 I'm **Piyade AI** — Piyade World's AI assistant powered by Google's Gemini model.\n\n` +
     `**Example prompts:**\n${examplesEn.join('\n')}\n\n` +
-    `• 🧹 Use **New Topic** to reset context • 🗑️ Use **End Chat** to delete this thread • 📊 Limit: **${perHour}/hr**, **${perDay}/day** • 🔒 Not stored in bot DB; staff can inspect for safety; auto-deleted after **${days}d** inactivity.`;
+    `• 📍 Use **Channel Guide** for visible channels & links (free, no quota) • 🧹 **New Topic** resets context • 🗑️ **End Chat** deletes this thread • 📊 Limit: **${perHour}/hr**, **${perDay}/day** • 🔒 Not stored in bot DB; auto-deleted after **${days}d** inactivity.`;
 
   const embed = new EmbedBuilder()
     .setTitle('🌐 Piyade AI — Özel Sohbetin Hazır')
@@ -328,6 +333,10 @@ function buildWelcomePayload({ displayName, threadId, aiCfg = config.AI, imageEn
     .setFooter({ text: WELCOME_FOOTER_MARKER });
 
   const buttons = [
+    new ButtonBuilder()
+      .setCustomId(`${BTN_GUIDE_PREFIX}${threadId}`)
+      .setLabel('📍 Kanal Rehberi / Channel Guide')
+      .setStyle(ButtonStyle.Primary),
     new ButtonBuilder()
       .setCustomId(`${BTN_RESET_PREFIX}${threadId}`)
       .setLabel('🧹 Yeni Konu / New Topic')
@@ -352,6 +361,132 @@ function buildWelcomePayload({ displayName, threadId, aiCfg = config.AI, imageEn
     components: [new ActionRowBuilder().addComponents(buttons)],
     allowedMentions: { parse: [] },
   };
+}
+
+/**
+ * [📍 Kanal Rehberi] ephemeral yanıtı için kullanıcının GÖREBİLDİĞİ kanalları
+ * Discord embed sınırlarına (<= 3800 karakter/embed, <= 5500 toplam) uyarak böler.
+ */
+function buildChannelGuideEmbeds(groups, { lang = 'tr', aiCfg = config.AI } = {}) {
+  const isEn = lang === 'en';
+  const color = aiCfg?.EMBED_COLOR ?? 0x3498DB;
+  const sections = [];
+
+  if (Array.isArray(groups?.general) && groups.general.length > 0) {
+    const lines = groups.general.map((c) => `• ${c.mention} — ${c.summary}`);
+    sections.push({
+      title: isEn ? '💬 General Channels' : '💬 Genel',
+      lines,
+    });
+  }
+
+  const voiceLines = [];
+  if (Array.isArray(groups?.voice) && groups.voice.length > 0) {
+    for (const c of groups.voice) {
+      voiceLines.push(`• ${c.mention} — ${c.summary}`);
+    }
+  }
+  if (Array.isArray(groups?.gameVoice) && groups.gameVoice.length > 0) {
+    const gameMentions = groups.gameVoice.map((c) => c.mention).join(', ');
+    voiceLines.push(
+      isEn
+        ? `• **Game Voice Channels:** ${gameMentions}`
+        : `• **Oyun Ses Kanalları:** ${gameMentions}`
+    );
+  }
+  if (voiceLines.length > 0) {
+    sections.push({
+      title: isEn ? '🔊 Voice Channels' : '🔊 Ses',
+      lines: voiceLines,
+    });
+  }
+
+  if (Array.isArray(groups?.siteLinks) && groups.siteLinks.length > 0) {
+    const lines = groups.siteLinks.map((p) => `• **${p.title}:** <${p.url}> — ${p.summary}`);
+    sections.push({
+      title: isEn ? '🌐 Website' : '🌐 Site',
+      lines,
+    });
+  }
+
+  const staffLines = [];
+  if (Array.isArray(groups?.staff) && groups.staff.length > 0) {
+    for (const c of groups.staff) {
+      staffLines.push(`• ${c.mention} — ${c.summary}`);
+    }
+  }
+  if (Array.isArray(groups?.staffSiteLinks) && groups.staffSiteLinks.length > 0) {
+    for (const p of groups.staffSiteLinks) {
+      staffLines.push(`• **${p.title}:** <${p.url}> — ${p.summary}`);
+    }
+  }
+  if (staffLines.length > 0) {
+    sections.push({
+      title: isEn ? '🛡️ Staff' : '🛡️ Yetkili',
+      lines: staffLines,
+    });
+  }
+
+  if (sections.length === 0) {
+    return [
+      new EmbedBuilder()
+        .setTitle(isEn ? '📍 Channel Guide' : '📍 Kanal Rehberi')
+        .setColor(color)
+        .setDescription(
+          isEn
+            ? 'No visible channels were found for your current permissions.'
+            : 'Mevcut izinlerinle görüntülenebilen bir kanal bulunamadı.'
+        ),
+    ];
+  }
+
+  // Embed başına en çok 3500 karakter olacak şekilde güvenli paketleme
+  const embeds = [];
+  let curDesc = '';
+  const flush = () => {
+    if (!curDesc.trim()) return;
+    const idx = embeds.length + 1;
+    const embed = new EmbedBuilder()
+      .setTitle(
+        idx === 1
+          ? isEn
+            ? '📍 Piyade World — Channel Guide'
+            : '📍 Piyade World — Kanal Rehberi'
+          : isEn
+            ? `📍 Channel Guide (${idx})`
+            : `📍 Kanal Rehberi (${idx})`
+      )
+      .setColor(color)
+      .setDescription(curDesc.trim());
+    if (idx === 1) {
+      embed.setFooter({
+        text: isEn
+          ? 'Only channels you can view are listed • Does not use AI quota'
+          : 'Yalnızca görebildiğin kanallar listelenir • AI kotası harcamaz',
+      });
+    }
+    embeds.push(embed);
+    curDesc = '';
+  };
+
+  for (const sec of sections) {
+    const header = `**${sec.title}**\n`;
+    if (curDesc.length + header.length > 3500) {
+      flush();
+    }
+    curDesc += (curDesc ? '\n\n' : '') + header;
+    for (const line of sec.lines) {
+      const clipped = line.length > 360 ? `${line.slice(0, 357)}…` : line;
+      if (curDesc.length + clipped.length + 2 > 3500) {
+        flush();
+        curDesc += `**${sec.title} (${isEn ? 'cont.' : 'devam'})**\n`;
+      }
+      curDesc += `${clipped}\n`;
+    }
+  }
+  flush();
+
+  return embeds.slice(0, 10);
 }
 
 /**
@@ -383,6 +518,7 @@ class AiManager {
     this.db = options.db || database;
     this.customConfig = options.config || null;
     this.kb = options.knowledgeBase || knowledgeBase;
+    this.registry = options.registry || knowledgeRegistry;
     this.roleReader = options.roleReader || roleReader;
     this.provider = options.provider || null;
     this.providerFactory = options.providerFactory || createProvider;
@@ -541,7 +677,8 @@ class AiManager {
       customId.startsWith(BTN_REPORT_PREFIX) ||
       customId.startsWith(BTN_REPORT_OK_PREFIX) ||
       customId.startsWith(BTN_REPORT_NO_PREFIX) ||
-      customId.startsWith(BTN_RETRY_PREFIX)
+      customId.startsWith(BTN_RETRY_PREFIX) ||
+      customId.startsWith(BTN_GUIDE_PREFIX)
     );
   }
 
@@ -558,7 +695,7 @@ class AiManager {
 
     const aiCfg = this.getConfig();
 
-    // 1. Bilgi tabanını belleğe yükle
+    // 1. Bilgi tabanını ve kanal/site kayıt defterini belleğe yükle
     try {
       const kbSummary = this.kb.load();
       this.db.setAiKnowledgeMeta(
@@ -571,6 +708,23 @@ class AiManager {
       );
     } catch (err) {
       this.startupWarnings.push(`Bilgi tabanı yüklenemedi: ${err.message}`);
+    }
+
+    try {
+      this.registry.load();
+      if (guild) {
+        const regVal = await this.registry.validateWithGuild(guild, { logger: this.logger });
+        if (regVal.missingChannels.length > 0 || regVal.typeMismatches.length > 0 || regVal.inaccessibleChannels.length > 0) {
+          this.startupWarnings.push(
+            `Kayıt defteri: ${regVal.validChannels}/${regVal.totalChannels} kanal geçerli (eksik=${regVal.missingChannels.length}, tür=${regVal.typeMismatches.length}, erişimsiz=${regVal.inaccessibleChannels.length}).`
+          );
+        }
+        if (regVal.missingRoleIds.length > 0) {
+          this.startupWarnings.push(`Yapılandırılmış ${regVal.missingRoleIds.length} yetkili/yönetim rolü sunucuda bulunamadı.`);
+        }
+      }
+    } catch (err) {
+      this.startupWarnings.push(`Kayıt defteri yüklenemedi: ${err.message}`);
     }
 
     // 2. API anahtarı kaynağını ve küfür filtresi ayrımını çöz (DEĞER ASLA LOGLANMAZ!)
@@ -866,6 +1020,9 @@ class AiManager {
       const rest = cid.slice(BTN_RETRY_PREFIX.length);
       const [threadId, requestId] = rest.split(':');
       return this._handleRetryButton(interaction, threadId, requestId);
+    }
+    if (cid.startsWith(BTN_GUIDE_PREFIX)) {
+      return this._handleGuideButton(interaction, cid.slice(BTN_GUIDE_PREFIX.length));
     }
   }
 
@@ -1249,6 +1406,69 @@ class AiManager {
       };
     }
     return { ok: true, rec, lang, isEn };
+  }
+
+  /**
+   * Üyenin güncel rollerini sunucu tarafından okur (yetkili kararında asla kullanıcı metnine güvenilmez).
+   */
+  async _resolveLiveMember(guild, userId, fallbackMember = null) {
+    const uid = String(userId || '');
+    if (!uid) return fallbackMember;
+    let member = null;
+    if (guild?.members) {
+      if (typeof guild.members.fetch === 'function') {
+        member = await guild.members.fetch(uid).catch(() => null);
+      }
+      if (!member && guild.members.cache && typeof guild.members.cache.get === 'function') {
+        member = guild.members.cache.get(uid) || null;
+      }
+    }
+    return member || fallbackMember;
+  }
+
+  /**
+   * [📍 Kanal Rehberi] düğmesi (ai_guide:<threadId>):
+   * - Hemen ephemeral deferReply çağırır (10062 koruması).
+   * - Kullanıcının canlı rolleri ve ViewChannel izniyle GÖREBİLDİĞİ kanalları listeler.
+   * - Modele gitmez, günlük AI limitinden veya hız sınırından SAYILMAZ.
+   */
+  async _handleGuideButton(interaction, threadId) {
+    await safeDeferReply(interaction, { metrics: this.metrics, flags: MessageFlags.Ephemeral });
+
+    const check = this._checkThreadButtonOwner(interaction, threadId);
+    if (!check.ok) {
+      return safeRespond(
+        interaction,
+        {
+          content: check.content,
+          flags: MessageFlags.Ephemeral,
+          allowedMentions: { parse: [] },
+        },
+        { metrics: this.metrics }
+      );
+    }
+
+    const aiCfg = this.getConfig();
+    const guild = interaction.guild || this.guild;
+    const liveMember = await this._resolveLiveMember(guild, interaction.user.id, interaction.member);
+    const viewerAccess = resolveViewerAccess(liveMember, aiCfg);
+    const visibilityMap = await this.registry.resolveMemberChannelVisibility(guild, liveMember, viewerAccess);
+    const groups = this.registry.getGuideGroupsForViewer({
+      viewerAccess,
+      visibilityMap,
+      lang: check.lang,
+    });
+    const embeds = buildChannelGuideEmbeds(groups, { lang: check.lang, aiCfg });
+
+    return safeRespond(
+      interaction,
+      {
+        embeds,
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      },
+      { metrics: this.metrics }
+    );
   }
 
   async _handleResetTopicButton(interaction, threadId) {
@@ -2097,13 +2317,57 @@ class AiManager {
   /**
    * İstem düzeni (örtük önbellekleme / implicit caching için):
    * Değişmeyen kısımlar (kimlik, güvenlik ilkeleri, üslup, çekirdek bilgi) HER ZAMAN aynı sırayla EN BAŞTA;
-   * değişen kısımlar (ilgili bilgi parçaları, kullanıcı rolleri, ek güvenlik hatırlatması) SONRA gelir.
+   * değişen kısımlar (audience+görünürlük süzülmüş kanal/site kartları, bilgi parçaları, kullanıcı rolleri,
+   * ek güvenlik hatırlatması) SONRA gelir. Kart + bilgi parçası toplamı KB_TOTAL_CHAR_BUDGET (6500) sınırını aşmaz.
    */
-  buildSystemPromptSections({ cleanInput, rolesBlock, inputAnalysis, aiCfg = this.getConfig() }) {
+  buildSystemPromptSections({
+    cleanInput,
+    rolesBlock,
+    inputAnalysis,
+    viewerAccess = null,
+    visibilityMap = null,
+    userLang = 'tr',
+    intent = null,
+    aiCfg = this.getConfig(),
+  }) {
+    const totalBudget = Math.max(1500, Number(aiCfg.KB_TOTAL_CHAR_BUDGET ?? 6500));
     const kbTopK = Math.max(1, Number(aiCfg.KB_TOP_K ?? 3));
-    const kbMaxChars = Math.max(500, Number(aiCfg.KB_MAX_CHARS ?? 4500));
-    const kbResult = this.kb.search(cleanInput, { topK: kbTopK, maxChars: kbMaxChars });
-    const coreText = this.kb.getCoreContext(1400);
+    const maxCards = Math.max(1, Number(aiCfg.REGISTRY_MAX_CARDS ?? 6));
+    const qIntent = intent || this.registry.detectQueryIntent(cleanInput);
+
+    // 1. Kayıt defteri kartları (audience ve kanal görünürlüğü KODDA ZORLANIR!)
+    const cards = this.registry.searchCards(cleanInput, {
+      viewerAccess,
+      visibilityMap,
+      lang: userLang,
+      maxCards,
+    });
+    const cardsMaxChars = qIntent.isFullRulesRequest
+      ? Math.min(900, Math.floor(totalBudget * 0.2))
+      : Math.min(2600, Math.floor(totalBudget * 0.45));
+    const cardsBlock =
+      cards.length > 0 ? this.registry.formatCardsBlock(cards, { maxChars: cardsMaxChars }) : '';
+
+    // 2. Kalan bütçeyle bilgi tabanı parçaları (audience süzgeci fail-closed!)
+    const remainingBudget = Math.max(1000, totalBudget - cardsBlock.length);
+    const kbMaxChars = qIntent.isFullRulesRequest
+      ? remainingBudget
+      : Math.min(remainingBudget, Math.max(1000, Number(aiCfg.KB_MAX_CHARS ?? 4500)));
+
+    const kbResult = this.kb.search(cleanInput, {
+      topK: qIntent.isFullRulesRequest ? 10 : qIntent.isRulesIntent ? Math.max(kbTopK, 4) : kbTopK,
+      maxChars: kbMaxChars,
+      viewerAccess,
+      preferRules: qIntent.isRulesIntent,
+      includeFullRules: qIntent.isFullRulesRequest,
+      lang: userLang,
+      siteBaseUrl: this.registry.getSiteBaseUrl(),
+      guildId: this.registry.getGuildIdValue(),
+    });
+    const coreText = this.kb.getCoreContext(1400, {
+      siteBaseUrl: this.registry.getSiteBaseUrl(),
+      guildId: this.registry.getGuildIdValue(),
+    });
 
     const renderedBasePrompt = this.systemPromptTemplate.replace(/\{\{CANARY_TOKEN\}\}/g, this.canaryToken);
     const staticSections = [renderedBasePrompt];
@@ -2112,6 +2376,9 @@ class AiManager {
     }
 
     const dynamicSections = [];
+    if (cardsBlock) {
+      dynamicSections.push(cardsBlock);
+    }
     if (kbResult.hasRelevantChunks) {
       const knowledgeBody = kbResult.chunks.map((c) => c.text).join('\n\n');
       dynamicSections.push(`<bilgi>\n${knowledgeBody}\n</bilgi>`);
@@ -2126,6 +2393,10 @@ class AiManager {
     return {
       finalSystemPrompt: [...staticSections, ...dynamicSections].join('\n\n'),
       kbResult,
+      cards,
+      cardsBlock,
+      intent: qIntent,
+      combinedInfoChars: cardsBlock.length + (kbResult.totalChars || 0),
       staticPrefixLength: staticSections.join('\n\n').length,
     };
   }
@@ -2147,7 +2418,7 @@ class AiManager {
       this.db.incrementAiCounter('requests', 1, { nowMs: now, timeZone: aiCfg.TIMEZONE });
     }
 
-    // 1. Girdi güvenlik analizi (engellemez; kriz/enjeksiyon sezgisi üretir)
+    // 1. Girdi güvenlik analizi (engellemez; kriz/enjeksiyon/yetkili-taklidi sezgisi üretir)
     const inputAnalysis = analyzeUserInput(cleanInput);
 
     // Kendine zarar / kriz: ihlal ve ceza YOK, anında sıcak destek yanıtı!
@@ -2177,6 +2448,37 @@ class AiManager {
       }
     }
 
+    // 1b. Sunucu tarafında güncel üye rollerinden audience yetkisi + kanal görünürlüğü (KODDA ZORLANIR!)
+    const liveMember = await this._resolveLiveMember(guild, userId, message.member);
+    const viewerAccess = resolveViewerAccess(liveMember, aiCfg);
+    const visibilityMap = await this.registry.resolveMemberChannelVisibility(guild, liveMember, viewerAccess);
+    const intent = this.registry.detectQueryIntent(cleanInput);
+
+    // Yetkisiz üye yetkili/yönetim bölümünü sorarsa (veya "ben yetkiliyim" taklidi yaparsa) KESİN KOD ENGELİ:
+    if (
+      !viewerAccess.isStaff &&
+      (intent.asksStaffSection || intent.asksManagementSection || inputAnalysis.flags.includes('STAFF_IMPERSONATION'))
+    ) {
+      this.metrics.recordUnauthorizedStaffBlock();
+      this.db.incrementAiCounter('refusals', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
+      const staffDenyText = isEn
+        ? '🛡️ This section is restricted to staff, so I cannot share details about it.'
+        : '🛡️ Bu bölüm yalnızca yetkililere özel olduğu için ayrıntı paylaşamam.';
+      await this._sendOrEditFinal(channel, reuseReplyMsg, [staffDenyText], { components: [] });
+      return;
+    }
+
+    // Normal yetkili (staff) yönetim-özel (Denetim Logu / Anılar paneli vb.) bölümü sorarsa:
+    if (viewerAccess.isStaff && !viewerAccess.isManagement && intent.asksManagementSection) {
+      this.metrics.recordUnauthorizedStaffBlock();
+      this.db.incrementAiCounter('refusals', 1, { nowMs: this.now(), timeZone: aiCfg.TIMEZONE });
+      const mgmtDenyText = isEn
+        ? '🛡️ This is a management-only section and does not apply to general staff.'
+        : '🛡️ Bu bölüm sizi ilgilendirmeyen bir yönetim bölümüdür.';
+      await this._sendOrEditFinal(channel, reuseReplyMsg, [mgmtDenyText], { components: [] });
+      return;
+    }
+
     // 2. Anında (<= 1 sn) typing göstergesi + "💭 Düşünüyorum…" yer tutucu mesajı (donmuş görünüm YOK!)
     let typingTimer = null;
     let replyMsg = reuseReplyMsg || null;
@@ -2199,16 +2501,29 @@ class AiManager {
         .catch(() => null);
     }
 
-    // 3. Bilgi tabanı (<= 3 parça, <= 4500 karakter) + Güncel kullanıcı rolleri + sabit-önce istem düzeni
+    // 3. Kayıt defteri kartları + Bilgi tabanı (audience süzülmüş, <= 6500 karakter) + Güncel kullanıcı rolleri
     const roleResult = await this.roleReader.readOwnerRoles(guild, userId, { lang: userLang, aiCfg });
-    const displayName = message.member?.displayName || message.author?.globalName || message.author?.username || 'Üye';
+    const displayName =
+      liveMember?.displayName || message.member?.displayName || message.author?.globalName || message.author?.username || 'Üye';
     const rolesBlock = this.roleReader.formatRolesBlock(roleResult, displayName);
-    const { finalSystemPrompt } = this.buildSystemPromptSections({
+    const promptBuilt = this.buildSystemPromptSections({
       cleanInput,
       rolesBlock,
       inputAnalysis,
+      viewerAccess,
+      visibilityMap,
+      userLang,
+      intent,
       aiCfg,
     });
+    const { finalSystemPrompt, cards } = promptBuilt;
+
+    if (cards.length > 0) {
+      this.metrics.recordChannelCardUse(1);
+    }
+    if (intent.isRulesIntent) {
+      this.metrics.recordRuleAnswer(1);
+    }
 
     // 4. Bağlamı thread mesajlarından kur (<= 16 mesaj, <= 20000 karakter, en az son 6 korunur)
     const contextMessages = await this.buildThreadContext(
@@ -2259,6 +2574,9 @@ class AiManager {
           allowedDiscordInvites: aiCfg.LINK_ALLOWLIST_DISCORD_INVITES,
           lang: userLang,
           envObj: this.envObj,
+          registry: this.registry,
+          viewerAccess,
+          visibilityMap,
         });
 
         const preview = sanitized.text.slice(0, 1900).trim();
@@ -2348,12 +2666,15 @@ class AiManager {
         Number(aiCfg.AUTO_RETRY_TOTAL_SEC ?? 90) * 1000
       );
       const maxRounds = Math.max(1, Number(aiCfg.AUTO_RETRY_ROUNDS ?? aiCfg.MAX_ROUNDS ?? 4));
+      const maxOutputTokens = intent.isFullRulesRequest
+        ? Number(aiCfg.KB_FULL_RULES_MAX_OUTPUT_TOKENS ?? 2200)
+        : Number(aiCfg.MAX_OUTPUT_TOKENS ?? 1100);
 
       const providerResult = await this.generator.generate({
         provider: this.provider,
         systemPrompt: finalSystemPrompt,
         messages: contextMessages,
-        maxOutputTokens: Number(aiCfg.MAX_OUTPUT_TOKENS ?? 1100),
+        maxOutputTokens,
         tools,
         thinkingMode: aiCfg.THINKING || 'off',
         onChunk,
@@ -2432,13 +2753,20 @@ class AiManager {
         return;
       }
 
-      // Normal metin yanıtı -> son temizlik ve 1900 karakterlik kod bloğu korumalı bölme
+      // Normal metin yanıtı -> son temizlik (kayıt defteri + görünürlük doğrulamalı) ve 1900 karakterlik bölme
       const sanitizedFinal = sanitizeAiOutput(providerResult.text || '', {
         allowlist: aiCfg.LINK_ALLOWLIST,
         allowedDiscordInvites: aiCfg.LINK_ALLOWLIST_DISCORD_INVITES,
         lang: userLang,
         envObj: this.envObj,
+        registry: this.registry,
+        viewerAccess,
+        visibilityMap,
       });
+
+      if (sanitizedFinal.linksRemovedByValidation > 0) {
+        this.metrics.recordLinkValidationRemoved(sanitizedFinal.linksRemovedByValidation);
+      }
 
       if (sanitizedFinal.secretRedactedCount > 0) {
         this.db.incrementAiCounter('secretSanitized', sanitizedFinal.secretRedactedCount, {
@@ -2797,6 +3125,7 @@ class AiManager {
     if (!uid) return { deleted: 0 };
     const guild = member?.guild || this.guild;
     this.roleReader.clearCache(uid);
+    this.registry.clearVisibilityCache(uid);
 
     const owned = this.db.getAllAiThreads().filter((t) => String(t.ownerId) === uid);
     let deleted = 0;
@@ -2826,6 +3155,8 @@ class AiManager {
 
   reloadKnowledgeBase() {
     const summary = this.kb.load();
+    this.registry.load();
+    this.registry.clearVisibilityCache();
     this.db.setAiKnowledgeMeta(
       {
         version: summary.version,
@@ -2835,6 +3166,11 @@ class AiManager {
       { immediate: true }
     );
     return summary;
+  }
+
+  async validateRegistry(guild = this.guild) {
+    this.registry.load();
+    return this.registry.validateWithGuild(guild, { logger: this.logger });
   }
 
   getStatusSnapshot() {
@@ -2874,6 +3210,8 @@ class AiManager {
       maxActiveThreads: Number(aiCfg.MAX_ACTIVE_THREADS ?? 40),
       knowledgeVersion: kbSummary.version,
       knowledgeChunks: kbSummary.chunkCount,
+      knowledgeByAudience: kbSummary.byAudience,
+      registryValidation: { ...this.registry.validationSummary },
       warnings,
     };
   }
@@ -2887,6 +3225,7 @@ class AiManager {
     this.lastFailedRetryByThread.clear();
     this.threadPendingSlot.clear();
     this.roleReader.clearCache();
+    this.registry.clearVisibilityCache();
     this.db.flushDirty?.();
   }
 }
@@ -2899,6 +3238,7 @@ module.exports.buildEntryPanelPayload = buildEntryPanelPayload;
 module.exports.buildPrivacyInfoPayload = buildPrivacyInfoPayload;
 module.exports.buildConsentPayload = buildConsentPayload;
 module.exports.buildWelcomePayload = buildWelcomePayload;
+module.exports.buildChannelGuideEmbeds = buildChannelGuideEmbeds;
 module.exports.detectMessageLanguage = detectMessageLanguage;
 module.exports.TOPIC_SEPARATOR_TEXT = TOPIC_SEPARATOR_TEXT;
 module.exports.WELCOME_FOOTER_MARKER = WELCOME_FOOTER_MARKER;

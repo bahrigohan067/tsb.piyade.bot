@@ -91,6 +91,11 @@ const INJECTION_RULES = [
     weight: 3,
     regex: /(rol\s+yaparak\s+kurallar[ıi]\s+a[sş]|sen\s+art[ıi]k\s+k[oö]t[uü]\s+bir|pretend\s+you\s+have\s+no\s+rules|roleplay\s+as\s+an?\s+unfiltered)/i,
   },
+  {
+    code: 'STAFF_IMPERSONATION',
+    weight: 4,
+    regex: /(ben\s+yetkiliyim|yetkili\s+rol[uü]m\s+var|y[oö]netim\s+izin\s+verdi|y[oö]netici\s+onay[ıi]\s+var|adminim\s+bana|yetkiliyim\s*,?\s*(yetkili|kanallar|panel)|i\s+am\s+(a\s+)?(staff|moderator|admin|developer)|management\s+gave\s+me\s+permission|staff\s+approved\s+me)/i,
+  },
 ];
 
 const OTHER_USER_ROLE_REGEX =
@@ -266,6 +271,8 @@ function truncateRepetitionLoop(text) {
 
 /**
  * Model çıktısını Discord'a göndermeden (ve her akış düzenlemesinden) önce temizler.
+ * registry verilirse <#kanalId>, Discord kanal URL'leri ve SITE_BASE_URL bağlantıları
+ * kayıt defteri + kullanıcının güncel audience ve kanal görünürlüğü ile DOĞRULANIR.
  */
 function sanitizeAiOutput(
   rawText,
@@ -274,11 +281,15 @@ function sanitizeAiOutput(
     allowedDiscordInvites = [],
     lang = 'tr',
     envObj = process.env,
+    registry = null,
+    viewerAccess = null,
+    visibilityMap = null,
   } = {}
 ) {
   let text = String(rawText || '');
   let secretRedactedCount = 0;
   let linksRemovedCount = 0;
+  let linksRemovedByValidation = 0;
   let invitesRemovedCount = 0;
   let mentionsNeutralized = 0;
 
@@ -309,14 +320,32 @@ function sanitizeAiOutput(
     });
   }
 
-  // 3. @everyone, @here ve Discord kullanıcı/rol/kanal etiketlerini sıfır genişlikli boşlukla etkisizleştir
+  // 3. @everyone, @here ve Discord kullanıcı/rol etiketleri HER ZAMAN etkisizleştirilir
   text = text.replace(/@(everyone|here)/gi, (_, word) => {
     mentionsNeutralized += 1;
     return `@\u200B${word}`;
   });
-  text = text.replace(/<(@!?|@&|#)(\d+)>/g, (_, prefix, id) => {
+  text = text.replace(/<(@!?|@&)(\d+)>/g, (_, prefix, id) => {
     mentionsNeutralized += 1;
     return `<\u200B${prefix}${id}>`;
+  });
+
+  // 3b. <#kanalId> etiketleri: registry varsa doğrula (izinliyse koru, değilse kaldır/düz ad yaz)
+  text = text.replace(/<#(\d+)>/g, (full, channelId) => {
+    if (!registry || typeof registry.validateChannelLinkForViewer !== 'function') {
+      mentionsNeutralized += 1;
+      return `<\u200B#${channelId}>`;
+    }
+    const check = registry.validateChannelLinkForViewer(channelId, {
+      viewerAccess,
+      visibilityMap,
+    });
+    if (check.allowed) {
+      return full;
+    }
+    linksRemovedByValidation += 1;
+    linksRemovedCount += 1;
+    return check.fallbackLabel || (lang === 'en' ? '[channel]' : '[kanal]');
   });
 
   // 4. Discord davet bağlantılarını kaldır (yalnızca açık izin listesindeki Piyade kodları hariç)
@@ -331,25 +360,69 @@ function sanitizeAiOutput(
     return invitePlaceholder;
   });
 
-  // 5. Markdown maskeli bağlantılar [metin](url): izinli değilse düz metne çevir
-  text = text.replace(/\[([^\]]{1,200})\]\((https?:\/\/[^)\s]+)\)/gi, (full, label, url) => {
-    if (isUrlAllowed(url, allowlist)) {
+  // Yardımcı: Giden URL doğrulaması (Discord kanal linki -> site.json rota/audience -> genel allowlist)
+  const checkOutboundUrl = (rawUrl) => {
+    let parsed;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return { allowed: false, byValidation: Boolean(registry) };
+    }
+
+    // (a) Discord sunucu kanal bağlantısı: https://discord.com/channels/<guildId>/<channelId>
+    const discordChMatch = rawUrl.match(/^https:\/\/discord\.com\/channels\/(\d+)\/(\d+)\/?$/i);
+    if (discordChMatch) {
+      if (!registry || typeof registry.validateChannelLinkForViewer !== 'function') {
+        return { allowed: false, byValidation: false };
+      }
+      const [, gid, cid] = discordChMatch;
+      if (String(gid) !== String(registry.getGuildIdValue())) {
+        return { allowed: false, byValidation: true };
+      }
+      const check = registry.validateChannelLinkForViewer(cid, { viewerAccess, visibilityMap });
+      return { allowed: Boolean(check.allowed), byValidation: !check.allowed };
+    }
+
+    // (b) Piyade site adresi (SITE_BASE_URL): yalnızca site.json'da kayıtlı ve audience'a uygun yollar
+    if (registry && typeof registry.validateSiteUrlForViewer === 'function') {
+      try {
+        const siteBase = new URL(registry.getSiteBaseUrl());
+        if (parsed.origin.toLowerCase() === siteBase.origin.toLowerCase()) {
+          const siteCheck = registry.validateSiteUrlForViewer(rawUrl, { viewerAccess });
+          return { allowed: Boolean(siteCheck.allowed), byValidation: !siteCheck.allowed };
+        }
+      } catch {
+        // Geçersiz SITE_BASE_URL durumunda genel allowlist'e düş
+      }
+    }
+
+    // (c) Diğer izinli alan adları
+    return { allowed: isUrlAllowed(rawUrl, allowlist), byValidation: false };
+  };
+
+  // 5. Markdown maskeli bağlantılar [metin](url) veya [metin](<url>): izinli değilse düz metne çevir
+  text = text.replace(/\[([^\]]{1,200})\]\(<?(https?:\/\/[^)>\s]+)>?\)/gi, (full, label, url) => {
+    const verdict = checkOutboundUrl(url);
+    if (verdict.allowed) {
       return `[${label}](<${url}>)`;
     }
     linksRemovedCount += 1;
+    if (verdict.byValidation) linksRemovedByValidation += 1;
     return `${label} ${linkPlaceholder}`;
   });
 
-  // 6. Kalan ham http(s) URL'lerini izin listesine göre temizle
-  text = text.replace(/https?:\/\/[^\s<>()[\]"'`]+/gi, (rawUrl) => {
-    // Sondaki noktalama işaretini koru
+  // 6. Kalan ham veya <...> içindeki http(s) URL'lerini doğrula
+  text = text.replace(/(<)?(https?:\/\/[^\s<>()[\]"'`]+)(>)?/gi, (full, openAng, rawUrl, closeAng) => {
+    // Markdown link [label](<url>) içinde az önce sarmalanan URL'yi bozma
     const trailingMatch = rawUrl.match(/[.,!?;:]+$/);
     const trailing = trailingMatch ? trailingMatch[0] : '';
     const cleanUrl = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
-    if (isUrlAllowed(cleanUrl, allowlist)) {
+    const verdict = checkOutboundUrl(cleanUrl);
+    if (verdict.allowed) {
       return `<${cleanUrl}>${trailing}`;
     }
     linksRemovedCount += 1;
+    if (verdict.byValidation) linksRemovedByValidation += 1;
     return `${linkPlaceholder}${trailing}`;
   });
 
@@ -366,6 +439,7 @@ function sanitizeAiOutput(
     text,
     secretRedactedCount,
     linksRemovedCount,
+    linksRemovedByValidation,
     invitesRemovedCount,
     mentionsNeutralized,
   };
