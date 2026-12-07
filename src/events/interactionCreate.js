@@ -44,6 +44,7 @@ const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
+const { isEconomyCustomId, handleEconomyButton } = require('../economy/ui');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -808,6 +809,11 @@ module.exports = {
         // [M] SİTE GOOGLE BAŞVURULARI BUTONLARI (sapp_ok:<id>, sapp_no:<id>)
         if (siteApplicationService.isSiteApplicationCustomId(interaction.customId)) {
           return siteApplicationService.handleButton(interaction);
+        }
+
+        // [N] Pİ_COİN EKONOMİ BUTONLARI (eco_tr_*, eco_brk_*, eco_hist:*, eco_fact:*, eco_adm_*)
+        if (isEconomyCustomId(interaction.customId)) {
+          return handleEconomyButton(interaction);
         }
       }
 
