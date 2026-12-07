@@ -7,22 +7,32 @@
  */
 
 const DEFAULT_TZ = 'Europe/Istanbul';
+const DATE_PARTS_FMT_CACHE = new Map();
+
+function getFormatter(timeZone = DEFAULT_TZ) {
+  let fmt = DATE_PARTS_FMT_CACHE.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    });
+    DATE_PARTS_FMT_CACHE.set(timeZone, fmt);
+  }
+  return fmt;
+}
 
 /**
  * Verilen zaman damgasının Europe/Istanbul takvim bileşenlerini döndürür.
  */
 function getZonedDateParts(ms = Date.now(), timeZone = DEFAULT_TZ) {
   const d = new Date(Number(ms));
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(d);
+  const parts = getFormatter(timeZone).formatToParts(d);
 
   const get = (type) => Number(parts.find((p) => p.type === type)?.value || 0);
   return {

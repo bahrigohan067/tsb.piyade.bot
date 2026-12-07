@@ -125,6 +125,7 @@ class EconomyService {
     this._maintenanceTimer = null;
     this._pendingConfirmations = new Map(); // token -> { kind, ownerId, payload, expiresAt }
     this._portfolioResolver = null; // 2. parça (borsa) portföy değeri ve gerçekleşmemiş K/Z kancası
+    this._beforeAccountDeleteHook = null; // 2. parça: hesap silinirken pozisyon kapatma ve emir iptali kancası
   }
 
   /**
@@ -132,6 +133,13 @@ class EconomyService {
    */
   setPortfolioResolver(fn) {
     this._portfolioResolver = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
+   * Hesap silinmeden veya dondurulmadan önce borsa modülünü bilgilendiren yaşam döngüsü kancası.
+   */
+  setAccountLifecycleHook(fn) {
+    this._beforeAccountDeleteHook = typeof fn === 'function' ? fn : null;
   }
 
   _getPortfolioMetrics(acct) {
@@ -1392,6 +1400,13 @@ class EconomyService {
       const existing = this.store.getAccount(parsed.acct);
 
       if (status === 'deleted') {
+        if (typeof this._beforeAccountDeleteHook === 'function') {
+          try {
+            await this._beforeAccountDeleteHook({ acct: parsed.acct, status: 'deleted', now });
+          } catch {
+            // Kanca hatası silme işlemini engellemez
+          }
+        }
         let burnedAmount = 0n;
         if (existing && existing.balance > 0n) {
           burnedAmount = existing.balance;
@@ -1446,6 +1461,12 @@ class EconomyService {
       target.status = status;
       target.updatedAt = now;
       this.store.markDirty();
+
+      if (status === 'frozen' && typeof this._beforeAccountDeleteHook === 'function') {
+        try {
+          await this._beforeAccountDeleteHook({ acct: parsed.acct, status: 'frozen', now });
+        } catch {}
+      }
 
       this.store.appendAudit({
         actorId,

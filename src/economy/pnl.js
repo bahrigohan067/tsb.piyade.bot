@@ -155,6 +155,12 @@ function applyEntryToBucket(bucket, entry, side) {
     } else if (side === 'from') {
       bucket.marketRealized -= amount;
     }
+    return;
+  }
+  if (type === 'dividend') {
+    if (side === 'to') {
+      bucket.marketRealized += amount;
+    }
   }
 }
 

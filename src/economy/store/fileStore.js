@@ -56,6 +56,9 @@ const BURN_TYPES = new Set([
 // Bakiye taşımayan yönetici olay işaretleri (amount === 0n izinlidir)
 const ZERO_MARKER_TYPES = new Set(['admin.break.reset']);
 
+// Merkez Kasasının (sys:treasury) eksiye inebileceği piyasa ödeme türleri ("Piyasa Dengesi" metriği)
+const TREASURY_OVERDRAFT_TYPES = new Set(['market.sell', 'dividend']);
+
 // Defter meta nesnesinde izin verilen sıkı kod/kimlik alanları (kullanıcı serbest metni ASLA girmez)
 const ALLOWED_META_KEYS = new Set([
   'txId',
@@ -666,7 +669,7 @@ class EconomyFileStore {
     if (from === SYSTEM_ACCOUNTS.MINT) {
       this.totalMint += amount;
     } else if (from === SYSTEM_ACCOUNTS.TREASURY) {
-      if (this.treasury < amount) {
+      if (this.treasury < amount && !TREASURY_OVERDRAFT_TYPES.has(type)) {
         return { ok: false, reason: 'NEGATIVE_TREASURY_BALANCE' };
       }
       this.treasury -= amount;
@@ -802,14 +805,11 @@ class EconomyFileStore {
 
   /**
    * Üç temel muhasebe değişmezini doğrular:
-   * (a) Negatif bakiye yok
+   * (a) Hiçbir kullanıcı hesabı negatif olamaz (Merkez Kasası piyasa kâr/temettü ödemelerinde eksiye inebilir = "Piyasa Dengesi")
    * (b) Σ(hesaplar + kasa + silinen + yakılan) === Σ(mint)
    * (c) lastSeq >= 0
    */
   verifyInvariants() {
-    if (this.treasury < 0n) {
-      return { ok: false, reason: 'INVARIANT_NEGATIVE_TREASURY' };
-    }
     if (this.deletedBalance < 0n) {
       return { ok: false, reason: 'INVARIANT_NEGATIVE_DELETED' };
     }
@@ -937,10 +937,10 @@ class EconomyFileStore {
           throw new Error(`UNAUTHORIZED_BURN_TYPE:${type}`);
         }
 
-        // Bakiye ön kontrolü (negatif bakiye kesinlikle deftere yazılamaz)
+        // Bakiye ön kontrolü (kullanıcı hesabı kesinlikle negatif olamaz; kasa market.sell ve dividend'da eksiye inebilir)
         if (amount > 0n) {
           if (from === SYSTEM_ACCOUNTS.TREASURY) {
-            if (simTreasury < amount) {
+            if (simTreasury < amount && !TREASURY_OVERDRAFT_TYPES.has(type)) {
               const e = new Error('INSUFFICIENT_FUNDS');
               e.code = 'INSUFFICIENT_FUNDS';
               throw e;
@@ -1435,7 +1435,7 @@ class EconomyFileStore {
           totalMint += amount;
         } else if (entry.from === SYSTEM_ACCOUNTS.TREASURY) {
           treasury -= amount;
-          if (treasury < 0n) errors.push(`NEGATIVE_TREASURY:${seq}`);
+          if (treasury < 0n && !TREASURY_OVERDRAFT_TYPES.has(type)) errors.push(`NEGATIVE_TREASURY:${seq}`);
         } else if (entry.from === 'deleted') {
           deletedBalance -= amount;
           if (deletedBalance < 0n) errors.push(`NEGATIVE_DELETED:${seq}`);
