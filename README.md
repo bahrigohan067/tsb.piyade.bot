@@ -213,6 +213,8 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/oyun` (`/game`) | Herkes | Mobil oyuncular için 4 butonla anlık oyun aktiflik rolü verir/alır (ephemeral, ses aktarmaz, her gün 00:00 TR saatinde alınır). |
 | `/ses-aktarma` (`/voice-transfer`) | Sadece Developer | Oyuna göre otomatik ses aktarmayı ve Salon 1'e dönüşü tüm sunucu için açar/kapatır/gösterir; Salon 1 durum adını eşitler. |
 | `/ai` | Sadece Developer | Piyade AI yönetimi: durum/sayaçlar, genel aç/kapat, görsel üretimi aç/kapat, geçici/süresiz yasaklama ve bilgi tabanı yenileme. |
+| `/pi` (`/pi`) | Kayıtlı Üyeler | Pi_COİN sanal ekonomisi: `bakiye` (Components V2), `gunluk`, `yardim`, `gonder`, `siralama`, `gecmis`, `limit`, `mola`, `gizlilik`, `bilgi`, `yardim-menu`. |
+| `/ekonomi` (`/economy`) | Sadece Developer | Pi_COİN denetim ve yönetimi: `durum`, `kullanici` (dondur/aç), `bakiye-duzelt` (iki adımlı onay), `gecmis`, `rapor`, `sifirla-mola`, `yedek-al`. |
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
@@ -236,8 +238,8 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
 * **Aktör Türleri (`X-Actor-Type` + `X-Actor-Id`, tüm uçlarda `Authorization: Bearer <API_SECRET>` zorunlu):**
   - `discord` *(varsayılan)*: Mevcut Discord üyesi aktör davranışı.
   - `site-guest`: `X-Actor-Id` değeri `"g_" + 32 hex` (site tarafından tek yönlü özetlenmiş misafir kimliği) olmalıdır. Yalnızca `GET /api/capabilities`, `GET /api/games` ve `GET /api/roblox/lookup` (aktör başına **10/dk**) uçlarına erişir; diğer her uçta `403 ACTOR_NOT_ALLOWED` döner.
-  - `site-service`: `X-Actor-Id: site` olmalıdır (genel **120/dk**; site başvuru yazma uçları **30/dk**, sorgu uçları **120/dk**). Yalnızca `GET /api/capabilities`, `GET /api/games`, `GET /api/roblox/lookup`, `POST /api/roblox/avatars`, `PUT/DELETE /api/roblox/site-claims/:robloxId`, `GET /api/directory`, `POST /api/directory/lookup`, `POST /api/site-applications`, `GET /api/site-applications`, `GET /api/site-applications/:id` ve `POST /api/site-applications/:id/withdraw` uçlarına erişir; diğer her uçta `403 ACTOR_NOT_ALLOWED` döner.
-* **`GET /api/capabilities`**: Yetenek bildirimi ucu (`discord`, `site-guest`, `site-service`; `Cache-Control: private, max-age=30`). `{ version, features, disabledReasons, time }` döndürür. `features` yalnızca o an gerçekten çalışan yetenekleri (`games`, `roblox-lookup`, `roblox-avatars`, `roblox-site-claims`, `directory`, `site-applications`) içerir; yetkili kanalı, bot yetkisi veya veritabanı eksikliği yüzünden kapalı bir özellik varsa `features` listesine eklenmez ve nedeni `disabledReasons` içinde verilir.
+  - `site-service`: `X-Actor-Id: site` olmalıdır (genel **120/dk**; site başvuru yazma uçları **30/dk**, sorgu uçları **120/dk**; ekonomi hesap başına yazma **30/dk**, okuma **120/dk**). Yalnızca `GET /api/capabilities`, `GET /api/games`, `GET /api/roblox/lookup`, `POST /api/roblox/avatars`, `PUT/DELETE /api/roblox/site-claims/:robloxId`, `GET /api/directory`, `POST /api/directory/lookup`, `/api/site-applications*` ve `/api/economy/*` uçlarına erişir; diğer her uçta `403 ACTOR_NOT_ALLOWED` döner.
+* **`GET /api/capabilities`**: Yetenek bildirimi ucu (`discord`, `site-guest`, `site-service`; `Cache-Control: private, max-age=30`). `{ version, features, disabledReasons, time }` döndürür. `features` yalnızca o an gerçekten çalışan yetenekleri (`games`, `roblox-lookup`, `roblox-avatars`, `roblox-site-claims`, `directory`, `site-applications`, `economy-core`) içerir; yetkili kanalı, bot yetkisi, veritabanı veya ekonomi yazma kilidi yüzünden kapalı bir özellik varsa `features` listesine eklenmez ve nedeni `disabledReasons` içinde verilir.
 * **`GET /api/games`**: Web kayıt formu için etkin oyunları (`id`, `emoji`, `name`, `buttonLabel`, `usernameLabel`, `usernamePlaceholder`, `validate`, `verifier`) döndürür (`roleId` döndürülmez). `discord`, `site-guest` ve `site-service` erişebilir.
 * **`GET /api/roblox/lookup?query=...(&ignoreOwnerRef=m_xxx)`**: Aktör doğrulamalı (`discord`/`site-guest`: 10/dk, `site-service`: 120/dk) canlı Roblox profil ön izleme ve çakışma kontrolü sunar (`status`: `FOUND` | `NOT_FOUND` | `BANNED` | `TEMPORARY_ERROR`). `alreadyRegistered` hem Discord kayıtlarını hem `siteRobloxClaims` sahiplenmelerini kapsar; `ignoreOwnerRef` yalnızca `site-service` aktöründe geçerlidir (başka üyenin kimliği asla sızdırılmaz).
 * **`POST /api/roblox/avatars`**: Yalnızca `site-service`. Gövde `{ ids: [en çok 100 robloxId] }` → `{ [id]: url | null }` (6 saat bellek önbellekli, yalnızca `https://*.rbxcdn.com` doğrulanmış küçük resim URL'leri).
@@ -268,6 +270,54 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
   - **Arama ve Sayfalama:** `query` (en çok 40 karakter, Türkçe/İngilizce harf duyarsız `displayName` + `robloxUsername`), `limit` (varsayılan `30`, en çok `50`), alfabetik sıra, kararlı keyset `cursor` (`{ items, nextCursor, hasMore, total }`), `excludeSelf=1` aktörü çıkarır.
 * **`POST /api/directory/lookup`**: Gövde `{ ids: [en çok 100 Discord ID], includeGames?: boolean }`. Aynı 7 alanla yalnızca verilen ID'ler içindeki kayıtlı ve sunucuda mevcut insan üyeleri **istek sırasıyla** döndürür (kayıtsız/bot/ayrılanlar atlanır; geçersiz/uzun girdide `400 { error, code }`). `includeGames: true` yalnızca `site-service` aktöründe her öğeye `games: [{ id, username }]` ekler (eski kayıtlarda `robloxUsername` okuma sırasında dönüştürülür); diğer aktörlerde bu alan asla dönmez.
 * Diğer uç noktalar: `GET /api/member/:id/roles`, `POST /api/feedback`, `POST /api/admin/warn`, `POST /api/admin/warn/:id/evidence`.
+
+---
+
+## 🪙 Pi_COİN Sanal Ekonomi Çekirdeği
+
+> **ÖNEMLİ — GERÇEK PARA YOK:** Pi_COİN sanal oyun parasıdır; gerçek değeri yoktur, gerçek kripto para değildir ve **"Pi Network" kripto parasıyla hiçbir ilişkisi yoktur**. Gerçek para, Robux, hesap veya dış varlığa çevirme, satın alma ya da çekme özelliği **kesinlikle yoktur**.
+
+### 1. Temel İlkeler ve Muhasebe Değişmezleri
+- **Tam Sayı / BigInt Para:** Tüm bakiye ve tutarlar `BigInt` tam sayıdır (JSON dosyalarında ve API'de dize olarak saklanır; kayan nokta yoktur). Ücret ve ödemeler her zaman **aşağı** yuvarlanır, kalan kuruş Merkez Kasası'na (`sys:treasury`) gider.
+- **Değişmez Çift Taraflı Defter (`src/economy/store/fileStore.js`):** Her bakiye değişimi önce yalnızca ekleme yapılan (append-only) `${VOLUME}/economy/ledger-YYYY-MM.jsonl` dosyasına yazılır (`from`, `to`, `amount`, `seq`, `ts`, `type`, içeriksiz `meta`), sonra bellek durumu güncellenir.
+- **Zorunlu 3 Değişmez:**
+  1. Hiçbir hesap veya kasa bakiyesi negatif olamaz.
+  2. Her zaman `Σ(tüm hesaplar + Merkez Kasası + yakılan) = Σ(mint)` sağlanır.
+  3. Defter sıra numarası (`seq`) kesintisiz `+1` artar.
+- **Eşzamanlılık ve İdempotensi:** Hesap başına sıralı promise kuyruğu kilidi (iki hesapta alfabetik sıra → deadlock imkânsız) ve 24 saatlik `Idempotency-Key` koruması (aynı anahtar aynı sonucu döner; farklı gövde `409 DUPLICATE_REQUEST`).
+- **Gizlilik ve Hesap Silme:** Defterde serbest kullanıcı metni yoktur; konsola kullanıcı kimliği veya tutar yazılmaz (yalnızca kimliksiz sayaçlar). Üye sunucudan ayrıldığında veya Google site hesabı silindiğinde bakiye `account.delete.burn` ile yakılır, kişisel veriler silinir ve defter satırları `"deleted"` olarak anonimleştirilir.
+
+### 2. Yapılandırma Özeti (`config/economy.config.js`)
+
+| Ayar | Varsayılan | Açıklama |
+|---|---|---|
+| `CURRENCY` | `Pi_COİN` / `Pi` / `🪙` | Para birimi adı, kısa kodu ve simgesi |
+| `START_BALANCE` | `5.000` | İlk kullanımda tembel açılan hesap başlangıç bakiyesi (`faucet.start`) |
+| `DAILY_BASE` / `STREAK_BONUS` / `MAX` | `1.000` / `100` / `1.000` | `Europe/Istanbul` günlük ödül + 10 güne kadar seri bonusu (`STREAK_GRACE_HOURS: 36`) |
+| `FAUCET_DAILY_CAP` | `5.000.000` | Sunucu geneli günlük toplam faucet dağıtım sınırı |
+| `HELP_PACKAGE` | `<200` → `500` / `24 sa` | Net serveti düşük üyelere 24 saatte bir yardım paketi |
+| `TRANSFER` | Min `10`, `%5` (min `1`), Günlük `5.000`, Çift net `10.000`, Bekleme `60 sn` | Yeni üye (`<24 sa`) transfer yapamaz (`0`); `>1.000` iki adımlı onay; `>10.000` / şüpheli kalıp izleme uyarısı |
+| `COMMAND_CHANNEL_IDS` | `['1559316204030533722']` | `/pi gunluk`, `gonder`, `siralama` yalnızca burada; diğerleri her yerde ephemeral |
+| `RESPONSIBLE` | Kayıp limiti `10.000`, Artış `+24 sa`, Mola `[1,24,168,720] sa`, Hatırlatma `45 dk` | Yeni üye bahis üst sınırı `100`, isteğe bağlı `GAMES_REQUIRE_ROLE_ID` rol kapısı |
+| `LEADERBOARD` | İlk `10`, gizlilik destekli, yetkililer ödülden hariç | Yalnızca net servet sıralaması (haftalık/aylık); kumar kazancı sıralaması YOK |
+| `RETENTION` / Yedek | Defter `12 ay`, Yedek `7 gün`, PnL `400 gün` | 12 aydan eski defterler kimliksiz özet dosyasına sıkıştırılır; `accounts.json` atomik + `.bak` |
+
+### 3. Sorumlu Oyun Altyapısı (`src/economy/responsible.js`)
+- **Günlük Kayıp Limiti (`/pi limit`):** Azaltma **anında** geçerlidir; artırma güvenlik gereği **24 saat sonra** yürürlüğe girer. Limit dolunca şans oyunları gece `00:00 (Europe/Istanbul)` saatine kadar kilitlenir (borsa ve cüzdan etkilenmez).
+- **Geri Alınamaz Mola (`/pi mola`):** `1 sa`, `24 sa`, `7 gün` veya `30 gün`. Başlatılınca kısaltılamaz veya geri alınamaz (yalnızca acil hata kurtarma için Developer `/ekonomi sifirla-mola` ile kaldırır ve `admin.break.reset` deftere işlenir).
+- **Oturum Hatırlatma:** Aralarında 10 dakikadan az boşluk olan oyunlar tek oturum sayılır; 45 dakika dolunca tek seferlik nazik mola hatırlatması döner.
+
+### 4. REST API Uçları (`/api/economy/*`)
+Yalnızca `site-service` aktörüne (`Bearer + X-Actor-Type: site-service + X-Actor-Id: site`) açıktır (diğer aktörlere `403 ACTOR_NOT_ALLOWED`). Kullanıcı işlemlerinde `X-Acting-Account: d:<id> | g:<memberId>`, tüm yazan (`POST`) uçlarda `Idempotency-Key` zorunludur. Hız sınırı hesap başına yazan **30/dk**, okuyan **120/dk**'dır.
+- `GET /api/economy/me` — Cüzdan, net servet, kâr/zarar pencereleri (`today`, `week7`, `total`; transferler K/Z dışı), seri, `nextDailyAt`, limit/mola, gizlilik.
+- `POST /api/economy/daily`, `POST /api/economy/help`, `POST /api/economy/transfer` (`{ to, amount }`)
+- `GET /api/economy/history?cursor=&type=&limit=`, `GET /api/economy/leaderboard?scope=networth&period=week|month`, `GET /api/economy/facts/random`
+- `POST /api/economy/settings` (`{ limit?, resetLimit?, privacyHidden? }`), `POST /api/economy/break` (`{ hours }`)
+- `POST /api/economy/accounts/:acct/status` (`{ status: "frozen"|"active"|"deleted", reason? }`) — Google/Discord yaşam döngüsü yönetimi.
+
+### 5. Doğrulama ve Simülasyon Araçları
+- `npm run eco:verify` (`scripts/eco-verify.js`): Tüm defteri en baştan yeniden oynatır, `accounts.json` anlık görüntüsüyle karşılaştırır ve 3 değişmezi denetler (tutarsızlıkta yazma kilidi uyarısı verir).
+- `npm run eco:simulate-core` (`scripts/eco-simulate-core.js`): 200 sahte hesap ve 90 simüle gün boyunca günlük ödül, transfer, yardım paketi, limit, hesap silme ve rastgele çökme noktalarında (snapshot yazılmadan yeniden başlatma) toparlama kanıtını çalıştırır.
 
 ---
 
@@ -323,6 +373,9 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 | `API_SECRET` | **Evet (API için)** | - | REST API Bearer gizli anahtarı |
 | `PORT` | Hayır | `3000` | Express REST API portu |
 | `DATA_DIR` | Hayır | `./data` | Kalıcı veritabanı klasörü |
+| `RAILWAY_VOLUME_MOUNT_PATH` / `ECONOMY_DATA_DIR` | Hayır | `${VOLUME}/economy` | Pi_COİN defter, yedek ve denetim kayıtları klasörü |
+| `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1570045724580913152` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı |
+| `ECONOMY_GAMES_REQUIRE_ROLE_ID` | Hayır | `null` | Doluysa şans oyunları yalnızca bu role sahip üyelere açılır |
 | `FEEDBACK_CHANNEL_ID` | Hayır | `1570061735665078392` | Web sitesi geri bildirim kanalı |
 | `PROFILE_COOLDOWN_SEC` | Hayır | `30` | `/profilim` bekleme süresi (sn) |
 | `PROFILE_SHOW_NAME` | Hayır | `true` | `/profilim` içinde Ad satırını gösterir (`false` ise gizler) |
@@ -334,5 +387,7 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 ## 🧪 Test ve Kod Denetimi
 
 Her değişiklikten sonra mutlaka çalıştırılmalıdır:
-- `npm run check:undef` : ESLint `no-undef` kuralı ile `index.js`, `config.js`, `games.config.js`, `activity.config.js`, `src` ve `tests` altındaki tüm JS dosyalarında tanımsız değişkenleri denetler.
+- `npm run check:undef` : ESLint `no-undef` kuralı ile `index.js`, `config.js`, `games.config.js`, `activity.config.js`, `config`, `src`, `scripts` ve `tests` altındaki tüm JS dosyalarında tanımsız değişkenleri denetler.
 - `npm test` : Node.js yerel test koşucusu (`node:test`) ile tüm birim ve entegrasyon testlerini çalıştırır.
+- `npm run eco:verify` : Pi_COİN değişmez defterini baştan oynatıp tüm bakiyeleri ve değişmezleri doğrular.
+- `npm run eco:simulate-core` : 200 hesap ve 90 gün üzerinde çökme toparlama kanıtlı ekonomi çekirdek simülasyonunu çalıştırır.
