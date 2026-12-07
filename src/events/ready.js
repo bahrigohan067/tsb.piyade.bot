@@ -12,6 +12,7 @@ const voiceStayManager = require('../utils/voiceStayManager');
 const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
 const { economyService } = require('../economy');
+const { marketService } = require('../economy/market');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -127,9 +128,12 @@ module.exports = {
             siteApplicationService.initForGuild(guild, client).catch((err) => {
               console.error('[SİTE BAŞVURU BAŞLATMA HATASI]:', err.message);
             });
-            economyService.initForGuild(guild, client).catch((err) => {
-              console.error('[EKONOMİ BAŞLATMA HATASI]:', err.message);
-            });
+            economyService
+              .initForGuild(guild, client)
+              .then(() => marketService.initForGuild(guild, client))
+              .catch((err) => {
+                console.error('[EKONOMİ / BORSA BAŞLATMA HATASI]:', err.message);
+              });
           }, 5000);
         } else {
           console.warn(`[SLASH KOMUTLAR] Guild ID (${config.GUILD_ID}) önbellekte bulunamadı. Genel (Global) olarak kaydediliyor...`);

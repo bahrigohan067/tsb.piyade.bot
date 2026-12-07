@@ -21,6 +21,10 @@ const { resolveLang } = require('../utils/i18n');
 const { escapeEmbedText } = require('../utils/inputSanitizer');
 const { economyService, formatDiscordAcct, isStrictEconomyDeveloper } = require('../economy');
 const { formatPi, formatSignedPi, parseAmount, absBigInt } = require('../economy/money');
+const { marketService: defaultMarketService } = require('../economy/market');
+const { GLOBAL_EVENTS } = require('../economy/market/newsLibrary');
+const { SECTORS } = require('../economy/market/assets');
+const { parsePriceInputToMilli, formatPriceMilli } = require('../economy/market/math');
 const {
   COLOR_BLUE,
   COLOR_GREEN,
@@ -162,9 +166,121 @@ const data = new SlashCommandBuilder()
       .setNameLocalizations({ 'en-US': 'backup' })
       .setDescription('Anlık görüntü yedeği alır (backups klasörüne)')
       .setDescriptionLocalizations({ 'en-US': 'Create an immediate snapshot backup' })
+  )
+  .addSubcommandGroup((grp) =>
+    grp
+      .setName('piyasa')
+      .setNameLocalizations({ 'en-US': 'market' })
+      .setDescription('Kurgusal borsa motoru yönetimi (yalnızca Developer)')
+      .setDescriptionLocalizations({ 'en-US': 'Fictional exchange administration (Developer only)' })
+      .addSubcommand((sub) =>
+        sub
+          .setName('durum')
+          .setNameLocalizations({ 'en-US': 'status' })
+          .setDescription('Varlık sayısı, motor sağlığı, tick gecikmesi, açık emirler ve Piyasa Dengesi')
+          .setDescriptionLocalizations({ 'en-US': 'Asset count, engine health, lag, open orders, and market balance' })
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('duraklat')
+          .setNameLocalizations({ 'en-US': 'pause' })
+          .setDescription('Tüm kurgusal borsayı duyuruyla geçici olarak duraklatır')
+          .setDescriptionLocalizations({ 'en-US': 'Temporarily pause the fictional exchange with announcement' })
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('devam')
+          .setNameLocalizations({ 'en-US': 'resume' })
+          .setDescription('Duraklatılmış kurgusal borsayı yeniden başlatır')
+          .setDescriptionLocalizations({ 'en-US': 'Resume the paused fictional exchange' })
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('olay-tetikle')
+          .setNameLocalizations({ 'en-US': 'trigger-event' })
+          .setDescription('Küresel borsa olayını 5 dk önceden herkese duyurarak tetikler')
+          .setDescriptionLocalizations({ 'en-US': 'Announce and trigger a global market event with 5m delay' })
+          .addStringOption((opt) =>
+            opt
+              .setName('olay')
+              .setNameLocalizations({ 'en-US': 'event' })
+              .setDescription('Tetiklenecek küresel olay')
+              .setDescriptionLocalizations({ 'en-US': 'Global event to schedule' })
+              .setRequired(true)
+              .addChoices(
+                ...GLOBAL_EVENTS.slice(0, 25).map((e) => ({
+                  name: e.name.tr,
+                  name_localizations: { 'en-US': e.name.en },
+                  value: e.id,
+                }))
+              )
+          )
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('varlik-ekle')
+          .setNameLocalizations({ 'en-US': 'add-asset' })
+          .setDescription('Yeni 4 harfli kurgusal varlık ekler (halka arz duyurusuyla)')
+          .setDescriptionLocalizations({ 'en-US': 'List a new 4-letter fictional asset' })
+          .addStringOption((opt) => opt.setName('kod').setDescription('4 karakter kod (örn: YENI)').setRequired(true))
+          .addStringOption((opt) => opt.setName('ad').setDescription('Varlık adı').setRequired(true))
+          .addStringOption((opt) =>
+            opt
+              .setName('sektor')
+              .setDescription('Sektör anahtarı')
+              .setRequired(true)
+              .addChoices(
+                ...Object.entries(SECTORS)
+                  .slice(0, 20)
+                  .map(([k, v]) => ({ name: v.tr, value: k }))
+              )
+          )
+          .addIntegerOption((opt) =>
+            opt
+              .setName('tier')
+              .setDescription('Risk kademesi (1, 2 veya 3)')
+              .setRequired(true)
+              .addChoices({ name: 'Tier 1', value: 1 }, { name: 'Tier 2', value: 2 }, { name: 'Tier 3', value: 3 })
+          )
+          .addStringOption((opt) => opt.setName('fiyat').setDescription('Başlangıç fiyatı (Pi, örn: 100)').setRequired(true))
+          .addNumberOption((opt) => opt.setName('oynaklik').setDescription('Günlük oynaklık % (örn: 4.5)').setRequired(true))
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('varlik-kaldir')
+          .setNameLocalizations({ 'en-US': 'delist-asset' })
+          .setDescription('Halka arz geri çekme: tüm sahiplere son fiyattan kapanış ödeyip kaldırır')
+          .setDescriptionLocalizations({ 'en-US': 'Delist an asset and settle all holders at last price' })
+          .addStringOption((opt) => opt.setName('kod').setDescription('Kaldırılacak varlık kodu').setRequired(true))
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('varlik-ayar')
+          .setNameLocalizations({ 'en-US': 'asset-config' })
+          .setDescription('Mevcut bir varlığın oynaklık, temettü veya beta ayarını günceller')
+          .setDescriptionLocalizations({ 'en-US': 'Update volatility, dividend, or beta of an existing asset' })
+          .addStringOption((opt) => opt.setName('kod').setDescription('Varlık kodu').setRequired(true))
+          .addNumberOption((opt) => opt.setName('oynaklik').setDescription('Yeni günlük oynaklık %').setRequired(false))
+          .addNumberOption((opt) => opt.setName('temettu').setDescription('Haftalık temettü %').setRequired(false))
+          .addNumberOption((opt) => opt.setName('beta').setDescription('Piyasa betası (-1.5 .. 2.5)').setRequired(false))
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('sezon-kapat')
+          .setNameLocalizations({ 'en-US': 'close-season' })
+          .setDescription('Haftalık veya aylık liderlik anlık kaydını alıp sezon kapanışı duyurur')
+          .setDescriptionLocalizations({ 'en-US': 'Record weekly/monthly leaderboard snapshot and announce close' })
+          .addStringOption((opt) =>
+            opt
+              .setName('donem')
+              .setDescription('Haftalık veya aylık')
+              .setRequired(true)
+              .addChoices({ name: 'Haftalık', value: 'week' }, { name: 'Aylık', value: 'month' })
+          )
+      )
   );
 
-async function execute(interaction, { service = economyService } = {}) {
+async function execute(interaction, { service = economyService, market = defaultMarketService } = {}) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
@@ -179,10 +295,126 @@ async function execute(interaction, { service = economyService } = {}) {
     });
   }
 
+  const group = typeof interaction.options.getSubcommandGroup === 'function'
+    ? interaction.options.getSubcommandGroup(false)
+    : null;
   const sub = interaction.options.getSubcommand();
   const cur = economyConfig.CURRENCY;
 
-  // 1. /ekonomi durum
+  // 0. /ekonomi piyasa ... alt komut grubu (seed-tohum ASLA açığa çıkarılmaz)
+  if (group === 'piyasa') {
+    if (sub === 'durum') {
+      const mst = market.getAdminMarketStatus();
+      const embed = new EmbedBuilder()
+        .setTitle(isEn ? '🏛️ Fictional Exchange Engine Status' : '🏛️ Kurgusal Borsa Motor Durumu')
+        .setColor(mst.paused ? COLOR_AMBER : mst.haltedCodes.length > 0 ? COLOR_RED : COLOR_GREEN)
+        .setDescription(
+          [
+            `• **${isEn ? 'Engine' : 'Motor'}:** ${mst.paused ? '⏸️ Duraklatıldı' : '🟢 Çalışıyor'} | **${isEn ? 'Assets' : 'Varlık'}:** \`${mst.assetCount}\` | **Tick:** \`#${mst.tickCount}\` (Gecikme: \`${mst.lastTickLagMs}ms\`)`,
+            `• **${isEn ? 'Market Balance (Treasury)' : 'Piyasa Dengesi (Kasa)'}:** \`${formatPi(mst.marketBalancePi, lang)}\``,
+            `• **${isEn ? 'Open Orders' : 'Açık Emir'}:** \`${mst.openOrderCount}\` | **SSE:** \`${mst.sseClients}\` | **${isEn ? 'Mood' : 'Hava'}:** \`${mst.mood.score}/100\``,
+            `• **${isEn ? 'Halts' : 'Devre Kesici (Halt)'}:** ${mst.haltedCodes.length > 0 ? mst.haltedCodes.map((c) => `\`${c}\``).join(', ') : isEn ? 'None' : 'Yok'}`,
+            `• **${isEn ? 'Active Event' : 'Aktif Olay'}:** ${mst.activeEvent ? `${isEn ? mst.activeEvent.name.en : mst.activeEvent.name.tr} (<t:${Math.floor(mst.activeEvent.endsAt / 1000)}:R>)` : isEn ? 'None' : 'Yok'} (${isEn ? 'Pending manual' : 'Bekleyen manuel'}: \`${mst.pendingManualEvents}\`)`,
+            `• **${isEn ? 'News Channel' : 'Haber Kanalı'}:** ${mst.newsChannelConfigured ? `<#${mst.newsChannelId}>` : isEn ? 'API/SSE only (not set)' : 'Yalnızca API/SSE (kanal tanımsız)'}`,
+          ].join('\n')
+        );
+      return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
+    }
+
+    if (sub === 'duraklat' || sub === 'devam') {
+      const res = await market.adminSetPaused({
+        paused: sub === 'duraklat',
+        adminId: interaction.user.id,
+        guild: interaction.guild,
+      });
+      return interaction.reply({
+        content: res.paused
+          ? '⏸️ Kurgusal borsa duraklatıldı (duyuru + audit.jsonl yazıldı).'
+          : '▶️ Kurgusal borsa yeniden işleme açıldı (duyuru + audit.jsonl yazıldı).',
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (sub === 'olay-tetikle') {
+      const eventId = interaction.options.getString('olay', true);
+      const res = await market.adminTriggerEvent({
+        eventId,
+        adminId: interaction.user.id,
+        guild: interaction.guild,
+      });
+      if (!res.ok) {
+        return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
+      }
+      return interaction.reply({
+        content: `📣 \`${eventId}\` olayı herkese önceden duyuruldu ve **${res.delayMin} dakika sonra** (<t:${Math.floor(res.startsAt / 1000)}:R>) yürürlüğe girecek (audit.jsonl yazıldı).`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (sub === 'varlik-ekle') {
+      const code = interaction.options.getString('kod', true).trim().toUpperCase();
+      const nameStr = interaction.options.getString('ad', true).trim();
+      const sector = interaction.options.getString('sektor', true);
+      const tier = interaction.options.getInteger('tier', true);
+      const priceMilli = parsePriceInputToMilli(interaction.options.getString('fiyat', true));
+      const dailyVol = interaction.options.getNumber('oynaklik', true);
+      if (!priceMilli) {
+        return interaction.reply({ content: '❌ Geçersiz başlangıç fiyatı.', flags: MessageFlags.Ephemeral });
+      }
+      const res = await market.adminAddAsset({
+        rawDef: { code, name: { tr: nameStr, en: nameStr }, sector, tier, startPrice: Number(priceMilli), dailyVol },
+        adminId: interaction.user.id,
+        guild: interaction.guild,
+      });
+      if (!res.ok) return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
+      return interaction.reply({
+        content: `🔔 \`${res.asset.code}\` borsaya eklendi (${formatPriceMilli(res.asset.startPrice, 'tr')}, duyuru + audit.jsonl yazıldı).`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (sub === 'varlik-kaldir') {
+      const code = interaction.options.getString('kod', true).trim().toUpperCase();
+      const res = await market.adminDelistAsset({
+        code,
+        adminId: interaction.user.id,
+        guild: interaction.guild,
+      });
+      if (!res.ok) return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
+      return interaction.reply({
+        content: `📤 \`${res.code}\` halka arz geri çekme ile kaldırıldı; \`${res.settledHolders}\` sahibin pozisyonu son fiyattan (${formatPriceMilli(res.lastPriceMilli, 'tr')}) kapatıldı.`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (sub === 'varlik-ayar') {
+      const code = interaction.options.getString('kod', true).trim().toUpperCase();
+      const patch = {};
+      const vol = interaction.options.getNumber('oynaklik');
+      const div = interaction.options.getNumber('temettu');
+      const beta = interaction.options.getNumber('beta');
+      if (vol !== null) patch.dailyVol = vol;
+      if (div !== null) patch.weeklyYieldPct = div;
+      if (beta !== null) patch.beta = beta;
+      const res = await market.adminUpdateAsset({ code, patch, adminId: interaction.user.id, guild: interaction.guild });
+      if (!res.ok) return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
+      return interaction.reply({
+        content: `⚙️ \`${res.asset.code}\` parametreleri güncellendi (duyuru + audit.jsonl yazıldı).`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+
+    if (sub === 'sezon-kapat') {
+      const period = interaction.options.getString('donem', true);
+      const res = await market.adminCloseSeason({ period, adminId: interaction.user.id, guild: interaction.guild });
+      return interaction.reply({
+        content: `🏆 \`${res.periodKey}\` (${period}) sezon kapanışı kaydedildi ve duyuruldu (audit.jsonl yazıldı).`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+  }
+
+  // 1. /ekonomi durum (Piyasa Dengesi metriği dahil)
   if (sub === 'durum') {
     const st = service.getAdminStatus();
     const lastVerifyStr = st.lastVerifyResult
@@ -205,7 +437,7 @@ async function execute(interaction, { service = economyService } = {}) {
         [
           `**${isEn ? 'Supply & Treasury' : 'Arz ve Merkez Kasası'}**`,
           `• ${isEn ? 'Net Supply' : 'Toplam Arz'}: \`${formatPi(st.totalSupply, lang)}\` (Mint: \`${formatPi(st.totalMint, lang)}\` | Burn: \`${formatPi(st.totalBurn, lang)}\`)`,
-          `• ${isEn ? 'Central Treasury' : 'Merkez Kasası'}: \`${formatPi(st.treasury, lang)}\` | ${isEn ? 'Ledger Seq' : 'Defter Sıra'}: \`#${st.lastSeq}\``,
+          `• ${isEn ? 'Central Treasury (Market Balance)' : 'Merkez Kasası (Piyasa Dengesi)'}: \`${formatPi(st.treasury, lang)}\` | ${isEn ? 'Ledger Seq' : 'Defter Sıra'}: \`#${st.lastSeq}\``,
           '',
           `**${isEn ? 'Last 24h Flow' : 'Son 24 Saatlik Akış'}**`,
           `• Faucet: \`+${formatPi(st.flow24h.faucet, lang)}\` | ${isEn ? 'Fees' : 'Ücret'}: \`${formatPi(st.flow24h.fee, lang)}\` | ${isEn ? 'Tax' : 'Vergi'}: \`${formatPi(st.flow24h.tax, lang)}\` | ${isEn ? 'Burn' : 'Yakılan'}: \`${formatPi(st.flow24h.burn, lang)}\``,

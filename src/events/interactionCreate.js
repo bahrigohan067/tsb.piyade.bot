@@ -45,6 +45,7 @@ const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
 const { isEconomyCustomId, handleEconomyButton } = require('../economy/ui');
+const { isMarketCustomId, handleMarketButton, handleMarketSelectMenu } = require('../economy/market/ui');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -815,6 +816,11 @@ module.exports = {
         if (isEconomyCustomId(interaction.customId)) {
           return handleEconomyButton(interaction);
         }
+
+        // [O] Pİ_COİN BORSA BUTONLARI (mkt_list:*, mkt_buy_ok:*, mkt_sell_ok:*, mkt_cancel:*)
+        if (isMarketCustomId(interaction.customId)) {
+          return handleMarketButton(interaction);
+        }
       }
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
@@ -822,6 +828,11 @@ module.exports = {
         // Özel Oda seçme menüsü: pr_pick:<userId>
         if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
           return privateRoomManager.handleSelectMenu(interaction);
+        }
+
+        // Pi_COİN Borsa sektör/risk filtresi menüsü: mkt_sec:<userId>
+        if (isMarketCustomId(interaction.customId)) {
+          return handleMarketSelectMenu(interaction);
         }
 
         // Yeni cinsiyet seçim menüsü: reg_gender:<mask>:<dil>

@@ -10,6 +10,7 @@ const voiceStayManager = require('./src/utils/voiceStayManager');
 const aiManager = require('./src/ai/aiManager');
 const siteApplicationService = require('./src/services/siteApplicationService');
 const { economyService } = require('./src/economy');
+const { marketService } = require('./src/economy/market');
 
 /**
  * Discord Bot Intent listesini oluşturur.
@@ -193,6 +194,12 @@ if (require.main === module) {
       siteApplicationService.shutdown();
     } catch (err) {
       console.error('[KAPANIŞ HATASI] siteApplicationService.shutdown:', err.message);
+    }
+
+    try {
+      marketService.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] marketService.shutdown:', err.message);
     }
 
     try {

@@ -14,15 +14,22 @@ const express = require('express');
 const crypto = require('crypto');
 
 const economyConfig = require('../../../config/economy.config');
+const marketConfig = require('../../../config/market.config');
 const { ACTOR_TYPES, requireActorTypes } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimiter');
 const { economyService: defaultEconomyService, parseAcct } = require('../../economy');
+const { marketService: defaultMarketService } = require('../../economy/market');
 
-// Testlerde izole ekonomi servisi enjekte edebilmek için yönlendirilebilir referans
+// Testlerde izole ekonomi ve borsa servisi enjekte edebilmek için yönlendirilebilir referanslar
 let activeEconomyService = defaultEconomyService;
+let activeMarketService = defaultMarketService;
 
 function setEconomyServiceForApi(service) {
   activeEconomyService = service || defaultEconomyService;
+}
+
+function setMarketServiceForApi(service) {
+  activeMarketService = service || defaultMarketService;
 }
 
 // Hız sınırları (hesap başına: yazan 30/dk, okuyan 120/dk)
@@ -78,13 +85,30 @@ function mapErrorCodeToHttpStatus(code) {
     case 'COOLDOWN':
     case 'RATE_LIMITED':
       return 429;
+    case 'NOT_FOUND':
+      return 404;
     case 'ECONOMY_WRITE_LOCKED':
+    case 'MARKET_HALTED':
       return 503;
     case 'INVALID_AMOUNT':
     case 'VALIDATION_ERROR':
     default:
       return 400;
   }
+}
+
+/**
+ * Zorunlu kurgusal oyun piyasası uyarısını borsa API yanıtlarına ekler (İlke 1).
+ */
+function withMarketDisclaimer(payload, lang = 'tr') {
+  return {
+    ...withDisclaimer(payload, lang),
+    marketDisclaimer: lang === 'en' ? marketConfig.DISCLAIMERS.EN : marketConfig.DISCLAIMERS.TR,
+    marketDisclaimers: {
+      tr: marketConfig.DISCLAIMERS.TR,
+      en: marketConfig.DISCLAIMERS.EN,
+    },
+  };
 }
 
 /**
@@ -441,7 +465,257 @@ router.get('/facts/random', readEconomyLimiter, (req, res) => {
   return res.json(withDisclaimer({ ok: true, fact }, lang));
 });
 
+// =========================================================================
+// KURGUSAL BORSA UÇLARI VE SSE CANLI AKIŞ (2. PARÇA)
+// =========================================================================
+
+/**
+ * GET /api/economy/markets
+ * Tüm varlık listesi (kod, ad, sektör, fiyat, 24s %, son 48 sparkline noktası, durum).
+ * Motorun gizli durumu (rejim, temel değer, planlı olay) ASLA dönmez.
+ */
+router.get('/markets', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  activeMarketService.init();
+  const items = activeMarketService.engine.getPublicMarkets();
+  return res.json(
+    withMarketDisclaimer(
+      {
+        ok: true,
+        paused: activeMarketService.engine.paused,
+        mood: activeMarketService.engine.mood,
+        items,
+      },
+      lang
+    )
+  );
+});
+
+/**
+ * GET /api/economy/markets/:code
+ */
+router.get('/markets/:code', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  activeMarketService.init();
+  const detail = activeMarketService.engine.getPublicAssetDetail(req.params.code);
+  if (!detail) {
+    return res.status(404).json({ error: 'Varlık bulunamadı.', code: 'NOT_FOUND' });
+  }
+  return res.json(withMarketDisclaimer({ ok: true, asset: detail }, lang));
+});
+
+/**
+ * GET /api/economy/markets/:code/candles?tf=5m&limit=120 (en çok 500; ETag / 304 destekli)
+ */
+router.get('/markets/:code/candles', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  activeMarketService.init();
+  const code = String(req.params.code || '').trim().toUpperCase();
+  if (!activeMarketService.engine.assets.has(code)) {
+    return res.status(404).json({ error: 'Varlık bulunamadı.', code: 'NOT_FOUND' });
+  }
+
+  const tf = String(req.query?.tf || '5m').trim().toLowerCase();
+  if (!marketConfig.CANDLE_TIMEFRAMES.includes(tf)) {
+    return res.status(400).json({ error: 'Geçersiz zaman dilimi (1m, 5m, 15m, 1h, 1d).', code: 'VALIDATION_ERROR' });
+  }
+
+  const limit = Math.max(1, Math.min(500, Number(req.query?.limit) || 120));
+  const data = activeMarketService.engine.candles.getCandles(code, { tf, limit });
+
+  res.setHeader('ETag', data.etag);
+  res.setHeader('Cache-Control', 'private, max-age=5');
+  if (req.headers['if-none-match'] === data.etag) {
+    return res.status(304).end();
+  }
+
+  return res.json(withMarketDisclaimer({ ok: true, ...data }, lang));
+});
+
+/**
+ * POST /api/economy/markets/:code/buy  { amountPi?, pct? }
+ */
+router.post('/markets/:code/buy', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeMarketService.buy({
+      acct: req.actingAcct,
+      code: req.params.code,
+      amountPi: req.body?.amountPi ?? req.body?.amount ?? null,
+      pct: req.body?.pct ?? null,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Alım gerçekleştirilemedi.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+    return res.json(withMarketDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Alım işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/markets/:code/sell  { microUnits?, pct?, all? }
+ */
+router.post('/markets/:code/sell', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeMarketService.sell({
+      acct: req.actingAcct,
+      code: req.params.code,
+      microUnits: req.body?.microUnits ?? null,
+      pct: req.body?.pct ?? null,
+      all: Boolean(req.body?.all),
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Satım gerçekleştirilemedi.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+    return res.json(withMarketDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Satım işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * GET /api/economy/portfolio
+ */
+router.get('/portfolio', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const result = activeMarketService.getPortfolio(req.actingAcct);
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Portföy okunamadı.',
+      code: result.code || 'VALIDATION_ERROR',
+    });
+  }
+  return res.json(withMarketDisclaimer(result, lang));
+});
+
+/**
+ * GET /api/economy/orders
+ */
+router.get('/orders', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const result = activeMarketService.listOrders(req.actingAcct);
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Emirler okunamadı.',
+      code: result.code || 'VALIDATION_ERROR',
+    });
+  }
+  return res.json(withMarketDisclaimer(result, lang));
+});
+
+/**
+ * POST /api/economy/orders  { code, type, triggerPriceMilli, amountPi?, microUnits?, all? }
+ */
+router.post('/orders', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeMarketService.placeOrder({
+      acct: req.actingAcct,
+      code: req.body?.code,
+      type: req.body?.type,
+      triggerPriceMilli: req.body?.triggerPriceMilli,
+      amountPi: req.body?.amountPi ?? null,
+      microUnits: req.body?.microUnits ?? null,
+      all: Boolean(req.body?.all),
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Emir oluşturulamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+    return res.status(201).json(withMarketDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Emir oluşturulurken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * DELETE /api/economy/orders/:id
+ */
+router.delete('/orders/:id', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const result = activeMarketService.cancelOrder({
+    acct: req.actingAcct,
+    orderId: req.params.id,
+    idempotencyKey: req.idempotencyKey,
+  });
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Emir iptal edilemedi.',
+      code: result.code || 'VALIDATION_ERROR',
+    });
+  }
+  return res.json(withMarketDisclaimer(result, lang));
+});
+
+/**
+ * GET /api/economy/news?cursor=&limit=
+ */
+router.get('/news', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  activeMarketService.init();
+  const cursor = req.query?.cursor ? String(req.query.cursor).trim() : null;
+  const limit = req.query?.limit ? Number(req.query.limit) : 20;
+  const result = activeMarketService.engine.news.getPublicNews({ cursor, limit });
+  return res.json(withMarketDisclaimer({ ok: true, ...result }, lang));
+});
+
+/**
+ * GET /api/economy/market/mood
+ */
+router.get('/market/mood', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  activeMarketService.init();
+  return res.json(withMarketDisclaimer({ ok: true, mood: activeMarketService.engine.mood }, lang));
+});
+
+/**
+ * GET /api/economy/equity?period=24h|7d|30d|90d
+ */
+router.get('/equity', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const period = String(req.query?.period || '7d').trim().toLowerCase();
+  const result = activeMarketService.getEquityCurve(req.actingAcct, { period });
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Denge eğrisi okunamadı.',
+      code: result.code || 'VALIDATION_ERROR',
+    });
+  }
+  return res.json(withMarketDisclaimer(result, lang));
+});
+
+/**
+ * GET /api/economy/stream (SSE Canlı Akış — yalnızca site-service; Last-Event-ID + 15 sn heartbeat; sıkıştırma kapalı)
+ */
+router.get('/stream', (req, res) => {
+  activeMarketService.init();
+  const initialSnapshot = {
+    ts: activeMarketService.now(),
+    paused: activeMarketService.engine.paused,
+    mood: activeMarketService.engine.mood,
+    markets: activeMarketService.engine.getPublicMarkets(),
+  };
+  activeMarketService.sse.attachClient(req, res, { initialSnapshot });
+});
+
 module.exports = router;
 module.exports.setEconomyServiceForApi = setEconomyServiceForApi;
+module.exports.setMarketServiceForApi = setMarketServiceForApi;
 module.exports.resetEconomyApiState = resetEconomyApiState;
 module.exports.mapErrorCodeToHttpStatus = mapErrorCodeToHttpStatus;

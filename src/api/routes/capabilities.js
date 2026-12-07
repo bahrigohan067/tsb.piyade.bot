@@ -17,6 +17,7 @@ const gamesConfig = require('../../../games.config');
 const database = require('../../utils/database');
 const robloxService = require('../../services/roblox');
 const { economyService } = require('../../economy');
+const { marketService } = require('../../economy/market');
 
 /**
  * Verilen Express isteğinin canlı client/guild/config bağlamına göre etkin özellikleri
@@ -30,6 +31,7 @@ async function evaluateCapabilities({
   games = gamesConfig,
   roblox = robloxService,
   economy = economyService,
+  market = marketService,
 } = {}) {
   const features = [];
   const disabledReasons = {};
@@ -118,6 +120,17 @@ async function evaluateCapabilities({
     }
   } else {
     disabledReasons['economy-core'] = 'ECONOMY_UNAVAILABLE';
+  }
+
+  // 8. economy-market (Pi_COİN kurgusal borsa sağlık denetimi)
+  if (market && market.engine && economy && !economy.store?.writeLocked) {
+    if (market.engine.paused) {
+      disabledReasons['economy-market'] = 'MARKET_PAUSED';
+    } else {
+      features.push('economy-market');
+    }
+  } else {
+    disabledReasons['economy-market'] = 'MARKET_UNAVAILABLE';
   }
 
   return {
