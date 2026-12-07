@@ -16,12 +16,21 @@ const config = require('../../../config');
 const gamesConfig = require('../../../games.config');
 const database = require('../../utils/database');
 const robloxService = require('../../services/roblox');
+const { economyService } = require('../../economy');
 
 /**
  * Verilen Express isteğinin canlı client/guild/config bağlamına göre etkin özellikleri
  * ve kapalı olanların nedenlerini (disabledReasons) hesaplar.
  */
-async function evaluateCapabilities({ client, guild, cfg = config, db = database, games = gamesConfig, roblox = robloxService } = {}) {
+async function evaluateCapabilities({
+  client,
+  guild,
+  cfg = config,
+  db = database,
+  games = gamesConfig,
+  roblox = robloxService,
+  economy = economyService,
+} = {}) {
   const features = [];
   const disabledReasons = {};
 
@@ -98,6 +107,17 @@ async function evaluateCapabilities({ client, guild, cfg = config, db = database
         features.push('site-applications');
       }
     }
+  }
+
+  // 7. economy-core (Pi_COİN çekirdek ekonomi sağlık denetimi)
+  if (economy && economy.store) {
+    if (economy.store.writeLocked) {
+      disabledReasons['economy-core'] = 'ECONOMY_WRITE_LOCKED';
+    } else {
+      features.push('economy-core');
+    }
+  } else {
+    disabledReasons['economy-core'] = 'ECONOMY_UNAVAILABLE';
   }
 
   return {

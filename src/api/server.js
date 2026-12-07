@@ -15,6 +15,7 @@ const statsRoutes = require('./routes/stats');
 const directoryRoutes = require('./routes/directory');
 const capabilitiesRoutes = require('./routes/capabilities');
 const siteApplicationsRoutes = require('./routes/siteApplications');
+const economyRoutes = require('./routes/economy');
 
 function createApp(clientOrGetter) {
   const app = express();
@@ -35,7 +36,7 @@ function createApp(clientOrGetter) {
     next();
   });
 
-  // Global Rate Limiter (Aktör türü + kimliği başına 1 dakikada max 120 istek)
+  // Global Rate Limiter (Aktör türü + kimliği + varsa işlem yapan hesap başına 1 dakikada max 120 istek)
   app.use(
     createRateLimiter({
       windowMs: 60 * 1000,
@@ -43,6 +44,8 @@ function createApp(clientOrGetter) {
       keyGenerator: (req) => {
         const actorType = String(req.headers['x-actor-type'] || 'discord').trim().toLowerCase();
         const actorId = String(req.headers['x-actor-id'] || '').trim();
+        const actingAcct = String(req.headers['x-acting-account'] || '').trim();
+        if (actorId && actingAcct) return `${actorType}:${actorId}:${actingAcct}`;
         return actorId ? `${actorType}:${actorId}` : req.ip || 'anonymous';
       },
     })
@@ -74,6 +77,7 @@ function createApp(clientOrGetter) {
   app.use('/api/directory', directoryRoutes);
   app.use('/api/capabilities', capabilitiesRoutes);
   app.use('/api/site-applications', siteApplicationsRoutes);
+  app.use('/api/economy', economyRoutes);
 
   // 404 Yakalayıcı (Tüm eşleşmeyen /api rotaları için)
   app.use('/api', (req, res) => {

@@ -36,7 +36,11 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         normPath === '/roblox/lookup' ||
         normPath === '/directory' ||
         normPath === '/site-applications' ||
-        /^\/site-applications\/[^/]+$/.test(normPath))
+        /^\/site-applications\/[^/]+$/.test(normPath) ||
+        normPath === '/economy/me' ||
+        normPath === '/economy/history' ||
+        normPath === '/economy/leaderboard' ||
+        normPath === '/economy/facts/random')
     ) {
       return true;
     }
@@ -45,7 +49,13 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
       (normPath === '/roblox/avatars' ||
         normPath === '/directory/lookup' ||
         normPath === '/site-applications' ||
-        /^\/site-applications\/[^/]+\/withdraw$/.test(normPath))
+        /^\/site-applications\/[^/]+\/withdraw$/.test(normPath) ||
+        normPath === '/economy/daily' ||
+        normPath === '/economy/help' ||
+        normPath === '/economy/transfer' ||
+        normPath === '/economy/settings' ||
+        normPath === '/economy/break' ||
+        /^\/economy\/accounts\/[^/]+\/status$/.test(normPath))
     ) {
       return true;
     }

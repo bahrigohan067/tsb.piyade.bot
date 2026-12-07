@@ -11,6 +11,7 @@ const privateRoomManager = require('../utils/privateRoomManager');
 const voiceStayManager = require('../utils/voiceStayManager');
 const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
+const { economyService } = require('../economy');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -125,6 +126,9 @@ module.exports = {
             });
             siteApplicationService.initForGuild(guild, client).catch((err) => {
               console.error('[SİTE BAŞVURU BAŞLATMA HATASI]:', err.message);
+            });
+            economyService.initForGuild(guild, client).catch((err) => {
+              console.error('[EKONOMİ BAŞLATMA HATASI]:', err.message);
             });
           }, 5000);
         } else {

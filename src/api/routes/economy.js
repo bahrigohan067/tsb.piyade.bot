@@ -1,0 +1,447 @@
+/**
+ * Pi_COİN Ekonomi Çekirdek REST API Rotaları (src/api/routes/economy.js)
+ *
+ * Erişim Politikası:
+ * - YALNIZCA site-service aktörü (Bearer + X-Actor-Type: site-service + X-Actor-Id: site).
+ *   Diğer aktör türlerine (discord, site-guest) 403 ACTOR_NOT_ALLOWED döner.
+ * - Hesap bazlı uçlarda X-Acting-Account: d:<discordId> | g:<memberId> zorunludur.
+ * - Tüm yazan (POST) uçlar Idempotency-Key başlığı ister (24 saat saklanır).
+ * - Hız sınırı (hesap başına): yazanlar dakikada 30, okuyanlar dakikada 120.
+ * - Gerçek paraya/Robux'a/dış varlığa çevirme, satın alma veya çekme ucu KESİNLİKLE YOKTUR.
+ */
+
+const express = require('express');
+const crypto = require('crypto');
+
+const economyConfig = require('../../../config/economy.config');
+const { ACTOR_TYPES, requireActorTypes } = require('../middleware/auth');
+const { createRateLimiter } = require('../middleware/rateLimiter');
+const { economyService: defaultEconomyService, parseAcct } = require('../../economy');
+
+// Testlerde izole ekonomi servisi enjekte edebilmek için yönlendirilebilir referans
+let activeEconomyService = defaultEconomyService;
+
+function setEconomyServiceForApi(service) {
+  activeEconomyService = service || defaultEconomyService;
+}
+
+// Hız sınırları (hesap başına: yazan 30/dk, okuyan 120/dk)
+const writeEconomyLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: economyConfig.API_RATE_LIMITS.WRITE_PER_MIN || 30,
+  code: 'RATE_LIMITED',
+  message: 'Çok fazla ekonomi yazma isteği gönderildi. Lütfen kısa süre sonra tekrar deneyin.',
+  keyGenerator: (req) => {
+    const acct = String(req.headers['x-acting-account'] || req.params?.acct || 'global').trim();
+    return `eco:write:${acct}`;
+  },
+});
+
+const readEconomyLimiter = createRateLimiter({
+  windowMs: 60 * 1000,
+  max: economyConfig.API_RATE_LIMITS.READ_PER_MIN || 120,
+  code: 'RATE_LIMITED',
+  message: 'Çok fazla ekonomi okuma isteği gönderildi. Lütfen kısa süre sonra tekrar deneyin.',
+  keyGenerator: (req) => {
+    const acct = String(req.headers['x-acting-account'] || 'public').trim();
+    return `eco:read:${acct}`;
+  },
+});
+
+// Aynı anda gelen çakışan Idempotency-Key tespiti ve gövde parmak izi doğrulaması
+const inFlightKeys = new Set();
+const keyFingerprints = new Map(); // idempotencyKey -> { fp, expiresAt }
+
+function resetEconomyApiState() {
+  if (typeof writeEconomyLimiter.reset === 'function') writeEconomyLimiter.reset();
+  if (typeof readEconomyLimiter.reset === 'function') readEconomyLimiter.reset();
+  inFlightKeys.clear();
+  keyFingerprints.clear();
+}
+
+/**
+ * Ekonomi hata kodlarını uygun HTTP durum koduna eşler.
+ */
+function mapErrorCodeToHttpStatus(code) {
+  switch (code) {
+    case 'ACCOUNT_NOT_ELIGIBLE':
+    case 'ACCOUNT_FROZEN':
+    case 'NEW_MEMBER':
+    case 'ON_BREAK':
+    case 'GAMES_ROLE_REQUIRED':
+      return 403;
+    case 'INSUFFICIENT_FUNDS':
+    case 'LIMIT_REACHED':
+    case 'LOSS_LIMIT_REACHED':
+    case 'DUPLICATE_REQUEST':
+      return 409;
+    case 'COOLDOWN':
+    case 'RATE_LIMITED':
+      return 429;
+    case 'ECONOMY_WRITE_LOCKED':
+      return 503;
+    case 'INVALID_AMOUNT':
+    case 'VALIDATION_ERROR':
+    default:
+      return 400;
+  }
+}
+
+/**
+ * Zorunlu sanal oyun parası bildirimini tüm API başarı yanıtlarına ekler (İlke 1).
+ */
+function withDisclaimer(payload, lang = 'tr') {
+  return {
+    ...payload,
+    currency: {
+      name: economyConfig.CURRENCY.NAME,
+      short: economyConfig.CURRENCY.SHORT,
+      emoji: economyConfig.CURRENCY.EMOJI,
+    },
+    disclaimer: lang === 'en' ? economyConfig.DISCLAIMERS.EN : economyConfig.DISCLAIMERS.TR,
+    disclaimers: {
+      tr: economyConfig.DISCLAIMERS.TR,
+      en: economyConfig.DISCLAIMERS.EN,
+    },
+  };
+}
+
+/**
+ * X-Acting-Account başlığını (d:<id> | g:<memberId>) doğrulayan middleware.
+ */
+function requireActingAccount(req, res, next) {
+  const raw = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
+  const parsed = parseAcct(raw);
+  if (!parsed) {
+    return res.status(400).json({
+      error: 'Geçerli bir "X-Acting-Account" başlığı zorunludur (d:<id> veya g:<memberId>).',
+      code: 'VALIDATION_ERROR',
+    });
+  }
+  req.actingAcct = parsed.acct;
+  req.actingParsed = parsed;
+  return next();
+}
+
+/**
+ * Yazan istekler için Idempotency-Key başlığını zorunlu kılar ve eşzamanlı/farklı gövde çakışmalarını yakalar.
+ */
+function requireIdempotencyKey(req, res, next) {
+  const rawKey = typeof req.headers['idempotency-key'] === 'string' ? req.headers['idempotency-key'].trim() : '';
+  if (!rawKey || rawKey.length > 128) {
+    return res.status(400).json({
+      error: 'Tüm yazan ekonomi isteklerinde geçerli bir "Idempotency-Key" başlığı zorunludur.',
+      code: 'VALIDATION_ERROR',
+    });
+  }
+
+  const scopedKey = `api:${req.actingAcct || req.params?.acct || 'sys'}:${rawKey}`;
+  const fp = crypto
+    .createHash('sha256')
+    .update(`${req.method}:${req.path}:${JSON.stringify(req.body || {})}`)
+    .digest('hex');
+
+  const now = Date.now();
+  const prevFp = keyFingerprints.get(scopedKey);
+  if (prevFp && prevFp.expiresAt > now && prevFp.fp !== fp) {
+    return res.status(409).json({
+      error: 'Aynı Idempotency-Key farklı bir istek içeriğiyle tekrar kullanılamaz.',
+      code: 'DUPLICATE_REQUEST',
+    });
+  }
+
+  if (inFlightKeys.has(scopedKey)) {
+    return res.status(409).json({
+      error: 'Bu Idempotency-Key ile eşzamanlı bir istek halen işleniyor.',
+      code: 'DUPLICATE_REQUEST',
+    });
+  }
+
+  inFlightKeys.add(scopedKey);
+  keyFingerprints.set(scopedKey, { fp, expiresAt: now + 24 * 3600 * 1000 });
+  req.idempotencyKey = scopedKey;
+
+  const cleanup = () => {
+    inFlightKeys.delete(scopedKey);
+  };
+  res.on('finish', cleanup);
+  res.on('close', cleanup);
+
+  return next();
+}
+
+const router = express.Router();
+
+// Tüm /api/economy uçları YALNIZCA site-service aktörüne açıktır (diğerleri -> 403 ACTOR_NOT_ALLOWED)
+router.use(requireActorTypes([ACTOR_TYPES.SITE_SERVICE]));
+
+/**
+ * GET /api/economy/me
+ * Cüzdan, net servet, kâr/zarar pencereleri, seri, nextDaily, limit/mola durumu, gizlilik.
+ */
+router.get('/me', requireActingAccount, readEconomyLimiter, async (req, res) => {
+  try {
+    const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+    const summary = await activeEconomyService.getBalanceSummary({
+      acct: req.actingAcct,
+      guild: req.guild,
+    });
+    if (!summary.ok) {
+      return res.status(mapErrorCodeToHttpStatus(summary.code)).json({
+        error: summary.error || 'Hesap özeti okunamadı.',
+        code: summary.code || 'VALIDATION_ERROR',
+      });
+    }
+    const { pnlRaw, ...cleanSummary } = summary;
+    void pnlRaw;
+    return res.json(withDisclaimer(cleanSummary, lang));
+  } catch {
+    return res.status(500).json({ error: 'Ekonomi özeti okunurken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/daily
+ */
+router.post('/daily', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeEconomyService.claimDaily({
+      acct: req.actingAcct,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Günlük ödül alınamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.nextDailyAt ? { nextDailyAt: result.nextDailyAt } : {}),
+      });
+    }
+    return res.json(withDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Günlük ödül işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/help
+ */
+router.post('/help', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeEconomyService.claimHelpPackage({
+      acct: req.actingAcct,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Yardım paketi alınamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.nextAvailableAt ? { nextAvailableAt: result.nextAvailableAt } : {}),
+      });
+    }
+    return res.json(withDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Yardım paketi işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/transfer  { to, amount }
+ */
+router.post('/transfer', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const toAcct = typeof req.body?.to === 'string' ? req.body.to.trim() : '';
+    const amount = req.body?.amount;
+
+    const result = await activeEconomyService.transfer({
+      fromAcct: req.actingAcct,
+      toAcct,
+      amount,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Transfer tamamlanamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.nextAvailableAt ? { nextAvailableAt: result.nextAvailableAt } : {}),
+      });
+    }
+    return res.json(withDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Transfer işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * GET /api/economy/history?cursor=&type=&limit=
+ */
+router.get('/history', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const cursor = req.query?.cursor ? String(req.query.cursor).trim() : null;
+  const type = req.query?.type ? String(req.query.type).trim() : null;
+  const limit = req.query?.limit ? Number(req.query.limit) : 15;
+
+  if (cursor !== null && !/^\d+$/.test(cursor)) {
+    return res.status(400).json({ error: 'Geçersiz cursor değeri.', code: 'VALIDATION_ERROR' });
+  }
+
+  const result = activeEconomyService.getHistory(req.actingAcct, { cursor, type, limit });
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Geçmiş okunamadı.',
+      code: result.code || 'VALIDATION_ERROR',
+    });
+  }
+  return res.json(withDisclaimer(result, lang));
+});
+
+/**
+ * GET /api/economy/leaderboard?scope=networth&period=week|month
+ */
+router.get('/leaderboard', readEconomyLimiter, (req, res) => {
+  const scope = String(req.query?.scope || 'networth').trim().toLowerCase();
+  const period = String(req.query?.period || 'week').trim().toLowerCase();
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+
+  if (scope !== 'networth') {
+    return res.status(400).json({
+      error: 'Yalnızca net servet (scope=networth) liderlik tablosu desteklenir.',
+      code: 'VALIDATION_ERROR',
+    });
+  }
+  if (period !== 'week' && period !== 'month') {
+    return res.status(400).json({
+      error: 'Geçersiz period parametresi (week veya month olmalıdır).',
+      code: 'VALIDATION_ERROR',
+    });
+  }
+
+  const result = activeEconomyService.getLeaderboard({
+    scope: 'networth',
+    period,
+    guild: req.guild,
+    lang,
+  });
+
+  return res.json(withDisclaimer(result, lang));
+});
+
+/**
+ * POST /api/economy/settings  { limit?, resetLimit?, privacyHidden? }
+ */
+router.post('/settings', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const hasLimit = req.body && Object.prototype.hasOwnProperty.call(req.body, 'limit');
+    const resetLimit = Boolean(req.body?.resetLimit);
+    const hasPrivacy = req.body && typeof req.body.privacyHidden === 'boolean';
+
+    if (!hasLimit && !resetLimit && !hasPrivacy) {
+      return res.status(400).json({
+        error: 'En az bir ayar alanı (limit, resetLimit veya privacyHidden) gönderilmelidir.',
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const result = await activeEconomyService.updateSettings({
+      acct: req.actingAcct,
+      limit: hasLimit ? req.body.limit : undefined,
+      resetLimit,
+      privacyHidden: hasPrivacy ? req.body.privacyHidden : undefined,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Ayarlar güncellenemedi.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+
+    return res.json(withDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Ayarlar işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/break  { hours }
+ */
+router.post('/break', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const hours = req.body?.hours;
+    const result = await activeEconomyService.takeBreak({
+      acct: req.actingAcct,
+      hours,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Mola başlatılamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.breakUntil ? { breakUntil: result.breakUntil } : {}),
+      });
+    }
+
+    return res.json(withDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Mola işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/accounts/:acct/status  { status: 'frozen'|'active'|'deleted', reason? }
+ * Yalnızca site-service (Google ve Discord üye yaşam döngüsü yönetimi için).
+ */
+router.post('/accounts/:acct/status', writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const targetAcct = decodeURIComponent(String(req.params?.acct || '')).trim();
+    const status = typeof req.body?.status === 'string' ? req.body.status.trim().toLowerCase() : '';
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : 'SITE_LIFECYCLE';
+
+    const result = await activeEconomyService.setAccountStatus({
+      acct: targetAcct,
+      status,
+      actorId: 'site-service',
+      reason,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Hesap durumu güncellenemedi.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+
+    return res.json(withDisclaimer(result, 'tr'));
+  } catch {
+    return res.status(500).json({ error: 'Hesap durumu işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * GET /api/economy/facts/random
+ */
+router.get('/facts/random', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const excludeId = typeof req.query?.excludeId === 'string' ? req.query.excludeId.trim() : null;
+  const fact = activeEconomyService.getRandomFactCard(lang, { excludeId });
+  return res.json(withDisclaimer({ ok: true, fact }, lang));
+});
+
+module.exports = router;
+module.exports.setEconomyServiceForApi = setEconomyServiceForApi;
+module.exports.resetEconomyApiState = resetEconomyApiState;
+module.exports.mapErrorCodeToHttpStatus = mapErrorCodeToHttpStatus;
