@@ -14,7 +14,8 @@
     "ai:probe": "node scripts/ai-probe.js",
     "eco:verify": "node scripts/eco-verify.js",
     "eco:simulate-core": "node scripts/eco-simulate-core.js",
-    "market:simulate": "node scripts/market-simulate.js"
+    "market:simulate": "node scripts/market-simulate.js",
+    "games:simulate": "node scripts/games-simulate.js"
   },
   "engines": {
     "node": ">=22.12.0"
