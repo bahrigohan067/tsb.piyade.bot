@@ -1,0 +1,62 @@
+[
+  {
+    "id": "fact_01",
+    "rarity": "common",
+    "tr": "Pi_COİN adı \"Piyade COİN\"den gelmiştir.",
+    "en": "The name Pi_COİN comes from \"Piyade COİN\"."
+  },
+  {
+    "id": "fact_02",
+    "rarity": "uncommon",
+    "tr": "Piyade'nin ilk adı \"ER:LC Piyadeleri\"ydi.",
+    "en": "Piyade's original name was \"ER:LC Piyadeleri\"."
+  },
+  {
+    "id": "fact_03",
+    "rarity": "rare",
+    "tr": "Bu sistemin kurucusu hepsini sıfır sermaye ile yaptı.",
+    "en": "The founder of this system built it all with zero capital."
+  },
+  {
+    "id": "fact_04",
+    "rarity": "common",
+    "tr": "Sunucumuzdaki bot düşünebiliyor (Piyade AI).",
+    "en": "The bot on our server can think (Piyade AI)."
+  },
+  {
+    "id": "fact_05",
+    "rarity": "uncommon",
+    "tr": "Piyade'nin logosu bir Bacon'dan alındı.",
+    "en": "Piyade's logo was inspired by a Bacon avatar."
+  },
+  {
+    "id": "fact_06",
+    "rarity": "rare",
+    "tr": "Kral tacı, ülkedeki en gelişmiş sunucunun göstergesidir.",
+    "en": "The royal crown represents the most advanced server in the country."
+  },
+  {
+    "id": "fact_07",
+    "rarity": "epic",
+    "tr": "Kurucunun dalı Railway'dir.",
+    "en": "The founder's branch is Railway."
+  },
+  {
+    "id": "fact_08",
+    "rarity": "common",
+    "tr": "Takımımız kendilerine çok güvenir.",
+    "en": "Our team has great confidence in themselves."
+  },
+  {
+    "id": "fact_09",
+    "rarity": "common",
+    "tr": "Burada havalar sıcak.",
+    "en": "The weather is hot around here."
+  },
+  {
+    "id": "fact_10",
+    "rarity": "common",
+    "tr": "Biz kalabalık bir aileyiz.",
+    "en": "We are a big family."
+  }
+]

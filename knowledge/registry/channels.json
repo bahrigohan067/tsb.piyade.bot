@@ -454,6 +454,38 @@
       "notes": { "tr": "", "en": "" }
     },
     {
+      "id": "1579253490583085076",
+      "fallbackName": "Borsa Haberleri",
+      "type": "text",
+      "category": "genel",
+      "audience": "public",
+      "summary": {
+        "tr": "Pi_COİN kurgusal borsasındaki piyasa haberleri, küresel olaylar ve devre kesici duyuruları bu kanalda paylaşılır.",
+        "en": "Fictional Pi_COİN exchange news, global market events, and circuit breaker alerts are posted here."
+      },
+      "features": {
+        "tr": [
+          "Kurgusal borsa haberleri, 3 aşamalı piyasa hikâyeleri ve küresel olaylar otomatik paylaşılır.",
+          "Yatırım tavsiyesi değildir; Pi_COİN sanal oyun parasıdır."
+        ],
+        "en": [
+          "Automatically posts fictional exchange headlines, story arcs, and global events.",
+          "Not investment advice; Pi_COİN is virtual game currency."
+        ]
+      },
+      "whenToUse": {
+        "tr": "Pi_COİN borsasındaki son haberleri ve küresel piyasa olaylarını Discord'dan takip etmek istediğinde.",
+        "en": "When you want to follow the latest fictional Pi_COİN exchange news and global events on Discord."
+      },
+      "keywords": {
+        "tr": ["borsa haber", "borsa haberleri", "piyasa haberi", "piyasa haberleri", "ekonomi haber", "kuresel olay", "küresel olay", "piyasa yoneticisi"],
+        "en": ["market news", "exchange news", "stock news", "economy news", "global market event"]
+      },
+      "relatedCommands": ["/borsa"],
+      "relatedPages": ["/borsa"],
+      "notes": { "tr": "", "en": "" }
+    },
+    {
       "id": "1559927197056241816",
       "fallbackName": "Salon 1",
       "type": "voice",

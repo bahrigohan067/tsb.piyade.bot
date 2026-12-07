@@ -9,6 +9,10 @@ const privateRoomManager = require('./src/utils/privateRoomManager');
 const voiceStayManager = require('./src/utils/voiceStayManager');
 const aiManager = require('./src/ai/aiManager');
 const siteApplicationService = require('./src/services/siteApplicationService');
+const { economyService } = require('./src/economy');
+const { marketService } = require('./src/economy/market');
+const { gamesService } = require('./src/economy/games');
+const { shutdownGamesUiTimers } = require('./src/economy/games/ui');
 
 /**
  * Discord Bot Intent listesini oluşturur.
@@ -192,6 +196,25 @@ if (require.main === module) {
       siteApplicationService.shutdown();
     } catch (err) {
       console.error('[KAPANIŞ HATASI] siteApplicationService.shutdown:', err.message);
+    }
+
+    try {
+      shutdownGamesUiTimers();
+      gamesService.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] gamesService.shutdown:', err.message);
+    }
+
+    try {
+      marketService.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] marketService.shutdown:', err.message);
+    }
+
+    try {
+      economyService.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] economyService.shutdown:', err.message);
     }
 
     try {

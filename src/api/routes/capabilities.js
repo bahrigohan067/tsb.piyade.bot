@@ -16,12 +16,25 @@ const config = require('../../../config');
 const gamesConfig = require('../../../games.config');
 const database = require('../../utils/database');
 const robloxService = require('../../services/roblox');
+const { economyService } = require('../../economy');
+const { marketService } = require('../../economy/market');
+const { gamesService } = require('../../economy/games');
 
 /**
  * Verilen Express isteğinin canlı client/guild/config bağlamına göre etkin özellikleri
  * ve kapalı olanların nedenlerini (disabledReasons) hesaplar.
  */
-async function evaluateCapabilities({ client, guild, cfg = config, db = database, games = gamesConfig, roblox = robloxService } = {}) {
+async function evaluateCapabilities({
+  client,
+  guild,
+  cfg = config,
+  db = database,
+  games = gamesConfig,
+  roblox = robloxService,
+  economy = economyService,
+  market = marketService,
+  chanceGames = gamesService,
+} = {}) {
   const features = [];
   const disabledReasons = {};
 
@@ -98,6 +111,35 @@ async function evaluateCapabilities({ client, guild, cfg = config, db = database
         features.push('site-applications');
       }
     }
+  }
+
+  // 7. economy-core (Pi_COİN çekirdek ekonomi sağlık denetimi)
+  if (economy && economy.store) {
+    if (economy.store.writeLocked) {
+      disabledReasons['economy-core'] = 'ECONOMY_WRITE_LOCKED';
+    } else {
+      features.push('economy-core');
+    }
+  } else {
+    disabledReasons['economy-core'] = 'ECONOMY_UNAVAILABLE';
+  }
+
+  // 8. economy-market (Pi_COİN kurgusal borsa sağlık denetimi)
+  if (market && market.engine && economy && !economy.store?.writeLocked) {
+    if (market.engine.paused) {
+      disabledReasons['economy-market'] = 'MARKET_PAUSED';
+    } else {
+      features.push('economy-market');
+    }
+  } else {
+    disabledReasons['economy-market'] = 'MARKET_UNAVAILABLE';
+  }
+
+  // 9. economy-games (Pi_COİN 8 şans oyunu sağlık denetimi)
+  if (chanceGames && economy && !economy.store?.writeLocked) {
+    features.push('economy-games');
+  } else {
+    disabledReasons['economy-games'] = 'GAMES_UNAVAILABLE';
   }
 
   return {

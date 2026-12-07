@@ -7,3 +7,4 @@ yarn-error.log*
 Thumbs.db
 data/database.backup-*.json
 data/database.legacy-*.json
+data/economy/

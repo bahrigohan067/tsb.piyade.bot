@@ -2,6 +2,7 @@ const { Events } = require('discord.js');
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
+const { economyService } = require('../economy');
 const statsRoutes = require('../api/routes/stats');
 const directoryRoutes = require('../api/routes/directory');
 
@@ -12,6 +13,7 @@ module.exports = {
     activityTracker.handleMemberRemove(member);
     privateRoomManager.handleMemberRemove(member).catch(() => {});
     aiManager.handleMemberRemove(member).catch(() => {});
+    economyService.handleMemberRemove(member).catch(() => {});
     if (typeof statsRoutes.clearMemberLookupCache === 'function') {
       statsRoutes.clearMemberLookupCache(memberId);
     }

@@ -36,7 +36,26 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         normPath === '/roblox/lookup' ||
         normPath === '/directory' ||
         normPath === '/site-applications' ||
-        /^\/site-applications\/[^/]+$/.test(normPath))
+        /^\/site-applications\/[^/]+$/.test(normPath) ||
+        normPath === '/economy/me' ||
+        normPath === '/economy/history' ||
+        normPath === '/economy/leaderboard' ||
+        normPath === '/economy/facts/random' ||
+        normPath === '/economy/markets' ||
+        /^\/economy\/markets\/[^/]+$/.test(normPath) ||
+        /^\/economy\/markets\/[^/]+\/candles$/.test(normPath) ||
+        normPath === '/economy/portfolio' ||
+        normPath === '/economy/orders' ||
+        normPath === '/economy/news' ||
+        normPath === '/economy/market/mood' ||
+        normPath === '/economy/equity' ||
+        normPath === '/economy/stream' ||
+        normPath === '/economy/games' ||
+        normPath === '/economy/games/sessions/active' ||
+        /^\/economy\/games\/sessions\/[^/]+\/state$/.test(normPath) ||
+        /^\/economy\/games\/[^/]+\/[^/]+\/proof$/.test(normPath) ||
+        normPath === '/economy/lottery' ||
+        normPath === '/economy/duels')
     ) {
       return true;
     }
@@ -45,8 +64,25 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
       (normPath === '/roblox/avatars' ||
         normPath === '/directory/lookup' ||
         normPath === '/site-applications' ||
-        /^\/site-applications\/[^/]+\/withdraw$/.test(normPath))
+        /^\/site-applications\/[^/]+\/withdraw$/.test(normPath) ||
+        normPath === '/economy/daily' ||
+        normPath === '/economy/help' ||
+        normPath === '/economy/transfer' ||
+        normPath === '/economy/settings' ||
+        normPath === '/economy/break' ||
+        /^\/economy\/accounts\/[^/]+\/status$/.test(normPath) ||
+        /^\/economy\/markets\/[^/]+\/(buy|sell)$/.test(normPath) ||
+        normPath === '/economy/orders' ||
+        /^\/economy\/games\/[^/]+\/start$/.test(normPath) ||
+        /^\/economy\/games\/sessions\/[^/]+\/action$/.test(normPath) ||
+        normPath === '/economy/lottery/tickets' ||
+        normPath === '/economy/duels' ||
+        /^\/economy\/duels\/[^/]+\/(accept|decline|cancel)$/.test(normPath) ||
+        normPath === '/economy/wheel/free')
     ) {
+      return true;
+    }
+    if (m === 'DELETE' && /^\/economy\/orders\/[^/]+$/.test(normPath)) {
       return true;
     }
     if ((m === 'PUT' || m === 'DELETE') && /^\/roblox\/site-claims\/[^/]+$/.test(normPath)) {

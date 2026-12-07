@@ -44,6 +44,9 @@ const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
+const { isEconomyCustomId, handleEconomyButton } = require('../economy/ui');
+const { isMarketCustomId, handleMarketButton, handleMarketSelectMenu } = require('../economy/market/ui');
+const { isGamesCustomId, handleGamesButton } = require('../economy/games/ui');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -809,6 +812,21 @@ module.exports = {
         if (siteApplicationService.isSiteApplicationCustomId(interaction.customId)) {
           return siteApplicationService.handleButton(interaction);
         }
+
+        // [N] Pİ_COİN EKONOMİ BUTONLARI (eco_tr_*, eco_brk_*, eco_hist:*, eco_fact:*, eco_adm_*)
+        if (isEconomyCustomId(interaction.customId)) {
+          return handleEconomyButton(interaction);
+        }
+
+        // [O] Pİ_COİN BORSA BUTONLARI (mkt_list:*, mkt_buy_ok:*, mkt_sell_ok:*, mkt_cancel:*)
+        if (isMarketCustomId(interaction.customId)) {
+          return handleMarketButton(interaction);
+        }
+
+        // [P] Pİ_COİN ŞANS OYUNLARI BUTONLARI (gam_bj:*, gam_mn:*, gam_rk:*, gam_du:*, gam_re:*, gam_brk:*)
+        if (isGamesCustomId(interaction.customId)) {
+          return handleGamesButton(interaction);
+        }
       }
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
@@ -816,6 +834,11 @@ module.exports = {
         // Özel Oda seçme menüsü: pr_pick:<userId>
         if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
           return privateRoomManager.handleSelectMenu(interaction);
+        }
+
+        // Pi_COİN Borsa sektör/risk filtresi menüsü: mkt_sec:<userId>
+        if (isMarketCustomId(interaction.customId)) {
+          return handleMarketSelectMenu(interaction);
         }
 
         // Yeni cinsiyet seçim menüsü: reg_gender:<mask>:<dil>

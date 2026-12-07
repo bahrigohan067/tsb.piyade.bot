@@ -213,6 +213,10 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/oyun` (`/game`) | Herkes | Mobil oyuncular için 4 butonla anlık oyun aktiflik rolü verir/alır (ephemeral, ses aktarmaz, her gün 00:00 TR saatinde alınır). |
 | `/ses-aktarma` (`/voice-transfer`) | Sadece Developer | Oyuna göre otomatik ses aktarmayı ve Salon 1'e dönüşü tüm sunucu için açar/kapatır/gösterir; Salon 1 durum adını eşitler. |
 | `/ai` | Sadece Developer | Piyade AI yönetimi: durum/sayaçlar, genel aç/kapat, görsel üretimi aç/kapat, geçici/süresiz yasaklama ve bilgi tabanı yenileme. |
+| `/pi` (`/pi`) | Kayıtlı Üyeler | Pi_COİN sanal ekonomisi: `bakiye` (Components V2), `gunluk`, `yardim`, `gonder`, `siralama`, `gecmis`, `limit`, `mola`, `gizlilik`, `bilgi`, `yardim-menu`. |
+| `/borsa` (`/market`) | Kayıtlı Üyeler | Pi_COİN kurgusal borsa: `liste`, `bilgi`, `al`, `sat`, `portfoy`, `emir`, `emirlerim`, `haber`, `grafik`, `hava` (TR/EN otomatik tamamlama, iki adımlı onay). |
+| `/sans` (`/games`) | Kayıtlı Üyeler | Pi_COİN 8 şans oyunu (kanıtlanabilir adil HMAC-SHA256): `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `bilgi`, `dogrula`. |
+| `/ekonomi` (`/economy`) | Sadece Developer | Pi_COİN denetim ve yönetimi: `durum` (Emanet/Escrow ve anonim 7 günlük RTP tablosu dahil), `kullanici` (dondur/aç), `bakiye-duzelt` (iki adımlı onay), `gecmis`, `rapor`, `sifirla-mola`, `yedek-al` ve `piyasa` (`durum`, `duraklat`, `devam`, `olay-tetikle`, `varlik-ekle`, `varlik-kaldir`, `varlik-ayar`, `sezon-kapat`). |
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
@@ -236,8 +240,8 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
 * **Aktör Türleri (`X-Actor-Type` + `X-Actor-Id`, tüm uçlarda `Authorization: Bearer <API_SECRET>` zorunlu):**
   - `discord` *(varsayılan)*: Mevcut Discord üyesi aktör davranışı.
   - `site-guest`: `X-Actor-Id` değeri `"g_" + 32 hex` (site tarafından tek yönlü özetlenmiş misafir kimliği) olmalıdır. Yalnızca `GET /api/capabilities`, `GET /api/games` ve `GET /api/roblox/lookup` (aktör başına **10/dk**) uçlarına erişir; diğer her uçta `403 ACTOR_NOT_ALLOWED` döner.
-  - `site-service`: `X-Actor-Id: site` olmalıdır (genel **120/dk**; site başvuru yazma uçları **30/dk**, sorgu uçları **120/dk**). Yalnızca `GET /api/capabilities`, `GET /api/games`, `GET /api/roblox/lookup`, `POST /api/roblox/avatars`, `PUT/DELETE /api/roblox/site-claims/:robloxId`, `GET /api/directory`, `POST /api/directory/lookup`, `POST /api/site-applications`, `GET /api/site-applications`, `GET /api/site-applications/:id` ve `POST /api/site-applications/:id/withdraw` uçlarına erişir; diğer her uçta `403 ACTOR_NOT_ALLOWED` döner.
-* **`GET /api/capabilities`**: Yetenek bildirimi ucu (`discord`, `site-guest`, `site-service`; `Cache-Control: private, max-age=30`). `{ version, features, disabledReasons, time }` döndürür. `features` yalnızca o an gerçekten çalışan yetenekleri (`games`, `roblox-lookup`, `roblox-avatars`, `roblox-site-claims`, `directory`, `site-applications`) içerir; yetkili kanalı, bot yetkisi veya veritabanı eksikliği yüzünden kapalı bir özellik varsa `features` listesine eklenmez ve nedeni `disabledReasons` içinde verilir.
+  - `site-service`: `X-Actor-Id: site` olmalıdır (genel **120/dk**; site başvuru yazma uçları **30/dk**, sorgu uçları **120/dk**; ekonomi hesap başına yazma **30/dk**, okuma **120/dk**). Yalnızca `GET /api/capabilities`, `GET /api/games`, `GET /api/roblox/lookup`, `POST /api/roblox/avatars`, `PUT/DELETE /api/roblox/site-claims/:robloxId`, `GET /api/directory`, `POST /api/directory/lookup`, `/api/site-applications*` ve `/api/economy/*` uçlarına erişir; diğer her uçta `403 ACTOR_NOT_ALLOWED` döner.
+* **`GET /api/capabilities`**: Yetenek bildirimi ucu (`discord`, `site-guest`, `site-service`; `Cache-Control: private, max-age=30`). `{ version, features, disabledReasons, time }` döndürür. `features` yalnızca o an gerçekten çalışan yetenekleri (`games`, `roblox-lookup`, `roblox-avatars`, `roblox-site-claims`, `directory`, `site-applications`, `economy-core`, `economy-market`, `economy-games`) içerir; yetkili kanalı, bot yetkisi, veritabanı veya ekonomi yazma kilidi yüzünden kapalı bir özellik varsa `features` listesine eklenmez ve nedeni `disabledReasons` içinde verilir.
 * **`GET /api/games`**: Web kayıt formu için etkin oyunları (`id`, `emoji`, `name`, `buttonLabel`, `usernameLabel`, `usernamePlaceholder`, `validate`, `verifier`) döndürür (`roleId` döndürülmez). `discord`, `site-guest` ve `site-service` erişebilir.
 * **`GET /api/roblox/lookup?query=...(&ignoreOwnerRef=m_xxx)`**: Aktör doğrulamalı (`discord`/`site-guest`: 10/dk, `site-service`: 120/dk) canlı Roblox profil ön izleme ve çakışma kontrolü sunar (`status`: `FOUND` | `NOT_FOUND` | `BANNED` | `TEMPORARY_ERROR`). `alreadyRegistered` hem Discord kayıtlarını hem `siteRobloxClaims` sahiplenmelerini kapsar; `ignoreOwnerRef` yalnızca `site-service` aktöründe geçerlidir (başka üyenin kimliği asla sızdırılmaz).
 * **`POST /api/roblox/avatars`**: Yalnızca `site-service`. Gövde `{ ids: [en çok 100 robloxId] }` → `{ [id]: url | null }` (6 saat bellek önbellekli, yalnızca `https://*.rbxcdn.com` doğrulanmış küçük resim URL'leri).
@@ -268,6 +272,211 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
   - **Arama ve Sayfalama:** `query` (en çok 40 karakter, Türkçe/İngilizce harf duyarsız `displayName` + `robloxUsername`), `limit` (varsayılan `30`, en çok `50`), alfabetik sıra, kararlı keyset `cursor` (`{ items, nextCursor, hasMore, total }`), `excludeSelf=1` aktörü çıkarır.
 * **`POST /api/directory/lookup`**: Gövde `{ ids: [en çok 100 Discord ID], includeGames?: boolean }`. Aynı 7 alanla yalnızca verilen ID'ler içindeki kayıtlı ve sunucuda mevcut insan üyeleri **istek sırasıyla** döndürür (kayıtsız/bot/ayrılanlar atlanır; geçersiz/uzun girdide `400 { error, code }`). `includeGames: true` yalnızca `site-service` aktöründe her öğeye `games: [{ id, username }]` ekler (eski kayıtlarda `robloxUsername` okuma sırasında dönüştürülür); diğer aktörlerde bu alan asla dönmez.
 * Diğer uç noktalar: `GET /api/member/:id/roles`, `POST /api/feedback`, `POST /api/admin/warn`, `POST /api/admin/warn/:id/evidence`.
+
+---
+
+## 🪙 Pi_COİN Sanal Ekonomi Çekirdeği
+
+> **ÖNEMLİ — GERÇEK PARA YOK:** Pi_COİN sanal oyun parasıdır; gerçek değeri yoktur, gerçek kripto para değildir ve **"Pi Network" kripto parasıyla hiçbir ilişkisi yoktur**. Gerçek para, Robux, hesap veya dış varlığa çevirme, satın alma ya da çekme özelliği **kesinlikle yoktur**.
+
+### 1. Temel İlkeler ve Muhasebe Değişmezleri
+- **Tam Sayı / BigInt Para:** Tüm bakiye ve tutarlar `BigInt` tam sayıdır (JSON dosyalarında ve API'de dize olarak saklanır; kayan nokta yoktur). Ücret ve ödemeler her zaman **aşağı** yuvarlanır, kalan kuruş Merkez Kasası'na (`sys:treasury`) gider.
+- **Değişmez Çift Taraflı Defter (`src/economy/store/fileStore.js`):** Her bakiye değişimi önce yalnızca ekleme yapılan (append-only) `${VOLUME}/economy/ledger-YYYY-MM.jsonl` dosyasına yazılır (`from`, `to`, `amount`, `seq`, `ts`, `type`, içeriksiz `meta`), sonra bellek durumu güncellenir.
+- **Zorunlu 3 Değişmez:**
+  1. Hiçbir kullanıcı hesabı ve Emanet (`sys:escrow`) bakiyesi negatif olamaz (Merkez Kasası `sys:treasury` yalnızca borsa satış ödemeleri, haftalık temettü ve şans oyunu kazanç ödemelerinde eksiye geçebilir; bu değer `/ekonomi durum` ekranında **"Piyasa Dengesi"** olarak izlenir).
+  2. Her zaman `Σ(tüm kullanıcı hesapları + Merkez Kasası + Emanet + silinenler + yakılan) = Σ(mint)` sağlanır.
+  3. Defter sıra numarası (`seq`) kesintisiz `+1` artar.
+- **Eşzamanlılık ve İdempotensi:** Hesap başına sıralı promise kuyruğu kilidi (iki hesapta alfabetik sıra → deadlock imkânsız) ve 24 saatlik `Idempotency-Key` koruması (aynı anahtar aynı sonucu döner; farklı gövde `409 DUPLICATE_REQUEST`).
+- **Gizlilik ve Hesap Silme:** Defterde serbest kullanıcı metni yoktur; konsola kullanıcı kimliği veya tutar yazılmaz (yalnızca kimliksiz sayaçlar). Üye sunucudan ayrıldığında veya Google site hesabı silindiğinde bakiye `account.delete.burn` ile yakılır, kişisel veriler silinir ve defter satırları `"deleted"` olarak anonimleştirilir.
+
+### 2. Yapılandırma Özeti (`config/economy.config.js`)
+
+| Ayar | Varsayılan | Açıklama |
+|---|---|---|
+| `CURRENCY` | `Pi_COİN` / `Pi` / `🪙` | Para birimi adı, kısa kodu ve simgesi |
+| `START_BALANCE` | `5.000` | İlk kullanımda tembel açılan hesap başlangıç bakiyesi (`faucet.start`) |
+| `DAILY_BASE` / `STREAK_BONUS` / `MAX` | `1.000` / `100` / `1.000` | `Europe/Istanbul` günlük ödül + 10 güne kadar seri bonusu (`STREAK_GRACE_HOURS: 36`) |
+| `FAUCET_DAILY_CAP` | `5.000.000` | Sunucu geneli günlük toplam faucet dağıtım sınırı |
+| `HELP_PACKAGE` | `<200` → `500` / `24 sa` | Net serveti düşük üyelere 24 saatte bir yardım paketi |
+| `TRANSFER` | Min `10`, `%5` (min `1`), Günlük `5.000`, Çift net `10.000`, Bekleme `60 sn` | Yeni üye (`<24 sa`) transfer yapamaz (`0`); `>1.000` iki adımlı onay; `>10.000` / şüpheli kalıp izleme uyarısı |
+| `COMMAND_CHANNEL_IDS` | `['1559316204030533722']` | `/pi gunluk`, `gonder`, `siralama` yalnızca burada; diğerleri her yerde ephemeral |
+| `RESPONSIBLE` | Kayıp limiti `10.000`, Artış `+24 sa`, Mola `[1,24,168,720] sa`, Hatırlatma `45 dk` | Yeni üye bahis üst sınırı `100`, isteğe bağlı `GAMES_REQUIRE_ROLE_ID` rol kapısı |
+| `LEADERBOARD` | İlk `10`, gizlilik destekli, yetkililer ödülden hariç | Yalnızca net servet sıralaması (haftalık/aylık); kumar kazancı sıralaması YOK |
+| `RETENTION` / Yedek | Defter `12 ay`, Yedek `7 gün`, PnL `400 gün` | 12 aydan eski defterler kimliksiz özet dosyasına sıkıştırılır; `accounts.json` atomik + `.bak` |
+
+### 3. Sorumlu Oyun Altyapısı (`src/economy/responsible.js`)
+- **Günlük Kayıp Limiti (`/pi limit`):** Azaltma **anında** geçerlidir; artırma güvenlik gereği **24 saat sonra** yürürlüğe girer. Limit dolunca şans oyunları gece `00:00 (Europe/Istanbul)` saatine kadar kilitlenir (borsa ve cüzdan etkilenmez).
+- **Geri Alınamaz Mola (`/pi mola`):** `1 sa`, `24 sa`, `7 gün` veya `30 gün`. Başlatılınca kısaltılamaz veya geri alınamaz (yalnızca acil hata kurtarma için Developer `/ekonomi sifirla-mola` ile kaldırır ve `admin.break.reset` deftere işlenir).
+- **Oturum Hatırlatma:** Aralarında 10 dakikadan az boşluk olan oyunlar tek oturum sayılır; 45 dakika dolunca tek seferlik nazik mola hatırlatması döner.
+
+### 4. REST API Uçları (`/api/economy/*`)
+Yalnızca `site-service` aktörüne (`Bearer + X-Actor-Type: site-service + X-Actor-Id: site`) açıktır (diğer aktörlere `403 ACTOR_NOT_ALLOWED`). Kullanıcı işlemlerinde `X-Acting-Account: d:<id> | g:<memberId>`, tüm yazan (`POST`) uçlarda `Idempotency-Key` zorunludur. Hız sınırı hesap başına yazan **30/dk**, okuyan **120/dk**'dır.
+- `GET /api/economy/me` — Cüzdan, net servet, kâr/zarar pencereleri (`today`, `week7`, `total`; transferler K/Z dışı), seri, `nextDailyAt`, limit/mola, gizlilik.
+- `POST /api/economy/daily`, `POST /api/economy/help`, `POST /api/economy/transfer` (`{ to, amount }`)
+- `GET /api/economy/history?cursor=&type=&limit=`, `GET /api/economy/leaderboard?scope=networth&period=week|month`, `GET /api/economy/facts/random`
+- `POST /api/economy/settings` (`{ limit?, resetLimit?, privacyHidden? }`), `POST /api/economy/break` (`{ hours }`)
+- `POST /api/economy/accounts/:acct/status` (`{ status: "frozen"|"active"|"deleted", reason? }`) — Google/Discord yaşam döngüsü yönetimi.
+
+### 5. Doğrulama ve Simülasyon Araçları
+- `npm run eco:verify` (`scripts/eco-verify.js`): Tüm defteri en baştan yeniden oynatır, `accounts.json` anlık görüntüsüyle karşılaştırır ve 3 değişmezi denetler (tutarsızlıkta yazma kilidi uyarısı verir).
+- `npm run eco:simulate-core` (`scripts/eco-simulate-core.js`): 200 sahte hesap ve 90 simüle gün boyunca günlük ödül, transfer, yardım paketi, limit, hesap silme ve rastgele çökme noktalarında (snapshot yazılmadan yeniden başlatma) toparlama kanıtını çalıştırır.
+
+---
+
+## 📈 Pi_COİN Kurgusal Borsa Sistemi (2. Parça)
+
+> **ÖNEMLİ — KURGUSAL OYUN PİYASASI:** Kurgusal oyun piyasasıdır; yatırım tavsiyesi değildir; Pi_COİN'in gerçek değeri yoktur. Gerçek şirket, marka, borsa kodu veya ürün adı kullanılmaz; tüm varlıklar Piyade temalıdır.
+
+### 1. 24 Kurgusal Varlık Kataloğu (`src/economy/market/assets.js`)
+Gerçek borsalarla (NYSE/NASDAQ/BIST/kripto — ör. `BLK`, `RKT`, `EVR`, `BKN`, `ALT`, `KAS`, `SLN`, `PTL`, `P10`, `RYL`, `TAJ`) kod çakışmasını önlemek için tüm 24 varlık benzersiz **4 karakterli** Piyade kodlarıyla tanımlanır. İlk 3 varlık (`PYDH`, `TACM`, `BCNG`) listelerin en üstüne sabitlenmiştir:
+
+| Kod | Ad (TR) | Sektör | Tier | Başlangıç | Günlük Oynaklık | Özel Davranış / Temettü |
+|---|---|---|---:|---:|---:|---|
+| **`PYDH`** 📌 | Piyade Holding | Holding | 1 | 100 Pi | %3,0 | Haftalık %0,40 temettü + **Sunucu Etkinlik Endeksi** (`±%1,5/gün`) |
+| **`TACM`** 📌 | Taç Madencilik ve Kuyumculuk | Değerli Maden | 1 | 250 Pi | %2,5 | Haftalık %0,20 temettü + **Negatif Beta (-0,35) Güvenli Liman** |
+| **`BCNG`** 📌 | Bacon Gıda ve Lojistik | Gıda & Lojistik | 1 | 80 Pi | %4,0 | Haftalık %0,25 temettü + Haber duyarlı |
+| `RYLB` | Rayline Bulut Sistemleri | Teknoloji | 2 | 150 Pi | %6,0 | Teknoloji ivmesi |
+| `SCKE` | Sıcak Enerji ve Güneş A.Ş. | Enerji | 2 | 95 Pi | %4,5 | Haftalık %0,20 temettü + 30 günlük mevsimsel dalga |
+| `KASS` | Kasa Güvenlik ve Sigorta | Sigorta | 2 | 120 Pi | %3,0 | Haftalık %0,30 temettü |
+| `ZRHS` | Zırhlı Savunma Sanayi | Savunma | 2 | 180 Pi | %5,0 | Haftalık %0,15 temettü |
+| `BLKP` | Blok Yapı ve İnşaat | İnşaat | 2 | 75 Pi | %5,5 | Haftalık %0,15 temettü |
+| `NSNO` | Nişancı Optik ve Teknoloji | Tüketici Teknolojisi | 2 | 110 Pi | %6,5 | — |
+| `SLNM` | Salon Medya ve Yayın | Medya | 2 | 65 Pi | %5,0 | Haftalık %0,10 temettü |
+| `KRYH` | KuryeHız Lojistik | Lojistik | 2 | 70 Pi | %5,0 | — |
+| `CAYB` | Çay Bahçeleri Gıda | Gıda (Defansif) | 2 | 55 Pi | %2,5 | Haftalık %0,35 temettü |
+| `DNCH` | Dinç Havayolları | Ulaşım | 2 | 90 Pi | %6,0 | — |
+| `LGSP` | Lig Spor Kulüpleri | Spor | 2 | 60 Pi | %7,0 | — |
+| `PXLF` | Piksel Oyun ve Dijital | Dijital Varlık | 3 | 40 Pi | %12,0 | — |
+| `MEMK` | Meme Koin Piyade | Topluluk & Viral | 3 | 12 Pi | %18,0 | Viral dalga döngüsü |
+| `RKTG` | Roket Girişim | Girişim | 3 | 30 Pi | %15,0 | Nadir büyük sıçrama (moonshot) |
+| `KPKT` | Köpük Teknoloji | Deneysel Teknoloji | 3 | 45 Pi | %16,0 | **Balon döngüsü** (şişme → sert patlama → sakinleşme) |
+| `EJDE` | Ejder Eğlence Stüdyoları | Eğlence | 3 | 35 Pi | %11,0 | — |
+| `ALTF` | Altın Fırtına Emtia | Emtia | 3 | 50 Pi | %10,0 | — |
+| `PTLC` | Patlak Cips Atıştırmalık | Gıda & Viral | 3 | 20 Pi | %14,0 | — |
+| `P10X` | Piyade 10 Endeks Fonu | Endeks Fonu | 1 | 100 Pi | %3,0 | İlk 10 varlıktan günlük yeniden dengelenen endeks |
+| `EVRN` | Evrensel Piyade Fonu | Endeks Fonu | 1 | 100 Pi | %2,5 | Tüm 21 hisse/emtia varlığının bileşik endeksi |
+| `HZBN` | Piyade Hazine Bonosu | Tahvil | 1 | 100 Pi | %0,3 | Günlük +%0,15 sabit tahakkuk + faiz olayı adımı |
+
+* **Yeni Varlık Ekleme:** Kod tarafında `src/economy/market/assets.js` içindeki `DEFAULT_ASSETS` dizisine tek bir kayıt eklemek yeterlidir; çalışma zamanında ise Developer `/ekonomi piyasa varlik-ekle` komutuyla yeni varlık ekleyebilir.
+
+### 2. Fiyat Motoru Nasıl Çalışır? (Sade Türkçe)
+- **Kriptografik Rastgelelik (`src/economy/market/rng.js`):** Borsa kodunda `Math.random` **hiç kullanılmaz**. Tüm fiyat adımları, haber seçimleri ve olaylar Node.js'in kriptografik güvenli `crypto.randomBytes` / `crypto.randomInt` kaynağıyla üretilir.
+- **Tam Sayı Birimler ve Orantılı Sahiplik (`src/economy/market/math.js`):**
+  - Fiyatlar **mili-Pi** tam sayısı (`1 Pi = 1.000 mili`), pozisyonlar **mikro-adet** tam sayısı (`1 adet = 1.000.000 mikro`) olarak `BigInt` ile tutulur.
+  - Güncel değer `floor(mikroAdet × fiyatMili / 10⁹) Pi` olarak hesaplanır; yatırılan tutar `A`, fiyat `P` iken adet `A / P` olduğundan fiyat ikiye katlanınca pozisyon değeri de ikiye katlanır, yarıya inince yarıya iner ve istenen anda satılabilir.
+- **Adil Uzun Vadeli Denge (Martingale):** Fiyatlar piyasa rejimi (`euphoria`/`normal`/`concern`/`panic`), varlık rejimi (`bull`/`bear`/`sideways`/`turbulent` — uzun vadede simetrik 0 yön), GARCH(1,1) oynaklık kümelenmesi, piyasa + sektör + varlık korelasyonu ve kompanze sıçramalarla her **15 saniyede** bir ilerler. Komisyon öncesi beklenen getiri uzun vadede `0`'a yakınsar (hiçbir varlık sonsuza dek tek yöne uçmaz veya 30 gün sıkışmaz; başlangıç fiyatının `%5`'i tabandır).
+- **Devre Kesici:** Tek adımda fiyat en fazla `±%6` değişir; 15 dakikada `±%20` aşılırsa o varlık **2 dakika** işleme kapatılır (`halt`) ve duyurulur.
+- **Sunucu Etkinlik Endeksi (`PYDH`):** Sunucunun son 24 saatlik kimliksiz toplu çevrimiçi + ses hareketliliği yalnızca `PYDH` temel değerine günde en çok `±%1,5` yumuşak etki eder (kişisel veri kullanılmaz).
+- **Korku–Açgözlülük Piyasa Havası (0–100):** 24 saatlik yükselen/düşen oranı, ortalama getiri ve oynaklıktan hesaplanır; `/borsa hava` ve `GET /api/economy/market/mood` üzerinden herkese açık sunulur.
+- **Gerçek Mumlar (Sahte Geçmiş Yok):** `1m`, `5m`, `15m`, `1h`, `1d` mumları yalnızca gerçek adımlardan oluşur; botun ilk kurulumunda sahte 7 günlük mum üretilmez (yeterli veri birikene kadar API `historyBuilding: true` döndürür). Bot kapalı kaldığı süre için sahte boşluk üretmez (`CATCHUP_ON_RESTART: false`).
+
+### 3. Haber & Olay Kütüphanesi Nasıl Genişletilir?
+- Tüm içerikler iki dilli (TR/EN) olarak `src/economy/market/newsLibrary.js` dosyasındadır:
+  - **`NEWS_TEMPLATES` (132 şablon):** Makro, sektör, şirket, teknoloji ve dedikodu başlıkları (`{name}`, `{code}`, `{sector}` yer tutucuları).
+  - **`STORY_ARCS` (42 üç aşamalı hikâye dizisi):** Başlangıç → gelişme → kapanış şeklinde saatler içinde ilerleyen olay örgüleri.
+  - **`GLOBAL_EVENTS` (14 küresel olay):** Coşku Dalgası, Panik Günü, Faiz İndirimi, Faiz Artışı vb.
+  - **`COMPANY_STORIES` (18 Piyade lore hikâyesi):** Varlıklara özel topluluk hikâyeleri.
+- Aynı şablon+varlık 6 saat boyunca tekrarlanmaz, saatte en çok `10` haber çıkar. Öncü haberlerin `%65`'i (`NEWS_ACCURACY`) yayın **sonrasında** 10–60 dakika içinde ilgili yönde yumuşak sürüklenme uygular (yayından önce fiyat sızıntısı yoktur).
+- Developer'ın `/ekonomi piyasa olay-tetikle` ile başlattığı olaylar herkese **5 dakika önceden** duyurulur ve denetim kaydına işlenir. Haber kanalına giden tüm embed'ler etiket/bağlantı temizliğinden geçer ve *"Piyasa Yöneticisi 🤖"* imzası taşır.
+
+### 4. Yapılandırma Özeti (`config/market.config.js`)
+
+| Ayar | Varsayılan | Açıklama |
+|---|---|---|
+| `TICK_SEC` | `15` | Fiyat motoru adım aralığı (saniye) |
+| `CANDLE_TIMEFRAMES` | `1m, 5m, 15m, 1h, 1d` | Tutulan mum periyotları (saklama: `3g / 14g / 30g / 180g / sonsuz`) |
+| `FEE` | `%0,5` (min `1 Pi`) | Alım ve satım işlem komisyonu (Kasaya aktarılır) |
+| `TAX_PROFIT_PCT` | `%2` | Yalnızca satışta gerçekleşen pozitif kârdan alınan oyun vergisi |
+| `MIN_TRADE` | `10 Pi` | En küçük alım/satım/emir tutarı |
+| `MAX_POSITION` | `50.000 Pi` / Net servetin `%60`'ı / Tier 3'te `%25`'i | Tek varlıkta pozisyon yoğunlaşma sınırları |
+| `TRADE_COOLDOWN_SEC` | `10` | Aynı hesap için alım/satım arası bekleme süresi |
+| `CIRCUIT` | Tick `±%6`, 15 dk `±%20` → `2 dk` durdurma | Otomatik devre kesici eşikleri |
+| `ORDERS` | Hesap başı en çok `10`, TTL `7 gün` | `limit_buy`, `limit_sell`, `stop_loss`, `take_profit` (bakiye koyarken kilitlenmez) |
+| `NEWS_CHANNEL_ID` | `'1579253490583085076'` (env: `MARKET_NEWS_CHANNEL_ID`) | Kurgusal borsa haber ve küresel olay embed'lerinin gönderildiği Discord kanalı (env ile değiştirilebilir veya boş bırakılarak kapatılabilir) |
+| `NEWS_MAX_PER_HOUR` / `NEWS_ACCURACY` | `10` / `0.65` | Saatlik haber üst sınırı ve yayın sonrası yön tutarlılığı |
+| `EVENT_ANNOUNCE_DELAY_MIN` | `5` | Manuel Developer olayları için zorunlu ön duyuru süresi |
+| `DIVIDEND_SCHEDULE` | Pazar `20:00 Europe/Istanbul` | Haftalık otomatik temettü dağıtım zamanı (`dividend` defter kaydı) |
+| `CATCHUP_ON_RESTART` / `MARKET_IMPACT_ENABLED` | `false` / `false` | Kapalı kalınan sürede boşluk doldurma yok; kullanıcı işlemleri fiyatı manipüle edemez |
+
+### 5. REST API ve Canlı SSE Akışı (`/api/economy/*`)
+Tüm borsa uçları yalnızca `site-service` aktörüne açıktır (diğer aktörlere `403 ACTOR_NOT_ALLOWED`); yazan uçlarda `X-Acting-Account` ve `Idempotency-Key` zorunludur. Motorun gizli iç durumu (temel değer `F`, rejim, balon evresi, planlı olay) hiçbir uçtan dönmez.
+- `GET /api/economy/markets` — 24 varlık listesi, güncel fiyat (mili-Pi), 24s değişim/yüksek/düşük/hacim, 48 noktalı sparkline, durum (`open`/`halted`/`paused`).
+- `GET /api/economy/markets/:code` — Varlık detayı, 7g değişim, hikâye (`lore`), temettü bilgisi, son 5 ilgili haber.
+- `GET /api/economy/markets/:code/candles?tf=1m|5m|15m|1h|1d&limit=` — Gerçek mumlar (`historyBuilding` bayrağı, `ETag` / `If-None-Match` → `304 Not Modified`).
+- `POST /api/economy/market/buy` (`{ code, amountPi }`) ve `POST /api/economy/market/sell` (`{ code, pct | unitsMicro }`)
+- `GET /api/economy/portfolio` — Pozisyonlar, ortalama maliyet, gerçekleşmemiş K/Z, toplam değer.
+- `GET /api/economy/orders`, `POST /api/economy/orders` (`{ code, type, triggerPriceMilli, amountPi?, pct? }`), `DELETE /api/economy/orders/:id`
+- `GET /api/economy/news?limit=&cursor=`, `GET /api/economy/market/mood`, `GET /api/economy/equity?days=30` (saatlik/günlük net servet eğrisi, en çok 90 gün).
+- **`GET /api/economy/stream` (SSE Canlı Akış):** `Content-Type: text/event-stream`, sıkıştırmasız ve `X-Accel-Buffering: no`, 15 saniyede bir `: heartbeat` yorumu ve `Last-Event-ID` ile kaçan son olayları (200 olay halkası) yeniden oynatma desteği. Yayınlanan olaylar: `tick`, `candle`, `news`, `event`, `halt`, `resume`, `fill` (ilgili `acct` alanıyla), `wallet` (`acct` alanıyla), `mood`.
+
+### 6. Doğrulama ve 365 Günlük Simülasyon Sonuçları (`npm run market:simulate`)
+`scripts/market-simulate.js` ile 20.000 yollu Monte Carlo ve 365 gün × 300 yatırımcılı uçtan uca simülasyon koşulmuştur:
+
+| Ölçüt | Hedef | Ölçülen Sonuç | Durum |
+|---|---|---|---:|
+| Monte Carlo (20.000 yol, komisyon öncesi) | `E[P_T / P_0] ∈ [0.99, 1.01]`, rejim ort ≈ 0 | `0.9964`, rejim ort `-0.0003` | ✅ |
+| Tier 1 / 2 / 3 Günlük Oynaklık | Hedef `±%25` bandı | T1 `%3.41/%2.83`, T2 `%5.77/%4.98`, T3 `%14.57/%13.00` | ✅ |
+| Korelasyonlar | `TACM < 0` (güvenli liman), Tier 3 pozitif | `TACM = -0.319`, `Tier 3 ort = +0.624` | ✅ |
+| `KPKT` Balon Patlaması | Belirgin şişme → sert patlama | Maks. geri çekilme `%92.4` | ✅ |
+| Haber Doğruluk Oranı | `%65 ± %5` | `%64.12` (`8.522 / 13.290`) | ✅ |
+| Taban / Tek Adım / Sıkışma İhlalleri | `0 / 0 / 0` | `0 / 0 / 0` | ✅ |
+| İşlem, Emir ve Defter Tutarlılığı | `eco:verify` 0 hata | `2.405` alım, `1.881` satım, `62/73` emir, `eco:verify ✅ (#14132)` | ✅ |
+
+---
+
+## 🎲 Pi_COİN 8 Şans Oyunu Sistemi (3. Parça)
+
+> **ÖNEMLİ — SANAL OYUN PARASI:** Sanal oyun parasıdır; gerçek değeri yoktur. 🔞 Sorumlu oyna. Gerçek para, Robux veya dış ödül yoktur; oyun sonuçları bakiye, geçmiş, kimlik veya role göre **asla** ayarlanmaz.
+
+### 1. 8 Şans Oyunu ve Kuralları (`config/games.economy.config.js`, `src/economy/games/`)
+
+| Oyun | Komut / API | Özet Kural ve Ödeme |
+|---|---|---|
+| **Yazı-Tura** | `/sans yazitura <taraf> <bahis>` | `yazı`/`tura` seçimi; kazanma olasılığı `%47,5`, ödeme **`2×`**, teorik RTP **`%95,0`**. Discord'da 3 karelik dönen para animasyonu. |
+| **Piyade Slot** | `/sans slot <bahis>` | 3 makara, 64 ağırlıklı durak, 8 Piyade sembolü (`👑 250×`, `💎 100×`, `🛡️ 50×`, `⚔️ 25×`, `🎯 15×`, `🧱 10×`, `🪙 6×`, `🍀 4×`; 2 eşleşmede `10×`..`0,8×`). Teorik RTP **`%93,03`**. |
+| **Blackjack** | `/sans blackjack <bahis>` | 6 deste, kurpiyer soft 17'ye çeker (H17), Blackjack **6:5** (`2,2×`), ilk 2 kartta Double, Split/Sigorta yok. `21–21` beraberlik iade (Push); hedef `%94–96` RTP aralığı için **19 altı beraberlikler (`17–17`, `18–18`) kasaya** (`DEALER_WINS_TIE_BELOW: 19`; `19–19`, `20–20`, `21–21` iade). |
+| **Taç Roketi (Crash)** | `/sans roket <bahis> [oto_cek]` | Çöküş noktası `floor(95 / U) / 100` (`[1.00×, 100×]`, `%5` anında `1.00×`). Çarpan `m(t) = e^(0.065·t)` **sunucu saatinden** hesaplanır; Discord her `1,5 sn` güvenli düzenlemeyle güncellenir. |
+| **Mayın** | `/sans mayin <bahis> [mayin_sayisi]` | `4×4` (16 kare), `1–14` mayın (varsayılan `3`). Her güvenli karede `0,95 × C(16, k) / C(16 − m, k)` çarpanı (tavan `50×`). 4 satır kare + 5. kontrol satırı (tam 5 `ActionRow`). |
+| **Taç Çarkı + Günlük Bedava** | `/sans cark <bahis>` / `/sans cark-bedava` | Ücretli çark 9 ağırlıklı dilim (`0×`..`25×`, teorik RTP **`%92,00`**, `>=1×` `%45`). **Günlük Bedava Çark** günde 1 kez (`Europe/Istanbul`), bahissiz `50–500 Pi` verir (`faucet.wheel`), **moladayken de çalışır** ve günlük kayıp limitini etkilemez. |
+| **Haftalık Piyango** | `/sans piyango <bilet>` | Bilet `100 Pi` (en çok `20`/hafta). Çekiliş Pazar `21:00 Europe/Istanbul`. 3'ten az bilet varsa havuz sonraki haftaya **devreder**; yeterliyse 1./2./3. `%60/%20/%5` alır, `%15` Merkez Kasası'na aktarılır (`fee.lottery`). Gizlilik açıksa `"Anonim"` yazılır, etiket atılmaz. |
+| **Düello (PvP)** | `/sans duello <rakip> <bahis>` | Üyeler arası Yazı-Tura (`100–2.500 Pi`, `%5` havuz komisyonu `fee.duel`). **Çapraz platform:** Discord ve Google site üyeleri birbirine meydan okuyabilir. Günlük en fazla `10` düello, aynı çiftte günlük net `10.000 Pi` sınırı ve 4+ tekrarda sessiz yetkili izleme uyarısı. |
+
+### 2. Kanıtlanabilir Adil Sistem (Provably Fair — `src/economy/games/provablyFair.js`)
+- Oyun motoru, kural, komut, API ve simülasyon dosyalarında **`Math.random` kesinlikle kullanılmaz** (otomatik kod tarama testiyle zorlanır); tüm rastgelelik Node.js `crypto.randomBytes` / `crypto.createHmac` tabanlıdır.
+- Her tur başında `32` baytlık gizli sunucu tohumu (`serverSeed`) üretilir ve yalnızca **SHA-256 özeti (`commitHash`)** kullanıcıya gösterilir.
+- Tüm oyun sonuçları (deste Fisher-Yates karıştırması, 3 makara, roket çöküş noktası, mayın konumları, çark dilimi, piyango bilet çekilişi, düello sonucu) deterministik `HMAC-SHA256(serverSeed, "${acct}:${nonce}:${game}:${counter}")` akışından türetilir.
+- Tur bittiğinde `serverSeed` açıklanır; son **5.000** turun kanıt kaydı saklanır ve herkes `/sans dogrula <tur>` veya `GET /api/economy/games/verify/:roundId` ile sonucu bağımsız yeniden hesaplayarak doğrulayabilir.
+
+### 3. Bahis Sınırları, Emanet (Escrow), Sorumlu Oyun ve Kurtarma
+- **Bahis Sınırları:** En az `10 Pi`; en fazla `min(oyun tavanı, cüzdanın %25'i)`. Yeni üye (`<24 saat`) tavanı `100 Pi`. Bahis girişi tam sayı, `%25`, `yarisi`/`half` veya `hepsi`/`all` (tavana kırpılarak) kabul eder.
+- **Emanet Hesabı (`sys:escrow`):** Açık turlar (Blackjack, Roket, Mayın), Haftalık Piyango havuzu ve bekleyen Düello bahisleri defterde `game.bet` ile `sys:escrow` hesabında kilitlenir; sonuçta `game.settle`/`game.win` ile dağıtılır veya iptalde `game.refund` ile iade edilir (`game.refund` günlük kayıp limitini geri açar).
+- **Sorumlu Oyun Zorlaması:** Her oyundan önce `canPlayGames` kontrol edilir (hesap durumu, rol kapısı, günlük kayıp limiti, geri alınamaz mola, yeni üye tavanı). Aynı anda aynı oyunda `1`, toplam en fazla `2` açık oyun; ardışık `3` *"Tekrar Oyna"* sonrası buton kaldırılır ve nazik ara mesajı gösterilir; `45 dk` oturumda tek seferlik mola düğmesi sunulur. Tüm herkese açık Discord oyun mesajları `15 dk` sonra silinir; `/sans bilgi` ve `/sans dogrula` her kanalda ephemeral çalışır, diğer alt komutlar yalnızca `COMMAND_CHANNEL_IDS` içinde açılır.
+- **Zaman Aşımı, Çökme Kurtarma ve Çapraz Platform Kuralı:** Discord'da açılan oyun siteden yönetilemez (`WRONG_PLATFORM`) ve tam tersi; bot açılışında veya zaman aşımında (`BJ 180 sn`, `Mayın 300 sn`, `Roket 120 sn`, `Düello 10 dk`) açık turlar kayıpsız kapatılır (BJ otomatik `Dur`, Roket sunucu saatine göre çek/patla, Mayın `>=1` güvenli kare otomatik çek / `0` kare tam iade, Düello süresi dolunca tam iade). Hesap dondurulursa veya silinirse açık turlar otomatik kapatılıp çözülür.
+
+### 4. Monte Carlo RTP Doğrulama Sonuçları (`npm run games:simulate`)
+`scripts/games-simulate.js` ile toplam **6.500.000** tur üzerinde doğrulama yapılmıştır:
+
+| Oyun | Simüle Tur | Hedef RTP | Ölçülen RTP | Ek Ölçütler | Durum |
+|---|---:|---|---|---|---:|
+| Yazı-Tura | `500.000` | `%95,0 ± %0,5` | **`%95,158`** | Kazanma `%47,579` | ✅ |
+| Piyade Slot | `2.000.000` | `%93,0 ± %0,5` | **`%92,937`** | İsabet `%47,69`, `>=1×` `%30,60`, maks `250×` | ✅ |
+| Blackjack *(temel strateji)* | `1.000.000` | `%94,0 – %96,0` | **`%94,574`** | Standart 6:5 H17 `%97,736` çıktığı için `<19` beraberlik kasa kuralı (`DEALER_WINS_TIE_BELOW: 19`, `21–21` Push) ile ayarlandı | ✅ |
+| Taç Roketi (`2,0×` oto-çek) | `500.000` | `%95,0 ± %0,5` | **`%94,869`** | Hedefe ulaşma `%47,435` | ✅ |
+| Taç Roketi (`5,0×` oto-çek) | `1.000.000` | `%95,0 ± %1,0` | **`%94,534`** | Hedefe ulaşma `%18,907` | ✅ |
+| Mayın (`3` mayın, `3` kare) | `500.000` | `%95,0 ± %0,5` | **`%94,972`** | Çarpan `1,8601×`, kazanma `%51,058` | ✅ |
+| Taç Çarkı | `1.000.000` | `%92,0 ± %0,5` | **`%91,915`** | `>=1×` `%44,94` (hedef `%45 ± %1`) | ✅ |
+
+### 5. REST API, SSE ve Piyade AI Güncellemesi
+Tüm oyun uçları yalnızca `site-service` aktörüne açıktır (`X-Acting-Account` ve yazan uçlarda `Idempotency-Key` zorunlu; yanıtlarda zorunlu sanal para uyarısı yer alır):
+- `GET /api/economy/games/config` — Oyun kuralları, ödeme tabloları, bahis limitleri.
+- `GET /api/economy/games/active` — Kullanıcının açık oyun turları (platform bilgisiyle).
+- `POST /api/economy/games/:game/start` (`coinflip`, `slot`, `blackjack`, `rocket`, `mines`, `wheel`) & `POST /api/economy/games/:game/action` (`hit`/`stand`/`double`, `pick`/`cashout`, `cashout`).
+- `GET /api/economy/games/verify/:roundId` — Kanıtlanabilir adil tur doğrulama (`serverSeed`, `commitHash`, yeniden hesaplanan sonuç).
+- `POST /api/economy/wheel/free` — Günlük bedava Taç Çarkı (moladayken de açık).
+- `GET /api/economy/lottery`, `POST /api/economy/lottery/buy` (`{ count }`) — Haftalık Piyango havuzu ve bilet alımı.
+- `GET /api/economy/duels`, `POST /api/economy/duels` (`{ opponent, bet }`), `POST /api/economy/duels/:id/accept|decline|cancel` — Çapraz platform PvP düello uçları.
+- **SSE (`GET /api/economy/stream`):** Yeni olaylar: `lottery` (havuz/çekiliş), `duel` (teklif/sonuç), `game` (büyük kazanç / anonim özet).
+- **Piyade AI Bilgi Tabanı (`knowledge/manual/economy.tr.md`, `economy.en.md`):** Pi_COİN çekirdek, kurgusal borsa (`{{SITE}}/borsa`), 8 şans oyunu, kanıtlanabilir adil doğrulama ve sorumlu oyun SSS'leri eklendi. AI kesinlikle yatırım/al-sat/bahis stratejisi tavsiyesi vermez; `/ekonomi` komutunun yalnızca Developer'a özel olduğunu korur (`tests/ai/golden.json` +28 yeni altın soru).
 
 ---
 
@@ -323,6 +532,10 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 | `API_SECRET` | **Evet (API için)** | - | REST API Bearer gizli anahtarı |
 | `PORT` | Hayır | `3000` | Express REST API portu |
 | `DATA_DIR` | Hayır | `./data` | Kalıcı veritabanı klasörü |
+| `RAILWAY_VOLUME_MOUNT_PATH` / `ECONOMY_DATA_DIR` | Hayır | `${VOLUME}/economy` | Pi_COİN defter, yedek ve denetim kayıtları klasörü |
+| `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1570045724580913152` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı |
+| `MARKET_NEWS_CHANNEL_ID` | Hayır | `1579253490583085076` | Kurgusal borsa haber ve küresel olay embed'lerinin gönderileceği Discord kanalı (boş bırakılırsa yalnız komut/API'de görünür) |
+| `ECONOMY_GAMES_REQUIRE_ROLE_ID` | Hayır | `null` | Doluysa şans oyunları yalnızca bu role sahip üyelere açılır |
 | `FEEDBACK_CHANNEL_ID` | Hayır | `1570061735665078392` | Web sitesi geri bildirim kanalı |
 | `PROFILE_COOLDOWN_SEC` | Hayır | `30` | `/profilim` bekleme süresi (sn) |
 | `PROFILE_SHOW_NAME` | Hayır | `true` | `/profilim` içinde Ad satırını gösterir (`false` ise gizler) |
@@ -334,5 +547,9 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 ## 🧪 Test ve Kod Denetimi
 
 Her değişiklikten sonra mutlaka çalıştırılmalıdır:
-- `npm run check:undef` : ESLint `no-undef` kuralı ile `index.js`, `config.js`, `games.config.js`, `activity.config.js`, `src` ve `tests` altındaki tüm JS dosyalarında tanımsız değişkenleri denetler.
+- `npm run check:undef` : ESLint `no-undef` kuralı ile `index.js`, `config.js`, `games.config.js`, `activity.config.js`, `config`, `src`, `scripts` ve `tests` altındaki tüm JS dosyalarında tanımsız değişkenleri denetler.
 - `npm test` : Node.js yerel test koşucusu (`node:test`) ile tüm birim ve entegrasyon testlerini çalıştırır.
+- `npm run eco:verify` : Pi_COİN değişmez defterini baştan oynatıp tüm bakiyeleri ve değişmezleri doğrular.
+- `npm run eco:simulate-core` : 200 hesap ve 90 gün üzerinde çökme toparlama kanıtlı ekonomi çekirdek simülasyonunu çalıştırır.
+- `npm run market:simulate` : 365 simüle gün, 300 yatırımcı ve 20.000 yollu Monte Carlo ile kurgusal borsa fiyat/oynaklık/korelasyon/haber/defter doğrulamasını çalıştırır.
+- `npm run games:simulate` : 6.500.000 simüle tur üzerinde 8 şans oyununun (Yazı-Tura, Slot, Blackjack temel strateji, Roket, Mayın, Taç Çarkı) Monte Carlo RTP ve isabet doğruluğunu ölçer.
