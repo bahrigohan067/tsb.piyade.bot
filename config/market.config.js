@@ -96,7 +96,10 @@ module.exports = {
   },
 
   // Haber ve olay motoru ayarları
-  NEWS_CHANNEL_ID: (process.env.MARKET_NEWS_CHANNEL_ID || '').trim() || null, // Doluysa Discord haber kanalına düşer
+  NEWS_CHANNEL_ID:
+    process.env.MARKET_NEWS_CHANNEL_ID !== undefined
+      ? (process.env.MARKET_NEWS_CHANNEL_ID || '').trim() || null
+      : '1579253490583085076', // Varsayılan Discord borsa haber kanalı (env ile değiştirilebilir)
   NEWS_MAX_PER_HOUR: 10,
   NEWS_ACCURACY: 0.65,          // Öncü haberlerin gerçekten yönlendirici olma oranı (%65)
   NEWS_REPEAT_COOLDOWN_HOURS: 6,// Aynı haber şablonu + varlık 6 saat içinde tekrarlanmaz

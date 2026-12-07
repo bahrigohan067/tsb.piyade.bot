@@ -26,6 +26,7 @@ updated: 2026-12-07
 - **`/games` (`/sans`)**: 8 provably fair chance games (playable subcommands in <#1559316204030533722> only; `info` and `verify` ephemeral anywhere).
 - **`/economy` (`/ekonomi`)**: Strictly restricted to the **Developer** role (internal details are not public).
 - **Website Exchange Panel**: Available at {{SITE}}/borsa with live charts, portfolio, orders, news, and all 8 games on the same account.
+- **Exchange News Channel**: Fictional market headlines and global events are posted automatically in <#1579253490583085076> (and can also be read via `/market news` or {{SITE}}/borsa).
 
 ## How the Fictional Exchange Works (/market & No Investment Advice)
 - **100% Fictional & Random:** All 24 listed tickers (`PYDH`, `TACM`, `BCNG`, `RYLB`, `SCKE`, `KASS`, `ZRHS`, `BLKP`, `NSNO`, `SLNM`, `KRYH`, `CAYB`, `DNCH`, `LGSP`, `PXLF`, `MEMK`, `RKTG`, `KPKT`, `EJDE`, `ALTF`, `PTLC`, `P10X`, `EVRN`, `HZBN`) are fictional Piyade game assets. Prices update every 15 seconds via a cryptographically secure random engine and user trades do not manipulate prices.

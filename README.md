@@ -392,7 +392,7 @@ Gerçek borsalarla (NYSE/NASDAQ/BIST/kripto — ör. `BLK`, `RKT`, `EVR`, `BKN`,
 | `TRADE_COOLDOWN_SEC` | `10` | Aynı hesap için alım/satım arası bekleme süresi |
 | `CIRCUIT` | Tick `±%6`, 15 dk `±%20` → `2 dk` durdurma | Otomatik devre kesici eşikleri |
 | `ORDERS` | Hesap başı en çok `10`, TTL `7 gün` | `limit_buy`, `limit_sell`, `stop_loss`, `take_profit` (bakiye koyarken kilitlenmez) |
-| `NEWS_CHANNEL_ID` | `null` (env: `MARKET_NEWS_CHANNEL_ID`) | Boşsa Discord'a gönderilmez; haberler yine `/borsa haber` ve API'de görünür |
+| `NEWS_CHANNEL_ID` | `'1579253490583085076'` (env: `MARKET_NEWS_CHANNEL_ID`) | Kurgusal borsa haber ve küresel olay embed'lerinin gönderildiği Discord kanalı (env ile değiştirilebilir veya boş bırakılarak kapatılabilir) |
 | `NEWS_MAX_PER_HOUR` / `NEWS_ACCURACY` | `10` / `0.65` | Saatlik haber üst sınırı ve yayın sonrası yön tutarlılığı |
 | `EVENT_ANNOUNCE_DELAY_MIN` | `5` | Manuel Developer olayları için zorunlu ön duyuru süresi |
 | `DIVIDEND_SCHEDULE` | Pazar `20:00 Europe/Istanbul` | Haftalık otomatik temettü dağıtım zamanı (`dividend` defter kaydı) |
@@ -534,7 +534,7 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 | `DATA_DIR` | Hayır | `./data` | Kalıcı veritabanı klasörü |
 | `RAILWAY_VOLUME_MOUNT_PATH` / `ECONOMY_DATA_DIR` | Hayır | `${VOLUME}/economy` | Pi_COİN defter, yedek ve denetim kayıtları klasörü |
 | `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1570045724580913152` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı |
-| `MARKET_NEWS_CHANNEL_ID` | Hayır | `null` | Kurgusal borsa haber ve küresel olay embed'lerinin gönderileceği Discord kanalı (boşsa yalnız komut/API'de görünür) |
+| `MARKET_NEWS_CHANNEL_ID` | Hayır | `1579253490583085076` | Kurgusal borsa haber ve küresel olay embed'lerinin gönderileceği Discord kanalı (boş bırakılırsa yalnız komut/API'de görünür) |
 | `ECONOMY_GAMES_REQUIRE_ROLE_ID` | Hayır | `null` | Doluysa şans oyunları yalnızca bu role sahip üyelere açılır |
 | `FEEDBACK_CHANNEL_ID` | Hayır | `1570061735665078392` | Web sitesi geri bildirim kanalı |
 | `PROFILE_COOLDOWN_SEC` | Hayır | `30` | `/profilim` bekleme süresi (sn) |

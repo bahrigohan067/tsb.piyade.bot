@@ -27,6 +27,7 @@ updated: 2026-12-07
 - **`/sans`**: 8 kanıtlanabilir adil şans oyunu (tüm oynanan alt komutlar yalnızca <#1559316204030533722> kanalında; `bilgi` ve `dogrula` her yerde ephemeral).
 - **`/ekonomi`**: Yalnızca **Developer** rolüne özel yönetim komutudur (ayrıntıları normal üyelere kapalıdır).
 - **Web Sitesi Borsa Paneli**: {{SITE}}/borsa adresinden canlı 24 varlık grafikleri, portföy, emirler, haberler ve 8 şans oyununa tek hesapla erişilebilir.
+- **Borsa Haber Kanalı**: Kurgusal borsa haberleri ve küresel piyasa olayları <#1579253490583085076> kanalında otomatik paylaşılır (ayrıca `/borsa haber` ve {{SITE}}/borsa üzerinden okunabilir).
 
 ## Kurgusal Borsa Nasıl Çalışır? (/borsa ve Yatırım Tavsiyesi Yasağı)
 - **Tamamen Kurgusal ve Rastgele:** Piyade borsasındaki 24 varlığın tamamı kurgusaldır (`PYDH`, `TACM`, `BCNG`, `RYLB`, `SCKE`, `KASS`, `ZRHS`, `BLKP`, `NSNO`, `SLNM`, `KRYH`, `CAYB`, `DNCH`, `LGSP`, `PXLF`, `MEMK`, `RKTG`, `KPKT`, `EJDE`, `ALTF`, `PTLC`, `P10X`, `EVRN`, `HZBN`); gerçek şirket veya hisse değildir. Fiyatlar her 15 saniyede bir kriptografik rastgele motorla güncellenir ve kullanıcıların alım/satımları fiyatı etkilemez.
