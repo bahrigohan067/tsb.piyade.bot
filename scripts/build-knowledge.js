@@ -64,10 +64,14 @@ function buildCommandsDoc() {
     rols: { tr: 'Kurucu ve Developer', en: 'Founder & Developer' },
     'ses-aktarma': { tr: 'Yalnızca Developer', en: 'Developer only' },
     ai: { tr: 'Yalnızca Developer', en: 'Developer only' },
+    pi: { tr: 'Kayıtlı üyeler', en: 'Registered members' },
+    borsa: { tr: 'Kayıtlı üyeler', en: 'Registered members' },
+    sans: { tr: 'Kayıtlı üyeler', en: 'Registered members' },
+    ekonomi: { tr: 'Yalnızca Developer', en: 'Developer only' },
   };
 
   // Developer'a özel komutların iç ayrıntılarını vermeden kısa özet geç
-  const RESTRICTED_ONLY_SUMMARY = new Set(['kayıt-düzenle', 'ses-aktarma', 'ai']);
+  const RESTRICTED_ONLY_SUMMARY = new Set(['kayıt-düzenle', 'ses-aktarma', 'ai', 'ekonomi']);
 
   const trLines = [];
   const enLines = [];

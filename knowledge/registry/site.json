@@ -73,6 +73,20 @@
       }
     },
     {
+      "path": "/borsa",
+      "title": { "tr": "Pi_COİN Borsa ve Ekonomi Paneli", "en": "Pi_COİN Exchange & Economy Panel" },
+      "summary": {
+        "tr": "Pi_COİN sanal cüzdanı, 24 kurgusal Piyade varlığı için canlı grafik/emir/portföy ve 8 kanıtlanabilir adil şans oyunu paneli (gerçek değeri yoktur, yatırım tavsiyesi değildir).",
+        "en": "Pi_COİN virtual wallet, live charts/orders/portfolio for 24 fictional Piyade assets, and 8 provably fair chance games (virtual currency only, not investment advice)."
+      },
+      "audience": "registered",
+      "accessNote": { "tr": "Kayıtlı Discord ve Google site üyeleri erişebilir.", "en": "Accessible to registered Discord and Google site members." },
+      "keywords": {
+        "tr": ["borsa", "pi_coin", "pi coin", "ekonomi", "hisse", "portfoy", "grafik", "sans oyunlari", "site borsa", "piyasa"],
+        "en": ["exchange", "market", "stocks", "pi_coin", "economy", "portfolio", "charts", "chance games", "site exchange"]
+      }
+    },
+    {
       "path": "/kayit",
       "title": { "tr": "Kayıt Ol", "en": "Register" },
       "summary": {

@@ -3,7 +3,7 @@ title: Uyarı Sistemi ve Disiplin Kural Özeti
 tags: uyari, kural, ceza, puan, otomatik af, 1 ay kurali, 30 gun, yasakli, timeout, m1, m2, m5, d1, warnings, rules, points, amnesty
 lang: tr,en
 audience: public
-updated: 2026-12-04
+updated: 2026-12-07
 ---
 ## Uyarı Sistemi Kademeleri ve 1 Ay Kuralı (TR)
 - **Uyarı Türleri:** Sözlü Uyarı (puan eklemez) ve Resmi Uyarı (kural maddesine göre puan, timeout, doğrudan Yasaklı veya kalıcı yasak uygular).
