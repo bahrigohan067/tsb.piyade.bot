@@ -123,7 +123,7 @@ function applyEntryToBucket(bucket, entry, side) {
     return;
   }
 
-  // 4. Oyunlar (game.bet / game.win)
+  // 4. Oyunlar (game.bet / game.win / game.refund)
   if (type === 'game.bet') {
     if (side === 'from') {
       bucket.games -= amount;
@@ -135,6 +135,13 @@ function applyEntryToBucket(bucket, entry, side) {
     if (side === 'to') {
       bucket.games += amount;
       bucket.gameWins += amount;
+    }
+    return;
+  }
+  if (type === 'game.refund') {
+    if (side === 'to') {
+      bucket.games += amount;
+      bucket.gameBets = bucket.gameBets >= amount ? bucket.gameBets - amount : 0n;
     }
     return;
   }

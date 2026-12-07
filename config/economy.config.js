@@ -53,7 +53,8 @@ module.exports = {
   SYSTEM_ACCOUNTS: {
     MINT: 'sys:mint',          // Yeni arz üretim kaynağı (yalnızca açık mint türlerinde)
     BURN: 'sys:burn',          // Arz yakım hedefi (silinen hesap, ceza/düzeltme yakımı)
-    TREASURY: 'sys:treasury',  // Merkez Kasası (ücretler, vergiler, yuvarlama kuruşları)
+    TREASURY: 'sys:treasury',  // Merkez Kasası (ücretler, vergiler, piyasa/oyun kasa dengesi)
+    ESCROW: 'sys:escrow',      // Oyun emanet (escrow) hesabı (açık turlar, piyango havuzu, düello bahisleri)
   },
 
   // Başlangıç ve günlük ödül parametreleri (tümü tam sayı)

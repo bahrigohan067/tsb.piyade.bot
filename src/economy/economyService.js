@@ -125,7 +125,8 @@ class EconomyService {
     this._maintenanceTimer = null;
     this._pendingConfirmations = new Map(); // token -> { kind, ownerId, payload, expiresAt }
     this._portfolioResolver = null; // 2. parça (borsa) portföy değeri ve gerçekleşmemiş K/Z kancası
-    this._beforeAccountDeleteHook = null; // 2. parça: hesap silinirken pozisyon kapatma ve emir iptali kancası
+    this._beforeAccountDeleteHook = null; // Geriye dönük tekli kanca
+    this._accountLifecycleHooks = []; // Çoklu yaşam döngüsü kancaları (borsa + şans oyunları)
   }
 
   /**
@@ -136,10 +137,34 @@ class EconomyService {
   }
 
   /**
-   * Hesap silinmeden veya dondurulmadan önce borsa modülünü bilgilendiren yaşam döngüsü kancası.
+   * Hesap silinmeden veya dondurulmadan önce alt modülleri bilgilendiren yaşam döngüsü kancası.
    */
   setAccountLifecycleHook(fn) {
     this._beforeAccountDeleteHook = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
+   * Mevcut kancaları ezmeden yeni bir yaşam döngüsü kancası ekler (borsa + şans oyunları birlikte çalışır).
+   */
+  addAccountLifecycleHook(fn) {
+    if (typeof fn === 'function' && !this._accountLifecycleHooks.includes(fn)) {
+      this._accountLifecycleHooks.push(fn);
+    }
+  }
+
+  async _runAccountLifecycleHooks(payload) {
+    const hooks = [];
+    if (typeof this._beforeAccountDeleteHook === 'function') hooks.push(this._beforeAccountDeleteHook);
+    for (const h of this._accountLifecycleHooks) {
+      if (typeof h === 'function' && !hooks.includes(h)) hooks.push(h);
+    }
+    for (const hook of hooks) {
+      try {
+        await hook(payload);
+      } catch {
+        // Kanca hatası silme/dondurma işlemini engellemez
+      }
+    }
   }
 
   _getPortfolioMetrics(acct) {
@@ -1400,13 +1425,7 @@ class EconomyService {
       const existing = this.store.getAccount(parsed.acct);
 
       if (status === 'deleted') {
-        if (typeof this._beforeAccountDeleteHook === 'function') {
-          try {
-            await this._beforeAccountDeleteHook({ acct: parsed.acct, status: 'deleted', now });
-          } catch {
-            // Kanca hatası silme işlemini engellemez
-          }
-        }
+        await this._runAccountLifecycleHooks({ acct: parsed.acct, status: 'deleted', now });
         let burnedAmount = 0n;
         if (existing && existing.balance > 0n) {
           burnedAmount = existing.balance;
@@ -1462,10 +1481,8 @@ class EconomyService {
       target.updatedAt = now;
       this.store.markDirty();
 
-      if (status === 'frozen' && typeof this._beforeAccountDeleteHook === 'function') {
-        try {
-          await this._beforeAccountDeleteHook({ acct: parsed.acct, status: 'frozen', now });
-        } catch {}
+      if (status === 'frozen') {
+        await this._runAccountLifecycleHooks({ acct: parsed.acct, status: 'frozen', now });
       }
 
       this.store.appendAudit({
@@ -1698,6 +1715,7 @@ class EconomyService {
       totalMint: toAmountString(sys.totalMint),
       totalBurn: toAmountString(sys.totalBurn),
       treasury: toAmountString(sys.treasury),
+      escrow: toAmountString(sys.escrow || 0n),
       lastSeq: sys.lastSeq,
       flow24h: {
         faucet: toAmountString(flow24h.faucet),

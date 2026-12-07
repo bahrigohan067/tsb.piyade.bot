@@ -40,6 +40,7 @@ const MINT_TYPES = new Set([
   'faucet.start',
   'faucet.daily',
   'faucet.help',
+  'faucet.wheel',
   'admin.adjust',
   'game.win',
   'market.payout',
@@ -56,8 +57,8 @@ const BURN_TYPES = new Set([
 // Bakiye taşımayan yönetici olay işaretleri (amount === 0n izinlidir)
 const ZERO_MARKER_TYPES = new Set(['admin.break.reset']);
 
-// Merkez Kasasının (sys:treasury) eksiye inebileceği piyasa ödeme türleri ("Piyasa Dengesi" metriği)
-const TREASURY_OVERDRAFT_TYPES = new Set(['market.sell', 'dividend']);
+// Merkez Kasasının (sys:treasury) eksiye inebileceği piyasa/oyun ödeme türleri ("Piyasa/Kasa Dengesi" metriği)
+const TREASURY_OVERDRAFT_TYPES = new Set(['market.sell', 'dividend', 'game.win']);
 
 // Defter meta nesnesinde izin verilen sıkı kod/kimlik alanları (kullanıcı serbest metni ASLA girmez)
 const ALLOWED_META_KEYS = new Set([
@@ -72,6 +73,8 @@ const ALLOWED_META_KEYS = new Set([
   'qty',
   'costBasis',
   'day',
+  'roundId',
+  'commitHash',
 ]);
 
 const SAFE_META_STR_REGEX = /^[A-Za-z0-9_.:/-]{1,64}$/;
@@ -81,6 +84,7 @@ const SYSTEM_ACCOUNT_SET = new Set([
   SYSTEM_ACCOUNTS.MINT,
   SYSTEM_ACCOUNTS.BURN,
   SYSTEM_ACCOUNTS.TREASURY,
+  SYSTEM_ACCOUNTS.ESCROW,
 ]);
 
 /**
@@ -346,6 +350,7 @@ class EconomyFileStore {
     this.initialized = false;
     this.lastSeq = 0;
     this.treasury = 0n;
+    this.escrow = 0n; // Açık oyun turları, piyango havuzu ve düello emanet toplamı
     this.deletedBalance = 0n; // Silinen hesapların yeniden oynatma içi geçici toplamı (sonunda 0n olmalıdır)
     this.totalMint = 0n;
     this.totalBurn = 0n;
@@ -452,6 +457,7 @@ class EconomyFileStore {
   _resetInMemoryState() {
     this.lastSeq = 0;
     this.treasury = 0n;
+    this.escrow = 0n;
     this.deletedBalance = 0n;
     this.totalMint = 0n;
     this.totalBurn = 0n;
@@ -477,6 +483,7 @@ class EconomyFileStore {
 
     this.lastSeq = Math.max(0, Math.floor(Number(snap.lastSeq) || 0));
     this.treasury = safeBi(snap.treasury, 0n);
+    this.escrow = safeBi(snap.escrow, 0n);
     this.deletedBalance = safeBi(snap.deletedBalance, 0n);
     this.totalMint = safeBi(snap.totalMint, 0n);
     this.totalBurn = safeBi(snap.totalBurn, 0n);
@@ -490,6 +497,7 @@ class EconomyFileStore {
         totalMint: safeBi(snap.archiveAnchor.totalMint, 0n),
         totalBurn: safeBi(snap.archiveAnchor.totalBurn, 0n),
         treasury: safeBi(snap.archiveAnchor.treasury, 0n),
+        escrow: safeBi(snap.archiveAnchor.escrow, 0n),
         accountBalances: Object.fromEntries(
           Object.entries(snap.archiveAnchor.accountBalances || {}).map(([k, v]) => [k, safeBi(v, 0n)])
         ),
@@ -673,6 +681,11 @@ class EconomyFileStore {
         return { ok: false, reason: 'NEGATIVE_TREASURY_BALANCE' };
       }
       this.treasury -= amount;
+    } else if (from === SYSTEM_ACCOUNTS.ESCROW) {
+      if (this.escrow < amount) {
+        return { ok: false, reason: 'NEGATIVE_ESCROW_BALANCE' };
+      }
+      this.escrow -= amount;
     } else if (from === 'deleted') {
       if (this.deletedBalance < amount) {
         return { ok: false, reason: 'NEGATIVE_DELETED_BALANCE' };
@@ -698,6 +711,8 @@ class EconomyFileStore {
       this.totalBurn += amount;
     } else if (to === SYSTEM_ACCOUNTS.TREASURY) {
       this.treasury += amount;
+    } else if (to === SYSTEM_ACCOUNTS.ESCROW) {
+      this.escrow += amount;
     } else if (to === 'deleted') {
       this.deletedBalance += amount;
     } else if (isUserAccountId(to)) {
@@ -712,8 +727,8 @@ class EconomyFileStore {
       return { ok: false, reason: `INVALID_TO_ACCOUNT:${to}` };
     }
 
-    // Günlük faucet kullanım sayacı (faucet.daily ve faucet.help)
-    if (type === 'faucet.daily' || type === 'faucet.help') {
+    // Günlük faucet kullanım sayacı (faucet.daily, faucet.help ve faucet.wheel)
+    if (type === 'faucet.daily' || type === 'faucet.help' || type === 'faucet.wheel') {
       const day = getIstanbulDay(ts, this.config.TIMEZONE);
       if (this.faucetDaily.day !== day) {
         this.faucetDaily = { day, used: amount };
@@ -810,6 +825,9 @@ class EconomyFileStore {
    * (c) lastSeq >= 0
    */
   verifyInvariants() {
+    if (this.escrow < 0n) {
+      return { ok: false, reason: 'INVARIANT_NEGATIVE_ESCROW' };
+    }
     if (this.deletedBalance < 0n) {
       return { ok: false, reason: 'INVARIANT_NEGATIVE_DELETED' };
     }
@@ -825,7 +843,7 @@ class EconomyFileStore {
       sumAccounts += acc.balance;
     }
 
-    const totalHeldAndBurned = sumAccounts + this.treasury + this.deletedBalance + this.totalBurn;
+    const totalHeldAndBurned = sumAccounts + this.treasury + this.escrow + this.deletedBalance + this.totalBurn;
     if (totalHeldAndBurned !== this.totalMint) {
       return {
         ok: false,
@@ -837,6 +855,7 @@ class EconomyFileStore {
       ok: true,
       sumAccounts,
       treasury: this.treasury,
+      escrow: this.escrow,
       totalMint: this.totalMint,
       totalBurn: this.totalBurn,
       netSupply: this.totalMint - this.totalBurn,
@@ -918,6 +937,7 @@ class EconomyFileStore {
       // Ön doğrulama (bakiye yeterliliği dahil; kısmi yazmayı önler)
       const simulatedDelta = new Map();
       let simTreasury = this.treasury;
+      let simEscrow = this.escrow;
 
       let seqCursor = this.lastSeq;
       for (const item of entries) {
@@ -937,7 +957,7 @@ class EconomyFileStore {
           throw new Error(`UNAUTHORIZED_BURN_TYPE:${type}`);
         }
 
-        // Bakiye ön kontrolü (kullanıcı hesabı kesinlikle negatif olamaz; kasa market.sell ve dividend'da eksiye inebilir)
+        // Bakiye ön kontrolü (kullanıcı hesabı ve escrow kesinlikle negatif olamaz)
         if (amount > 0n) {
           if (from === SYSTEM_ACCOUNTS.TREASURY) {
             if (simTreasury < amount && !TREASURY_OVERDRAFT_TYPES.has(type)) {
@@ -946,6 +966,13 @@ class EconomyFileStore {
               throw e;
             }
             simTreasury -= amount;
+          } else if (from === SYSTEM_ACCOUNTS.ESCROW) {
+            if (simEscrow < amount) {
+              const e = new Error('INSUFFICIENT_ESCROW');
+              e.code = 'INSUFFICIENT_ESCROW';
+              throw e;
+            }
+            simEscrow -= amount;
           } else if (isUserAccountId(from)) {
             const cur = simulatedDelta.has(from)
               ? simulatedDelta.get(from)
@@ -960,6 +987,8 @@ class EconomyFileStore {
 
           if (to === SYSTEM_ACCOUNTS.TREASURY) {
             simTreasury += amount;
+          } else if (to === SYSTEM_ACCOUNTS.ESCROW) {
+            simEscrow += amount;
           } else if (isUserAccountId(to)) {
             const cur = simulatedDelta.has(to)
               ? simulatedDelta.get(to)
@@ -1030,6 +1059,7 @@ class EconomyFileStore {
   getSystemBalances() {
     return {
       treasury: this.treasury,
+      escrow: this.escrow,
       totalMint: this.totalMint,
       totalBurn: this.totalBurn,
       netSupply: this.totalMint - this.totalBurn,
@@ -1109,6 +1139,7 @@ class EconomyFileStore {
       savedAt: this.now(),
       lastSeq: this.lastSeq,
       treasury: toAmountString(this.treasury),
+      escrow: toAmountString(this.escrow),
       deletedBalance: toAmountString(this.deletedBalance),
       totalMint: toAmountString(this.totalMint),
       totalBurn: toAmountString(this.totalBurn),
@@ -1121,6 +1152,7 @@ class EconomyFileStore {
             totalMint: toAmountString(this.archiveAnchor.totalMint),
             totalBurn: toAmountString(this.archiveAnchor.totalBurn),
             treasury: toAmountString(this.archiveAnchor.treasury),
+            escrow: toAmountString(this.archiveAnchor.escrow || 0n),
             accountBalances: Object.fromEntries(
               Object.entries(this.archiveAnchor.accountBalances || {}).map(([k, v]) => [k, toAmountString(v)])
             ),
@@ -1252,6 +1284,8 @@ class EconomyFileStore {
           monthMint += amount;
         } else if (entry.from === SYSTEM_ACCOUNTS.TREASURY) {
           anchor.treasury -= amount;
+        } else if (entry.from === SYSTEM_ACCOUNTS.ESCROW) {
+          anchor.escrow = (anchor.escrow || 0n) - amount;
         } else if (entry.from !== 'deleted') {
           anchor.accountBalances[entry.from] = (anchor.accountBalances[entry.from] || 0n) - amount;
         }
@@ -1261,6 +1295,8 @@ class EconomyFileStore {
           monthBurn += amount;
         } else if (entry.to === SYSTEM_ACCOUNTS.TREASURY) {
           anchor.treasury += amount;
+        } else if (entry.to === SYSTEM_ACCOUNTS.ESCROW) {
+          anchor.escrow = (anchor.escrow || 0n) + amount;
         } else if (entry.to !== 'deleted') {
           anchor.accountBalances[entry.to] = (anchor.accountBalances[entry.to] || 0n) + amount;
         }
@@ -1380,6 +1416,7 @@ class EconomyFileStore {
     const startSeq = this.archiveAnchor ? this.archiveAnchor.throughSeq : 0;
     let expectedSeq = startSeq + 1;
     let treasury = this.archiveAnchor ? this.archiveAnchor.treasury : 0n;
+    let escrow = this.archiveAnchor ? this.archiveAnchor.escrow || 0n : 0n;
     let totalMint = this.archiveAnchor ? this.archiveAnchor.totalMint : 0n;
     let totalBurn = this.archiveAnchor ? this.archiveAnchor.totalBurn : 0n;
     let deletedBalance = 0n;
@@ -1436,6 +1473,9 @@ class EconomyFileStore {
         } else if (entry.from === SYSTEM_ACCOUNTS.TREASURY) {
           treasury -= amount;
           if (treasury < 0n && !TREASURY_OVERDRAFT_TYPES.has(type)) errors.push(`NEGATIVE_TREASURY:${seq}`);
+        } else if (entry.from === SYSTEM_ACCOUNTS.ESCROW) {
+          escrow -= amount;
+          if (escrow < 0n) errors.push(`NEGATIVE_ESCROW:${seq}`);
         } else if (entry.from === 'deleted') {
           deletedBalance -= amount;
           if (deletedBalance < 0n) errors.push(`NEGATIVE_DELETED:${seq}`);
@@ -1450,6 +1490,8 @@ class EconomyFileStore {
           totalBurn += amount;
         } else if (entry.to === SYSTEM_ACCOUNTS.TREASURY) {
           treasury += amount;
+        } else if (entry.to === SYSTEM_ACCOUNTS.ESCROW) {
+          escrow += amount;
         } else if (entry.to === 'deleted') {
           deletedBalance += amount;
         } else {
@@ -1464,13 +1506,16 @@ class EconomyFileStore {
       sumAccounts += val;
     }
 
+    if (escrow < 0n) {
+      errors.push(`NEGATIVE_FINAL_ESCROW:${escrow}`);
+    }
     if (deletedBalance !== 0n) {
       errors.push(`NON_ZERO_DELETED_BALANCE:${deletedBalance}`);
     }
 
-    if (sumAccounts + treasury + deletedBalance + totalBurn !== totalMint) {
+    if (sumAccounts + treasury + escrow + deletedBalance + totalBurn !== totalMint) {
       errors.push(
-        `SUPPLY_INVARIANT_MISMATCH:sum+treasury+burn=${sumAccounts + treasury + deletedBalance + totalBurn}_mint=${totalMint}`
+        `SUPPLY_INVARIANT_MISMATCH:sum+treasury+escrow+burn=${sumAccounts + treasury + escrow + deletedBalance + totalBurn}_mint=${totalMint}`
       );
     }
 
@@ -1479,6 +1524,10 @@ class EconomyFileStore {
     if (compareWithSnapshot) {
       if (treasury !== this.treasury) {
         errors.push(`SNAPSHOT_TREASURY_MISMATCH:ledger=${treasury}_snap=${this.treasury}`);
+        snapshotMismatches += 1;
+      }
+      if (escrow !== this.escrow) {
+        errors.push(`SNAPSHOT_ESCROW_MISMATCH:ledger=${escrow}_snap=${this.escrow}`);
         snapshotMismatches += 1;
       }
       if (totalMint !== this.totalMint || totalBurn !== this.totalBurn) {
