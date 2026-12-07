@@ -15,14 +15,17 @@ const crypto = require('crypto');
 
 const economyConfig = require('../../../config/economy.config');
 const marketConfig = require('../../../config/market.config');
+const gamesEcoConfig = require('../../../config/games.economy.config');
 const { ACTOR_TYPES, requireActorTypes } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimiter');
 const { economyService: defaultEconomyService, parseAcct } = require('../../economy');
 const { marketService: defaultMarketService } = require('../../economy/market');
+const { gamesService: defaultGamesService } = require('../../economy/games');
 
-// Testlerde izole ekonomi ve borsa servisi enjekte edebilmek için yönlendirilebilir referanslar
+// Testlerde izole ekonomi, borsa ve şans oyunları servisi enjekte edebilmek için yönlendirilebilir referanslar
 let activeEconomyService = defaultEconomyService;
 let activeMarketService = defaultMarketService;
+let activeGamesService = defaultGamesService;
 
 function setEconomyServiceForApi(service) {
   activeEconomyService = service || defaultEconomyService;
@@ -30,6 +33,10 @@ function setEconomyServiceForApi(service) {
 
 function setMarketServiceForApi(service) {
   activeMarketService = service || defaultMarketService;
+}
+
+function setGamesServiceForApi(service) {
+  activeGamesService = service || defaultGamesService;
 }
 
 // Hız sınırları (hesap başına: yazan 30/dk, okuyan 120/dk)
@@ -74,13 +81,21 @@ function mapErrorCodeToHttpStatus(code) {
     case 'ACCOUNT_NOT_ELIGIBLE':
     case 'ACCOUNT_FROZEN':
     case 'NEW_MEMBER':
+    case 'NEW_MEMBER_MAX_BET':
     case 'ON_BREAK':
+    case 'ROLE_REQUIRED':
     case 'GAMES_ROLE_REQUIRED':
+    case 'NOT_YOUR_TURN':
       return 403;
     case 'INSUFFICIENT_FUNDS':
+    case 'OPPONENT_INSUFFICIENT_FUNDS':
     case 'LIMIT_REACHED':
     case 'LOSS_LIMIT_REACHED':
     case 'DUPLICATE_REQUEST':
+    case 'GAME_ACTIVE':
+    case 'WRONG_PLATFORM':
+    case 'SESSION_EXPIRED':
+    case 'OFFER_EXPIRED':
       return 409;
     case 'COOLDOWN':
     case 'RATE_LIMITED':
@@ -89,12 +104,33 @@ function mapErrorCodeToHttpStatus(code) {
       return 404;
     case 'ECONOMY_WRITE_LOCKED':
     case 'MARKET_HALTED':
+    case 'GAME_DISABLED':
       return 503;
+    case 'BET_TOO_HIGH':
+    case 'BET_TOO_LOW':
+    case 'NO_TILES_REVEALED':
+    case 'TILE_ALREADY_REVEALED':
+    case 'INVALID_ACTION':
+    case 'UNKNOWN_GAME':
     case 'INVALID_AMOUNT':
     case 'VALIDATION_ERROR':
     default:
       return 400;
   }
+}
+
+/**
+ * Zorunlu sanal oyun + sorumlu oyun uyarısını şans oyunları API yanıtlarına ekler.
+ */
+function withGameDisclaimer(payload, lang = 'tr') {
+  return {
+    ...withDisclaimer(payload, lang),
+    gameDisclaimer: lang === 'en' ? gamesEcoConfig.DISCLAIMERS.EN : gamesEcoConfig.DISCLAIMERS.TR,
+    gameDisclaimers: {
+      tr: gamesEcoConfig.DISCLAIMERS.TR,
+      en: gamesEcoConfig.DISCLAIMERS.EN,
+    },
+  };
 }
 
 /**
@@ -714,8 +750,278 @@ router.get('/stream', (req, res) => {
   activeMarketService.sse.attachClient(req, res, { initialSnapshot });
 });
 
+// =========================================================================
+// 3. PARÇA — 8 ŞANS OYUNU REST API UÇLARI (site-service)
+// =========================================================================
+
+/**
+ * GET /api/economy/games (katalog, ödeme tabloları, hedef RTP, limitler, sorumlu oyun durumu)
+ */
+router.get('/games', readEconomyLimiter, async (req, res) => {
+  try {
+    const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+    const rawAcct = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
+    const parsed = rawAcct ? parseAcct(rawAcct) : null;
+    const catalog = await activeGamesService.getGamesCatalog({
+      acct: parsed?.acct || null,
+      guild: req.guild,
+    });
+    return res.json(withGameDisclaimer(catalog, lang));
+  } catch {
+    return res.status(500).json({ error: 'Oyun kataloğu okunurken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * GET /api/economy/games/sessions/active
+ */
+router.get('/games/sessions/active', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const sessions = activeGamesService.getActiveSessions(req.actingAcct);
+  return res.json(withGameDisclaimer({ ok: true, sessions }, lang));
+});
+
+/**
+ * GET /api/economy/games/sessions/:sid/state
+ * Roket için YALNIZCA başlangıç zamanı ve hız parametreleri döner (çöküş noktası ASLA sızmaz!).
+ */
+router.get('/games/sessions/:sid/state', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const result = activeGamesService.getSessionPublicState({
+    acct: req.actingAcct,
+    sessionId: req.params.sid,
+  });
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Oturum durumu okunamadı.',
+      code: result.code || 'SESSION_EXPIRED',
+    });
+  }
+  return res.json(withGameDisclaimer(result, lang));
+});
+
+/**
+ * GET /api/economy/games/:bucket/:turId/proof (örn. /games/rounds/:turId/proof)
+ */
+router.get('/games/:bucket/:turId/proof', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const result = activeGamesService.getRoundProof(req.params.turId);
+  if (!result.ok) {
+    return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+      error: result.error || 'Tur kanıtı bulunamadı.',
+      code: result.code || 'NOT_FOUND',
+    });
+  }
+  return res.json(withGameDisclaimer(result, lang));
+});
+
+/**
+ * POST /api/economy/games/:id/start  { bet, options }
+ */
+router.post('/games/:id/start', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeGamesService.startGame({
+      acct: req.actingAcct,
+      gameId: req.params.id,
+      bet: req.body?.bet,
+      options: req.body?.options || {},
+      platform: 'site',
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Oyun başlatılamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.activePlatform ? { activePlatform: result.activePlatform } : {}),
+        ...(result.sessionId ? { sessionId: result.sessionId } : {}),
+        ...(result.maxBet ? { maxBet: result.maxBet } : {}),
+        ...(result.nextAvailableAt ? { nextAvailableAt: result.nextAvailableAt } : {}),
+      });
+    }
+    return res.json(withGameDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Oyun başlatılırken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/games/sessions/:sid/action  { type, index?, forceResolve? }
+ */
+router.post('/games/sessions/:sid/action', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeGamesService.performSessionAction({
+      acct: req.actingAcct,
+      sessionId: req.params.sid,
+      type: req.body?.type,
+      index: req.body?.index ?? null,
+      platform: 'site',
+      forceResolveCrossPlatform: Boolean(req.body?.forceResolve),
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Oyun hamlesi işlenemedi.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.activePlatform ? { activePlatform: result.activePlatform } : {}),
+      });
+    }
+    return res.json(withGameDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Oyun hamlesi sırasında hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * GET /api/economy/lottery
+ */
+router.get('/lottery', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const rawAcct = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
+  const parsed = rawAcct ? parseAcct(rawAcct) : null;
+  const result = activeGamesService.getLotteryState({ acct: parsed?.acct || null });
+  return res.json(withGameDisclaimer(result, lang));
+});
+
+/**
+ * POST /api/economy/lottery/tickets  { count }
+ */
+router.post('/lottery/tickets', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeGamesService.buyLotteryTickets({
+      acct: req.actingAcct,
+      count: req.body?.count,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Piyango bileti alınamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+    return res.status(201).json(withGameDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Piyango bileti alınırken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * GET /api/economy/duels
+ */
+router.get('/duels', readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const rawAcct = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
+  const parsed = rawAcct ? parseAcct(rawAcct) : null;
+  const items = activeGamesService.listDuels({ acct: parsed?.acct || null });
+  return res.json(withGameDisclaimer({ ok: true, items }, lang));
+});
+
+/**
+ * POST /api/economy/duels  { to, bet } veya { action: 'accept'|'decline'|'cancel', duelId }
+ */
+router.post('/duels', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    if (req.body?.action && req.body?.duelId) {
+      const result = await activeGamesService.respondDuel({
+        acct: req.actingAcct,
+        duelId: req.body.duelId,
+        action: req.body.action,
+        platform: 'site',
+        guild: req.guild,
+        idempotencyKey: req.idempotencyKey,
+      });
+      if (!result.ok) {
+        return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+          error: result.error || 'Düello yanıtlanamadı.',
+          code: result.code || 'VALIDATION_ERROR',
+        });
+      }
+      return res.json(withGameDisclaimer(result, lang));
+    }
+
+    const result = await activeGamesService.createDuel({
+      challengerAcct: req.actingAcct,
+      opponentAcct: req.body?.to,
+      bet: req.body?.bet,
+      platform: 'site',
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Düello oluşturulamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+    return res.status(201).json(withGameDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Düello işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/duels/:id/:act  (accept | decline | cancel)
+ */
+router.post('/duels/:id/:act', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const act = String(req.params.act || '').trim().toLowerCase();
+    if (!['accept', 'decline', 'cancel'].includes(act)) {
+      return res.status(400).json({ error: 'Geçersiz düello işlemi.', code: 'VALIDATION_ERROR' });
+    }
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeGamesService.respondDuel({
+      acct: req.actingAcct,
+      duelId: req.params.id,
+      action: act,
+      platform: 'site',
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Düello yanıtlanamadı.',
+        code: result.code || 'VALIDATION_ERROR',
+      });
+    }
+    return res.json(withGameDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Düello yanıtlanırken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/wheel/free
+ */
+router.post('/wheel/free', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
+  try {
+    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const result = await activeGamesService.spinFreeWheel({
+      acct: req.actingAcct,
+      guild: req.guild,
+      idempotencyKey: req.idempotencyKey,
+    });
+    if (!result.ok) {
+      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
+        error: result.error || 'Günlük bedava çark çevrilemedi.',
+        code: result.code || 'VALIDATION_ERROR',
+        ...(result.nextDailyAt ? { nextDailyAt: result.nextDailyAt } : {}),
+      });
+    }
+    return res.json(withGameDisclaimer(result, lang));
+  } catch {
+    return res.status(500).json({ error: 'Bedava çark işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
+  }
+});
+
 module.exports = router;
 module.exports.setEconomyServiceForApi = setEconomyServiceForApi;
 module.exports.setMarketServiceForApi = setMarketServiceForApi;
+module.exports.setGamesServiceForApi = setGamesServiceForApi;
 module.exports.resetEconomyApiState = resetEconomyApiState;
 module.exports.mapErrorCodeToHttpStatus = mapErrorCodeToHttpStatus;

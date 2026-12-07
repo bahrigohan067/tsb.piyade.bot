@@ -22,6 +22,7 @@ const { escapeEmbedText } = require('../utils/inputSanitizer');
 const { economyService, formatDiscordAcct, isStrictEconomyDeveloper } = require('../economy');
 const { formatPi, formatSignedPi, parseAmount, absBigInt } = require('../economy/money');
 const { marketService: defaultMarketService } = require('../economy/market');
+const { gamesService: defaultGamesService } = require('../economy/games');
 const { GLOBAL_EVENTS } = require('../economy/market/newsLibrary');
 const { SECTORS } = require('../economy/market/assets');
 const { parsePriceInputToMilli, formatPriceMilli } = require('../economy/market/math');
@@ -280,7 +281,7 @@ const data = new SlashCommandBuilder()
       )
   );
 
-async function execute(interaction, { service = economyService, market = defaultMarketService } = {}) {
+async function execute(interaction, { service = economyService, market = defaultMarketService, games = defaultGamesService } = {}) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
@@ -414,9 +415,12 @@ async function execute(interaction, { service = economyService, market = default
     }
   }
 
-  // 1. /ekonomi durum (Piyasa Dengesi metriği dahil)
+  // 1. /ekonomi durum (Piyasa Dengesi + Şans Oyunları kimliksiz 7g RTP & sapma tablosu dahil)
   if (sub === 'durum') {
     const st = service.getAdminStatus();
+    const gStats = games.getAdminGamesStats();
+    const allWarnings = [...st.warnings, ...(gStats.deviationWarnings || [])];
+
     const lastVerifyStr = st.lastVerifyResult
       ? `${st.lastVerifyResult.ok ? '✅ OK' : '⚠️ HATA'} (${st.lastVerifyResult.entriesChecked} satır, <t:${Math.floor(st.lastVerifyResult.checkedAt / 1000)}:R>)`
       : isEn
@@ -424,31 +428,42 @@ async function execute(interaction, { service = economyService, market = default
         : 'Henüz çalıştırılmadı (`npm run eco:verify`)';
 
     const warningsText =
-      st.warnings.length > 0
-        ? st.warnings.map((w) => `⚠️ \`${w}\``).join('\n')
+      allWarnings.length > 0
+        ? allWarnings.map((w) => `⚠️ \`${w}\``).join('\n')
         : isEn
           ? '✅ No active warnings'
           : '✅ Aktif uyarı yok';
 
+    const gameLines = gStats.rows.map((r) => {
+      const rtpStr = r.realizedRtp7dPct !== null ? `${r.realizedRtp7dPct}%` : '—';
+      const warnTag = r.deviationWarning ? ' ⚠️' : '';
+      return `${r.emoji} \`${r.id}\`: ${r.totalRounds} tur | 7g RTP \`${rtpStr}\` (hedef \`${r.targetRtpPct}%\`) | Kasa \`${formatSignedPi(r.houseNet, lang)}\`${warnTag}`;
+    });
+
     const embed = new EmbedBuilder()
       .setTitle(isEn ? `🏛️ ${cur.NAME} Economy Status` : `🏛️ ${cur.NAME} Ekonomi Durumu`)
-      .setColor(st.warnings.length > 0 ? COLOR_RED : COLOR_GREEN)
+      .setColor(allWarnings.length > 0 ? COLOR_RED : COLOR_GREEN)
       .setDescription(
         [
-          `**${isEn ? 'Supply & Treasury' : 'Arz ve Merkez Kasası'}**`,
+          `**${isEn ? 'Supply, Treasury & Escrow' : 'Arz, Merkez Kasası ve Escrow'}**`,
           `• ${isEn ? 'Net Supply' : 'Toplam Arz'}: \`${formatPi(st.totalSupply, lang)}\` (Mint: \`${formatPi(st.totalMint, lang)}\` | Burn: \`${formatPi(st.totalBurn, lang)}\`)`,
-          `• ${isEn ? 'Central Treasury (Market Balance)' : 'Merkez Kasası (Piyasa Dengesi)'}: \`${formatPi(st.treasury, lang)}\` | ${isEn ? 'Ledger Seq' : 'Defter Sıra'}: \`#${st.lastSeq}\``,
+          `• ${isEn ? 'Treasury (Market Balance)' : 'Merkez Kasası (Piyasa Dengesi)'}: \`${formatPi(st.treasury, lang)}\` | Escrow: \`${formatPi(st.escrow || '0', lang)}\` | Seq: \`#${st.lastSeq}\``,
           '',
           `**${isEn ? 'Last 24h Flow' : 'Son 24 Saatlik Akış'}**`,
           `• Faucet: \`+${formatPi(st.flow24h.faucet, lang)}\` | ${isEn ? 'Fees' : 'Ücret'}: \`${formatPi(st.flow24h.fee, lang)}\` | ${isEn ? 'Tax' : 'Vergi'}: \`${formatPi(st.flow24h.tax, lang)}\` | ${isEn ? 'Burn' : 'Yakılan'}: \`${formatPi(st.flow24h.burn, lang)}\``,
           `• ${isEn ? 'Daily Faucet Pool' : 'Günlük Faucet Kotası'}: \`${formatPi(st.faucetDailyUsed, lang)}\` / \`${formatPi(st.faucetDailyCap, lang)}\``,
+          '',
+          `**${isEn ? 'Chance Games (Anonymous 7d RTP)' : 'Şans Oyunları (Kimliksiz 7g RTP)'}** (${isEn ? 'Open' : 'Açık'}: \`${gStats.activeSessionsCount}\` | ${isEn ? 'Duels' : 'Düello'}: \`${gStats.pendingDuelsCount}\`)`,
+          ...gameLines,
           '',
           `**${isEn ? 'Accounts & Data' : 'Hesaplar ve Bilgi'}**`,
           `• ${isEn ? 'Active' : 'Aktif'}: \`${st.accounts.active}\` | ${isEn ? 'Frozen' : 'Dondurulmuş'}: \`${st.accounts.frozen}\` | ${isEn ? 'Deleted' : 'Silinen'}: \`${st.accounts.deleted}\` | ${isEn ? 'Fact Cards' : 'Bilgi Kartı'}: \`${st.factsCount}\``,
           `• ${isEn ? 'Last eco:verify' : 'Son eco:verify'}: ${lastVerifyStr}`,
           '',
           `**${isEn ? 'Alerts' : 'Uyarılar'}**\n${warningsText}`,
-        ].join('\n')
+        ]
+          .join('\n')
+          .slice(0, 4096)
       );
 
     return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });

@@ -49,7 +49,13 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         normPath === '/economy/news' ||
         normPath === '/economy/market/mood' ||
         normPath === '/economy/equity' ||
-        normPath === '/economy/stream')
+        normPath === '/economy/stream' ||
+        normPath === '/economy/games' ||
+        normPath === '/economy/games/sessions/active' ||
+        /^\/economy\/games\/sessions\/[^/]+\/state$/.test(normPath) ||
+        /^\/economy\/games\/[^/]+\/[^/]+\/proof$/.test(normPath) ||
+        normPath === '/economy/lottery' ||
+        normPath === '/economy/duels')
     ) {
       return true;
     }
@@ -66,7 +72,13 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         normPath === '/economy/break' ||
         /^\/economy\/accounts\/[^/]+\/status$/.test(normPath) ||
         /^\/economy\/markets\/[^/]+\/(buy|sell)$/.test(normPath) ||
-        normPath === '/economy/orders')
+        normPath === '/economy/orders' ||
+        /^\/economy\/games\/[^/]+\/start$/.test(normPath) ||
+        /^\/economy\/games\/sessions\/[^/]+\/action$/.test(normPath) ||
+        normPath === '/economy/lottery/tickets' ||
+        normPath === '/economy/duels' ||
+        /^\/economy\/duels\/[^/]+\/(accept|decline|cancel)$/.test(normPath) ||
+        normPath === '/economy/wheel/free')
     ) {
       return true;
     }

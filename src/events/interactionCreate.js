@@ -46,6 +46,7 @@ const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
 const { isEconomyCustomId, handleEconomyButton } = require('../economy/ui');
 const { isMarketCustomId, handleMarketButton, handleMarketSelectMenu } = require('../economy/market/ui');
+const { isGamesCustomId, handleGamesButton } = require('../economy/games/ui');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -820,6 +821,11 @@ module.exports = {
         // [O] Pİ_COİN BORSA BUTONLARI (mkt_list:*, mkt_buy_ok:*, mkt_sell_ok:*, mkt_cancel:*)
         if (isMarketCustomId(interaction.customId)) {
           return handleMarketButton(interaction);
+        }
+
+        // [P] Pİ_COİN ŞANS OYUNLARI BUTONLARI (gam_bj:*, gam_mn:*, gam_rk:*, gam_du:*, gam_re:*, gam_brk:*)
+        if (isGamesCustomId(interaction.customId)) {
+          return handleGamesButton(interaction);
         }
       }
 

@@ -13,6 +13,7 @@ const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
 const { economyService } = require('../economy');
 const { marketService } = require('../economy/market');
+const { gamesService } = require('../economy/games');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -131,8 +132,9 @@ module.exports = {
             economyService
               .initForGuild(guild, client)
               .then(() => marketService.initForGuild(guild, client))
+              .then(() => gamesService.initForGuild(guild, client))
               .catch((err) => {
-                console.error('[EKONOMİ / BORSA BAŞLATMA HATASI]:', err.message);
+                console.error('[EKONOMİ / BORSA / OYUNLAR BAŞLATMA HATASI]:', err.message);
               });
           }, 5000);
         } else {
