@@ -3,7 +3,7 @@ title: Oyun Etkinliği, Aktiflik Rolleri, Ses Aktarma ve Süre Sayımı
 tags: aktivite, aktivitem, oyun, aktiflik rolu, ses aktarma, geri sayim, salon 1, mobil, ses suresi, aylik sifirlama, ayarlarim, activity, voice transfer, lounge 1, mobile, voice time, monthly reset
 lang: tr,en
 audience: public
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 ## Oyun Aktiflik Rolleri ve Otomatik Ses Aktarma (TR)
 - **Oyun Aktiflik Rolleri:** 🧱 **Roblox Oyun Aktiflik** (Roblox), 🪖 **Zula Oyun Aktiflik** (Zula), ⛏️ **Minecraft Oyun Aktiflik** (Minecraft), 🎯 **CS2 Oyun Aktiflik** (CS2).
