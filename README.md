@@ -215,7 +215,7 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/ai` | Sadece Developer | Piyade AI yönetimi: durum/sayaçlar, genel aç/kapat, görsel üretimi aç/kapat, geçici/süresiz yasaklama ve bilgi tabanı yenileme. |
 | `/pi` (`/pi`) | Kayıtlı Üyeler | Pi_COİN sanal ekonomisi: `bakiye` (Components V2), `gunluk`, `yardim`, `gonder`, `siralama`, `gecmis`, `limit`, `mola`, `gizlilik`, `bilgi`, `yardim-menu`. |
 | `/borsa` (`/market`) | Kayıtlı Üyeler | Pi_COİN kurgusal borsa: `liste`, `bilgi`, `al`, `sat`, `portfoy`, `emir`, `emirlerim`, `haber`, `grafik`, `hava` (TR/EN otomatik tamamlama, iki adımlı onay). |
-| `/sans` (`/games`) | Kayıtlı Üyeler | Pi_COİN 8 şans oyunu (kanıtlanabilir adil HMAC-SHA256): `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `bilgi`, `dogrula`. |
+| `/sans` (`/games`) | Kayıtlı Üyeler | Pi_COİN 9 şans oyunu (kanıtlanabilir adil HMAC-SHA256): `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `kazikazan`, `bilgi`, `dogrula`. |
 | `/ekonomi` (`/economy`) | Sadece Developer | Pi_COİN denetim ve yönetimi: `durum` (Emanet/Escrow ve anonim 7 günlük RTP tablosu dahil), `kullanici` (dondur/aç), `bakiye-duzelt` (iki adımlı onay), `gecmis`, `rapor`, `sifirla-mola`, `yedek-al` ve `piyasa` (`durum`, `duraklat`, `devam`, `olay-tetikle`, `varlik-ekle`, `varlik-kaldir`, `varlik-ayar`, `sezon-kapat`). |
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
@@ -309,11 +309,14 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
 - **Geri Alınamaz Mola (`/pi mola`):** `1 sa`, `24 sa`, `7 gün` veya `30 gün`. Başlatılınca kısaltılamaz veya geri alınamaz (yalnızca acil hata kurtarma için Developer `/ekonomi sifirla-mola` ile kaldırır ve `admin.break.reset` deftere işlenir).
 - **Oturum Hatırlatma:** Aralarında 10 dakikadan az boşluk olan oyunlar tek oturum sayılır; 45 dakika dolunca tek seferlik nazik mola hatırlatması döner.
 
-### 4. REST API Uçları (`/api/economy/*`)
+### 4. REST API Uçları (`/api/economy/*`), Kâr/Zarar Düzeltmesi ve Kişi Rehberi
 Yalnızca `site-service` aktörüne (`Bearer + X-Actor-Type: site-service + X-Actor-Id: site`) açıktır (diğer aktörlere `403 ACTOR_NOT_ALLOWED`). Kullanıcı işlemlerinde `X-Acting-Account: d:<id> | g:<memberId>`, tüm yazan (`POST`) uçlarda `Idempotency-Key` zorunludur. Hız sınırı hesap başına yazan **30/dk**, okuyan **120/dk**'dır.
-- `GET /api/economy/me` — Cüzdan, net servet, kâr/zarar pencereleri (`today`, `week7`, `total`; transferler K/Z dışı), seri, `nextDailyAt`, limit/mola, gizlilik.
+- `GET /api/economy/me` — Cüzdan, net servet, `equityStartOfDay`, `equityNow`, kâr/zarar pencereleri (`today`, `week`, `week7`, `total`, `todayPct`; başlangıç tabanı `<= 0` ise `todayPct: null`; transferler ve `5.000 Pi` başlangıç sermayesi K/Z dışı), seri, `nextDailyAt`, limit/mola, gizlilik.
+  - **Kâr/Zarar Hatasının Kök Nedeni ve Düzeltmesi:** Önceden (1) `src/economy/pnl.js` `faucet.start` (`5.000 Pi` başlangıç bakiyesi) kaydını `faucet.*` kuralıyla `rewards` (ödül/kâr) içine eklediği için açılış gününde bugünkü K/Z yapay olarak `+5.000 Pi` şişiyor ve yüzde `+%100` gibi bozuk çıkıyordu; (2) borsa gerçekleşmemiş K/Z'si gün başı farkı yerine kümülatif ekleniyordu. Düzeltmeyle `faucet.start` ayrı `startCapital` olarak tutulur (ödül/K/Z dışı), `dayStartPortfolios` + `dayBaseline` (`schemaVersion: 2` otomatik migrasyonla) günlük gerçekleşmemiş farkı ve gün başı net servetini (`equityStartOfDay`) doğru hesaplar.
 - `POST /api/economy/daily`, `POST /api/economy/help`, `POST /api/economy/transfer` (`{ to, amount }`)
-- `GET /api/economy/history?cursor=&type=&limit=`, `GET /api/economy/leaderboard?scope=networth&period=week|month`, `GET /api/economy/facts/random`
+- `GET /api/economy/history?cursor=&type=&category=&limit=` — Banka arayüzü için her kayıtta `{ id, ts, type, amount, balanceAfter, ref, category }` döner. `type` yalnızca kararlı `snake_case` kodlardır (`daily`, `help`, `transfer_in`, `transfer_out`, `transfer_fee`, `market_buy`, `market_sell`, `market_fee`, `market_tax`, `dividend`, `game_coinflip`, `game_slot`, `game_blackjack`, `game_rocket`, `game_mines`, `game_wheel`, `game_wheel_free`, `game_lottery`, `game_scratch`, `game_duel`, `admin_adjust`, `start_balance`); ham noktalı defter türleri (`market.buy` vb.) API dışına **asla sızmaz**. `balanceAfter` defterin kronolojik sırasından üretilir; `category` (`oyun` | `borsa` | `odul` | `transfer` | `ucret`); `ref` varlık kodu, tur kimliği veya (yalnızca transfer ve düello için) karşı tarafın görünen adıdır.
+- `GET /api/economy/directory?q=&limit=30&cursor=` & `POST /api/economy/directory/lookup` (`{ accts }` en çok 50) — Yalnızca `site-service`. Ekonomiye uygun (aktif, dondurulmamış, kayıtlı, Askıda/Yasaklı/bot olmayan) Discord hesaplarını alfabetik, Türkçe harf toleranslı arama ve 30 sn önbellekle döndürür; çağıran hesabı (`X-Acting-Account`) hariç tutar. **Yalnızca 4 alan döner:** `{ acct: "d:...", displayName, avatarUrl (Roblox > Discord), badge: "discord" }`.
+- `GET /api/economy/leaderboard?scope=networth&period=week|month`, `GET /api/economy/facts/random`
 - `POST /api/economy/settings` (`{ limit?, resetLimit?, privacyHidden? }`), `POST /api/economy/break` (`{ hours }`)
 - `POST /api/economy/accounts/:acct/status` (`{ status: "frozen"|"active"|"deleted", reason? }`) — Google/Discord yaşam döngüsü yönetimi.
 
@@ -424,59 +427,78 @@ Tüm borsa uçları yalnızca `site-service` aktörüne açıktır (diğer aktö
 
 ---
 
-## 🎲 Pi_COİN 8 Şans Oyunu Sistemi (3. Parça)
+## 🎲 Pi_COİN 9 Şans Oyunu Sistemi (3. Parça + İyileştirmeler)
 
 > **ÖNEMLİ — SANAL OYUN PARASI:** Sanal oyun parasıdır; gerçek değeri yoktur. 🔞 Sorumlu oyna. Gerçek para, Robux veya dış ödül yoktur; oyun sonuçları bakiye, geçmiş, kimlik veya role göre **asla** ayarlanmaz.
 
-### 1. 8 Şans Oyunu ve Kuralları (`config/games.economy.config.js`, `src/economy/games/`)
+### 1. 9 Şans Oyunu ve Kuralları (`config/games.economy.config.js`, `src/economy/games/`)
 
 | Oyun | Komut / API | Özet Kural ve Ödeme |
 |---|---|---|
-| **Yazı-Tura** | `/sans yazitura <taraf> <bahis>` | `yazı`/`tura` seçimi; kazanma olasılığı `%47,5`, ödeme **`2×`**, teorik RTP **`%95,0`**. Discord'da 3 karelik dönen para animasyonu. |
-| **Piyade Slot** | `/sans slot <bahis>` | 3 makara, 64 ağırlıklı durak, 8 Piyade sembolü (`👑 250×`, `💎 100×`, `🛡️ 50×`, `⚔️ 25×`, `🎯 15×`, `🧱 10×`, `🪙 6×`, `🍀 4×`; 2 eşleşmede `10×`..`0,8×`). Teorik RTP **`%93,03`**. |
-| **Blackjack** | `/sans blackjack <bahis>` | 6 deste, kurpiyer soft 17'ye çeker (H17), Blackjack **6:5** (`2,2×`), ilk 2 kartta Double, Split/Sigorta yok. `21–21` beraberlik iade (Push); hedef `%94–96` RTP aralığı için **19 altı beraberlikler (`17–17`, `18–18`) kasaya** (`DEALER_WINS_TIE_BELOW: 19`; `19–19`, `20–20`, `21–21` iade). |
-| **Taç Roketi (Crash)** | `/sans roket <bahis> [oto_cek]` | Çöküş noktası `floor(95 / U) / 100` (`[1.00×, 100×]`, `%5` anında `1.00×`). Çarpan `m(t) = e^(0.065·t)` **sunucu saatinden** hesaplanır; Discord her `1,5 sn` güvenli düzenlemeyle güncellenir. |
-| **Mayın** | `/sans mayin <bahis> [mayin_sayisi]` | `4×4` (16 kare), `1–14` mayın (varsayılan `3`). Her güvenli karede `0,95 × C(16, k) / C(16 − m, k)` çarpanı (tavan `50×`). 4 satır kare + 5. kontrol satırı (tam 5 `ActionRow`). |
-| **Taç Çarkı + Günlük Bedava** | `/sans cark <bahis>` / `/sans cark-bedava` | Ücretli çark 9 ağırlıklı dilim (`0×`..`25×`, teorik RTP **`%92,00`**, `>=1×` `%45`). **Günlük Bedava Çark** günde 1 kez (`Europe/Istanbul`), bahissiz `50–500 Pi` verir (`faucet.wheel`), **moladayken de çalışır** ve günlük kayıp limitini etkilemez. |
-| **Haftalık Piyango** | `/sans piyango <bilet>` | Bilet `100 Pi` (en çok `20`/hafta). Çekiliş Pazar `21:00 Europe/Istanbul`. 3'ten az bilet varsa havuz sonraki haftaya **devreder**; yeterliyse 1./2./3. `%60/%20/%5` alır, `%15` Merkez Kasası'na aktarılır (`fee.lottery`). Gizlilik açıksa `"Anonim"` yazılır, etiket atılmaz. |
-| **Düello (PvP)** | `/sans duello <rakip> <bahis>` | Üyeler arası Yazı-Tura (`100–2.500 Pi`, `%5` havuz komisyonu `fee.duel`). **Çapraz platform:** Discord ve Google site üyeleri birbirine meydan okuyabilir. Günlük en fazla `10` düello, aynı çiftte günlük net `10.000 Pi` sınırı ve 4+ tekrarda sessiz yetkili izleme uyarısı. |
+| **Yazı-Tura** | `/sans yazitura <bahis> [taraf]` | `yazi`/`tura` seçimi; kazanma olasılığı `%47,5`, ödeme **`2×`**, teorik RTP **`%95,0`**. Yanıtta `{ pick, face, win, payout, proof }` döner; Discord 3 kare animasyon sonrası **`🪙 YAZI` / `👑 TURA`** ve **`✅ Bildin` / `❌ Bilemedin`** gösterir. |
+| **Piyade Slot** | `/sans slot <bahis>` | 3 makara, 64 ağırlıklı durak, 8 Piyade sembolü (`👑 250×`, `7️⃣`, `🥓`, `🚂`, `🔥`, `🛡️`, `🪙`, `🍀`). Teorik RTP **`%93,03`**. |
+| **Blackjack** | `/sans blackjack <bahis>` | 6 deste, kurpiyer soft 17'ye çeker (H17), Blackjack **6:5** (`2,2×`), ilk 2 kartta Double, Split/Sigorta yok. `21–21` beraberlik iade (Push); hedef `%94–96` RTP aralığı için **19 altı beraberlikler (`17–17`, `18–18`) kasaya** (`DEALER_WINS_TIE_BELOW: 19`). |
+| **Taç Roketi (Crash)** | `/sans roket <bahis> [otomatik-cek]` | Çöküş noktası `floor(95 / U) / 100` (`[1.00×, 1000×]`, `%5` anında `1.00×`). Çarpan `m(t) = e^(0.065·t)` **sunucu saatinden** hesaplanır; Discord her `1,5 sn` güvenli düzenlemeyle güncellenir. |
+| **Mayın** | `/sans mayin <bahis> [mayin-sayisi]` | `4×4` (16 kare), `2–8` mayın (varsayılan `3`). Her güvenli karede `0,95 × C(16, k) / C(16 − m, k)` çarpanı. 4 satır kare + 5. kontrol satırı (tam 5 `ActionRow`). |
+| **Taç Çarkı + Günlük Bedava** | `/sans cark <bahis>` / `/sans cark-bedava` | **Sabit 48 dilimli** deterministik yerleşim (`version: "v1"`, dairesel komşu aynı çarpan YOK, yüksek çarpanlar çarka dağılmış; dilim sayıları `0×:22, 0.5×:3, 1.2×:8, 1.5×:6, 2×:4, 3×:2, 5×:1, 10×:1, 25×:1`). Önce çarpan ağırlıkla, sonra o çarpana ait dilim HMAC ile eşit olasılıkla seçilir (`{ multiplier, sliceIndex, sliceCount, payout, proof }`, teorik RTP **`%92,00`**, `>=1×` `%45`). **Günlük Bedava Çark** aynı 48 dilimli yapıyla günde 1 kez bahissiz `50–500 Pi` verir (`faucet.wheel`), **moladayken de çalışır** ve günlük kayıp limitini etkilemez. |
+| **Haftalık Piyango** | `/sans piyango [durum\|bilet-al] [adet]` | Bilet `100 Pi` (en çok `20`/hafta); biletler haftalık sıralı numara alır (**`#0001`...**). Çekiliş Pazar `21:00 Europe/Istanbul`. 3'ten az bilet varsa havuz ve biletler **devreder**; yeterliyse 1./2./3. `%60/%20/%5` alır, `%15` Kasaya aktarılır. **Ödüller çekiliş sonrası otomatik cüzdana yatar** (`payoutMode: "auto"`). Çekiliş sonrası katılımcılara hesap etiketli `lottery.result` SSE (`won`/`lost`/`rollover`) gider; gizlilik açıksa Discord duyurusunda `"Anonim"` yazılır. |
+| **Düello (PvP)** | `/sans duello <kisi> <bahis>` | Üyeler arası %50/%50 çekiliş (`10–5.000 Pi`, `%5` havuz komisyonu `fee.duel`, 10 dk TTL). **Çapraz platform:** Discord ve Google site üyeleri birbirine meydan okuyabilir. Günlük en fazla `10` düello, aynı çiftte günlük net `10.000 Pi` sınırı ve 4+ tekrarda sessiz yetkili izleme uyarısı. |
+| **Piyade Kazı Kazan** | `/sans kazikazan <bilet>` | Bilet fiyatları **`25, 50, 100, 250 Pi`** (autocomplete). `3×3` ızgara + 1 **Çarpan** (`1× %62, 2× %25, 3× %10, 5× %3`). 8 sembol (`👑 1000×`, `7️⃣ 250×`, `🥓 50×`, `🚂 10×`, `🔥 5×`, `🛡️ 2×`, `🪙 1×`, `🍀 0.5×`). **Tam 3 aynı sembol** kazanır (başka sembol `<3`; kaybeden en çok 2, yapay yakın kaçırma artırması YOK). **👑 Taç (1000×) çarpandan muaftır**; ödeme `min(100.000, floor(bilet × kademe × çarpan))`. Sunucu tarafı gizli kazıma (`reveal`: `0..8` / `'mult'` / `'all'`); `10 dk` içinde bitmezse veya yeniden başlatmada otomatik tamamlanır (iade yok). Hedef RTP **`%91,0`**. |
+
+### 1B. Piyade Kazı Kazan Çözülmüş Kademe Tablosu (`node scripts/scratch-solve.js`)
+Küçük kademeler (`0.5×, 1×, 2×, 5×`) tam analitik olasılık çözücüsüyle (`scripts/scratch-solve.js`) `MAX_PAYOUT = 100.000 Pi` tavanı dahil edilerek toplam RTP **`%91,0 ± %0,3`** bandına çözülmüştür (ödeme `%27–32`, `>= fiyat >= %20`, `kâr >= %11`):
+
+| Sembol | Kademe | Çarpan Etkisi | 25 / 50 / 100 Pi Olasılığı | 250 Pi Olasılığı *(Tavan Telafili)* |
+|---|---:|---|---:|---:|
+| 👑 Taç | `1000×` | **Muaf (`1×`)** | `%0,0020` (`20 ppm`) | `%0,0020` (`20 ppm`) |
+| 7️⃣ Yedi | `250×` | `1×–5×` | `%0,0200` (`200 ppm`) | `%0,0200` (`200 ppm`) |
+| 🥓 Bacon | `50×` | `1×–5×` | `%0,1200` (`1.200 ppm`) | `%0,1200` (`1.200 ppm`) |
+| 🚂 Tren | `10×` | `1×–5×` | `%0,9000` (`9.000 ppm`) | `%0,9000` (`9.000 ppm`) |
+| 🔥 Alev | `5×` | `1×–5×` | `%2,2562` (`22.562 ppm`) | `%2,3661` (`23.661 ppm`) |
+| 🛡️ Kalkan | `2×` | `1×–5×` | `%5,1141` (`51.141 ppm`) | `%5,3632` (`53.632 ppm`) |
+| 🪙 Pi | `1×` | `1×–5×` | `%9,2258` (`92.258 ppm`) | `%9,6749` (`96.749 ppm`) |
+| 🍀 Yonca | `0,5×` | `1×–5×` | `%12,0333` (`120.333 ppm`) | `%12,6193` (`126.193 ppm`) |
+| **Analitik Özet** | — | — | **RTP `%90,92 / %91,10 / %90,95`** • Ödeme `%29,67` • `>=Fiyat %22,21` • Kâr `%13,48` | **RTP `%91,00`** • Ödeme `%31,07` • `>=Fiyat %23,24` • Kâr `%14,09` |
 
 ### 2. Kanıtlanabilir Adil Sistem (Provably Fair — `src/economy/games/provablyFair.js`)
 - Oyun motoru, kural, komut, API ve simülasyon dosyalarında **`Math.random` kesinlikle kullanılmaz** (otomatik kod tarama testiyle zorlanır); tüm rastgelelik Node.js `crypto.randomBytes` / `crypto.createHmac` tabanlıdır.
 - Her tur başında `32` baytlık gizli sunucu tohumu (`serverSeed`) üretilir ve yalnızca **SHA-256 özeti (`commitHash`)** kullanıcıya gösterilir.
-- Tüm oyun sonuçları (deste Fisher-Yates karıştırması, 3 makara, roket çöküş noktası, mayın konumları, çark dilimi, piyango bilet çekilişi, düello sonucu) deterministik `HMAC-SHA256(serverSeed, "${acct}:${nonce}:${game}:${counter}")` akışından türetilir.
-- Tur bittiğinde `serverSeed` açıklanır; son **5.000** turun kanıt kaydı saklanır ve herkes `/sans dogrula <tur>` veya `GET /api/economy/games/verify/:roundId` ile sonucu bağımsız yeniden hesaplayarak doğrulayabilir.
+- Tüm oyun sonuçları (deste Fisher-Yates karıştırması, 3 makara, roket çöküş noktası, mayın konumları, çark çarpanı ve 48-dilim `sliceIndex`, Kazı Kazan 3×3 ızgara + çarpan, piyango bilet çekilişi, düello sonucu) deterministik `HMAC-SHA256(serverSeed, "${acct}:${nonce}:${game}:${counter}")` akışından türetilir.
+- Tur bittiğinde `serverSeed` açıklanır; son **5.000** turun kanıt kaydı saklanır ve herkes `/sans dogrula <tur>` veya `GET /api/economy/games/rounds/:turId/proof` ile sonucu (çarklarda `sliceIndex` dahil) bağımsız yeniden hesaplayarak doğrulayabilir.
 
-### 3. Bahis Sınırları, Emanet (Escrow), Sorumlu Oyun ve Kurtarma
-- **Bahis Sınırları:** En az `10 Pi`; en fazla `min(oyun tavanı, cüzdanın %25'i)`. Yeni üye (`<24 saat`) tavanı `100 Pi`. Bahis girişi tam sayı, `%25`, `yarisi`/`half` veya `hepsi`/`all` (tavana kırpılarak) kabul eder.
-- **Emanet Hesabı (`sys:escrow`):** Açık turlar (Blackjack, Roket, Mayın), Haftalık Piyango havuzu ve bekleyen Düello bahisleri defterde `game.bet` ile `sys:escrow` hesabında kilitlenir; sonuçta `game.settle`/`game.win` ile dağıtılır veya iptalde `game.refund` ile iade edilir (`game.refund` günlük kayıp limitini geri açar).
-- **Sorumlu Oyun Zorlaması:** Her oyundan önce `canPlayGames` kontrol edilir (hesap durumu, rol kapısı, günlük kayıp limiti, geri alınamaz mola, yeni üye tavanı). Aynı anda aynı oyunda `1`, toplam en fazla `2` açık oyun; ardışık `3` *"Tekrar Oyna"* sonrası buton kaldırılır ve nazik ara mesajı gösterilir; `45 dk` oturumda tek seferlik mola düğmesi sunulur. Tüm herkese açık Discord oyun mesajları `15 dk` sonra silinir; `/sans bilgi` ve `/sans dogrula` her kanalda ephemeral çalışır, diğer alt komutlar yalnızca `COMMAND_CHANNEL_IDS` içinde açılır.
-- **Zaman Aşımı, Çökme Kurtarma ve Çapraz Platform Kuralı:** Discord'da açılan oyun siteden yönetilemez (`WRONG_PLATFORM`) ve tam tersi; bot açılışında veya zaman aşımında (`BJ 180 sn`, `Mayın 300 sn`, `Roket 120 sn`, `Düello 10 dk`) açık turlar kayıpsız kapatılır (BJ otomatik `Dur`, Roket sunucu saatine göre çek/patla, Mayın `>=1` güvenli kare otomatik çek / `0` kare tam iade, Düello süresi dolunca tam iade). Hesap dondurulursa veya silinirse açık turlar otomatik kapatılıp çözülür.
+### 3. Bahis Sınırları, Emanet (Escrow), Sorumlu Oyun, Kurtarma ve Bildirim Akışları
+- **Bahis Sınırları:** En az `10 Pi` (Kazı Kazan biletleri `25/50/100/250 Pi`); en fazla `min(oyun tavanı, cüzdanın %25'i)`. Yeni üye (`<24 saat`) tavanı `100 Pi`. Bahis girişi tam sayı, `%25`, `yarisi`/`half` veya `hepsi`/`all` (tavana kırpılarak) kabul eder.
+- **Emanet Hesabı (`sys:escrow`):** Açık turlar (Blackjack, Roket, Mayın, Kazı Kazan), Haftalık Piyango havuzu ve bekleyen Düello bahisleri defterde `game.bet` ile `sys:escrow` hesabında kilitlenir; sonuçta `game.settle`/`game.win` ile dağıtılır veya iptalde `game.refund` ile iade edilir.
+- **Sorumlu Oyun Zorlaması:** Her oyundan önce `canPlayGames` kontrol edilir (hesap durumu, rol kapısı, günlük kayıp limiti, geri alınamaz mola, yeni üye tavanı). Aynı anda aynı oyunda `1`, toplam en fazla `2` açık oyun; ardışık `3` *"Tekrar Oyna"* sonrası buton kaldırılır; `45 dk` oturumda tek seferlik mola düğmesi sunulur. Tüm herkese açık Discord oyun mesajları `15 dk` sonra silinir; `/sans bilgi` ve `/sans dogrula` her kanalda ephemeral çalışır, diğer alt komutlar yalnızca `COMMAND_CHANNEL_IDS` içinde açılır.
+- **Zaman Aşımı, Çökme Kurtarma ve Çapraz Platform Kuralı:** Discord'da açılan oyun siteden yönetilemez (`WRONG_PLATFORM`) ve tam tersi; bot açılışında veya zaman aşımında (`BJ 180 sn`, `Mayın 300 sn`, `Roket 120 sn`, `Kazı Kazan 600 sn`, `Düello 10 dk`) açık turlar kayıpsız kapatılır (BJ otomatik `Dur`, Roket sunucu saatine göre çek/patla, Mayın `>=1` güvenli kare otomatik çek / `0` kare tam iade, **Kazı Kazan tümü açılıp ödenir — iade yok**, Düello süresi dolunca tam iade).
+- **Düello ve Transfer Bildirim Akışları (`ECONOMY.NOTICE_CHANNEL_ID = '1559316204030533722'`, `TRANSFER_CHANNEL_NOTICE = true`):**
+  - **Düello Teklifi:** Hem Discord'dan hem siteden oluşturulduğunda alıcı **Discord üyesiyse** bot komut kanalına yalnızca alıcıyı etiketleyen (`allowedMentions: { users: [alıcı] }`) `"⚔️ <teklif eden> sana <bahis> Pi düello teklif etti. Süre: <t:..:R>"` mesajı + `[✅ Kabul Et]` `[✖️ Reddet]` butonları gönderilir; kabul/ret/iptal/süre dolumunda mesaj güncellenir ve butonlar kaldırılır. İki platformdan eşzamanlı kabul tek sefer kilitlidir. Alıcı **Google (site) üyesiyse** Discord'a hiçbir şey yazılmaz, yalnızca hesap etiketli SSE (`duel.offer`, `duel.update`, `duel.result`) gider.
+  - **Transfer:** Alıcıya hesap etiketli `transfer.received` (`{ from, fromDisplayName, amount }`) SSE olayı gider. `TRANSFER_CHANNEL_NOTICE` açıksa ve alıcı **Discord üyesiyse** komut kanalına alıcıyı etiketleyen ve **2 dakika sonra otomatik silinen** `"💸 <gönderen> -> <alıcı>: <tutar> Pi"` notu düşer; alıcı Google üyesiyse yalnız site olayı gider.
 
 ### 4. Monte Carlo RTP Doğrulama Sonuçları (`npm run games:simulate`)
-`scripts/games-simulate.js` ile toplam **6.500.000** tur üzerinde doğrulama yapılmıştır:
+`scripts/games-simulate.js` ile toplam **9.500.000** simüle tur/bilet üzerinde doğrulama yapılmıştır:
 
-| Oyun | Simüle Tur | Hedef RTP | Ölçülen RTP | Ek Ölçütler | Durum |
+| Oyun | Simüle Tur / Bilet | Hedef RTP | Ölçülen RTP | Ek Ölçütler | Durum |
 |---|---:|---|---|---|---:|
-| Yazı-Tura | `500.000` | `%95,0 ± %0,5` | **`%95,158`** | Kazanma `%47,579` | ✅ |
-| Piyade Slot | `2.000.000` | `%93,0 ± %0,5` | **`%92,937`** | İsabet `%47,69`, `>=1×` `%30,60`, maks `250×` | ✅ |
-| Blackjack *(temel strateji)* | `1.000.000` | `%94,0 – %96,0` | **`%94,574`** | Standart 6:5 H17 `%97,736` çıktığı için `<19` beraberlik kasa kuralı (`DEALER_WINS_TIE_BELOW: 19`, `21–21` Push) ile ayarlandı | ✅ |
-| Taç Roketi (`2,0×` oto-çek) | `500.000` | `%95,0 ± %0,5` | **`%94,869`** | Hedefe ulaşma `%47,435` | ✅ |
-| Taç Roketi (`5,0×` oto-çek) | `1.000.000` | `%95,0 ± %1,0` | **`%94,534`** | Hedefe ulaşma `%18,907` | ✅ |
-| Mayın (`3` mayın, `3` kare) | `500.000` | `%95,0 ± %0,5` | **`%94,972`** | Çarpan `1,8601×`, kazanma `%51,058` | ✅ |
-| Taç Çarkı | `1.000.000` | `%92,0 ± %0,5` | **`%91,915`** | `>=1×` `%44,94` (hedef `%45 ± %1`) | ✅ |
+| Yazı-Tura | `500.000` | `%95,0 ± %0,5` | **`%94,860`** | Kazanma `%47,43` | ✅ |
+| Piyade Slot | `2.000.000` | `%93,0 ± %0,5` | **`%92,815`** | İsabet `%47,65`, `>=1×` `%30,58`, maks `250×` | ✅ |
+| Blackjack *(temel strateji)* | `1.000.000` | `%94,0 – %96,0` | **`%94,527`** | `6:5 H17`, `21–21` Push, `<19` beraberlik kasa (`DEALER_WINS_TIE_BELOW: 19`) | ✅ |
+| Taç Roketi (`2,0×` / `5,0×`) | `500k` / `1M` | `%95,0 ± %0,5` | **`%95,101`** / **`%94,953`** | Sunucu saati kesin, oto-çek destekli | ✅ |
+| Mayın (`3` mayın, `3` kare) | `500.000` | `%95,0 ± %0,5` | **`%94,983`** | Çarpan `1,8601×` | ✅ |
+| **Taç Çarkı (48 dilim `v1`)** | **`1.000.000`** | **`%92,0 ± %0,3`** | **`%92,132`** | **Maks çarpan frekans sapması `%0,0684` (`<= %0,3`)**, `>=1×` `%44,93`, 0 dilim uyumsuzluğu | ✅ |
+| **Piyade Kazı Kazan (4 fiyat)** | **`3.000.000`** | **`%91,0 ± %0,3`** | **Analitik `%90,992` / MC `%91,005`** | `<=50×` sapma `%0,055`, **Ödeme `%30,015`** (`%27–32`), **`>=Fiyat %22,468`** (`>=%20`), **Kâr `%13,632`** (`>=%11`), `1000×` `58` kez | ✅ |
 
 ### 5. REST API, SSE ve Piyade AI Güncellemesi
 Tüm oyun uçları yalnızca `site-service` aktörüne açıktır (`X-Acting-Account` ve yazan uçlarda `Idempotency-Key` zorunlu; yanıtlarda zorunlu sanal para uyarısı yer alır):
-- `GET /api/economy/games/config` — Oyun kuralları, ödeme tabloları, bahis limitleri.
-- `GET /api/economy/games/active` — Kullanıcının açık oyun turları (platform bilgisiyle).
-- `POST /api/economy/games/:game/start` (`coinflip`, `slot`, `blackjack`, `rocket`, `mines`, `wheel`) & `POST /api/economy/games/:game/action` (`hit`/`stand`/`double`, `pick`/`cashout`, `cashout`).
-- `GET /api/economy/games/verify/:roundId` — Kanıtlanabilir adil tur doğrulama (`serverSeed`, `commitHash`, yeniden hesaplanan sonuç).
-- `POST /api/economy/wheel/free` — Günlük bedava Taç Çarkı (moladayken de açık).
-- `GET /api/economy/lottery`, `POST /api/economy/lottery/buy` (`{ count }`) — Haftalık Piyango havuzu ve bilet alımı.
-- `GET /api/economy/duels`, `POST /api/economy/duels` (`{ opponent, bet }`), `POST /api/economy/duels/:id/accept|decline|cancel` — Çapraz platform PvP düello uçları.
-- **SSE (`GET /api/economy/stream`):** Yeni olaylar: `lottery` (havuz/çekiliş), `duel` (teklif/sonuç), `game` (büyük kazanç / anonim özet).
-- **Piyade AI Bilgi Tabanı (`knowledge/manual/economy.tr.md`, `economy.en.md`):** Pi_COİN çekirdek, kurgusal borsa (`{{SITE}}/borsa`), 8 şans oyunu, kanıtlanabilir adil doğrulama ve sorumlu oyun SSS'leri eklendi. AI kesinlikle yatırım/al-sat/bahis stratejisi tavsiyesi vermez; `/ekonomi` komutunun yalnızca Developer'a özel olduğunu korur (`tests/ai/golden.json` +28 yeni altın soru).
+- `GET /api/economy/games` — 9 oyun kataloğu, 48 dilimli `wheel: { sliceCount: 48, layout, version, free }`, `kazikazan` fiyatları/kademe & çarpan tabloları/hedef RTP, bahis limitleri ve sorumlu oyun durumu.
+- `GET /api/economy/games/sessions/active` & `GET /api/economy/games/sessions/:sid/state` — Kullanıcının açık oyun turları (gizli alanlar asla sızmaz).
+- `POST /api/economy/games/:id/start` (`yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `kazikazan`; `{ bet }` veya Kazı Kazan için `{ price }`) & `POST /api/economy/games/sessions/:sid/action` (`hit`/`stand`/`double`, `pick`/`cashout`, `cashout`, Kazı Kazan `{ type: 'reveal', cell: 0..8 | 'mult' | 'all' }`).
+- `GET /api/economy/games/rounds/:turId/proof` — Kanıtlanabilir adil tur doğrulama (`serverSeed`, `commitHash`, çark `sliceIndex`, Kazı Kazan ızgara/çarpan dahil).
+- `POST /api/economy/wheel/free` — Günlük bedava 48-dilimli Taç Çarkı (moladayken de açık).
+- `GET /api/economy/lottery` (`participants`, `totalTickets`, `payoutMode: 'auto'`), `GET /api/economy/lottery/me` (`weekTickets`, son 8 hafta kişisel `pastDraws`), `POST /api/economy/lottery/tickets` (`{ count }` → `{ tickets: [{ no }], totalMine, week, drawAt, poolNow, participants, totalTickets, minTicketsForDraw, payoutMode: 'auto' }`).
+- `GET /api/economy/duels?scope=pending`, `POST /api/economy/duels` (`{ to, bet }`), `POST /api/economy/duels/:id/accept|decline|cancel` — Çapraz platform PvP düello uçları.
+- **SSE (`GET /api/economy/stream`):** Hesap etiketli ve genel olaylar: `lottery`, `lottery.result` (`won`/`lost`/`rollover`), `duel`, `duel.offer`, `duel.update`, `duel.result`, `transfer.received`, `game`, `wallet`, `tick`, `candle`, `news`, `event`, `halt`, `resume`, `fill`, `mood`.
+- **Piyade AI Bilgi Tabanı (`knowledge/manual/economy.tr.md`, `economy.en.md`):** Pi_COİN çekirdek, kurgusal borsa (`{{SITE}}/borsa`), 9 şans oyunu (Piyade Kazı Kazan dahil), 48 dilimli çark, piyango bilet numaraları ve otomatik ödeme, düello/transfer bildirimleri, kâr/zarar kuralları ve sorumlu oyun SSS'leri güncellendi (`tests/ai/golden.json` toplam 38 ekonomi altın sorusu).
 
 ---
 
@@ -552,4 +574,5 @@ Her değişiklikten sonra mutlaka çalıştırılmalıdır:
 - `npm run eco:verify` : Pi_COİN değişmez defterini baştan oynatıp tüm bakiyeleri ve değişmezleri doğrular.
 - `npm run eco:simulate-core` : 200 hesap ve 90 gün üzerinde çökme toparlama kanıtlı ekonomi çekirdek simülasyonunu çalıştırır.
 - `npm run market:simulate` : 365 simüle gün, 300 yatırımcı ve 20.000 yollu Monte Carlo ile kurgusal borsa fiyat/oynaklık/korelasyon/haber/defter doğrulamasını çalıştırır.
-- `npm run games:simulate` : 6.500.000 simüle tur üzerinde 8 şans oyununun (Yazı-Tura, Slot, Blackjack temel strateji, Roket, Mayın, Taç Çarkı) Monte Carlo RTP ve isabet doğruluğunu ölçer.
+- `npm run games:simulate` : 9.500.000 simüle tur/bilet üzerinde 9 şans oyununun (Yazı-Tura, Slot, Blackjack temel strateji, Roket, Mayın, 48 dilimli Taç Çarkı 1M, Piyade Kazı Kazan 3M) Monte Carlo RTP ve isabet doğruluğunu ölçer.
+- `node scripts/scratch-solve.js` : Piyade Kazı Kazan kademe olasılıklarını tam analitik olarak çözer ve tüm bilet fiyatları (`25/50/100/250 Pi`) için RTP/sıklık hedeflerini doğrular.
