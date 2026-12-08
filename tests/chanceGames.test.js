@@ -957,7 +957,7 @@ test('9. /sans, /ekonomi durum, REST API, SSE olayları, capabilities (economy-g
     // GET /api/economy/games
     const catRes = await httpRequest(port, { reqPath: '/api/economy/games', headers: siteHeaders });
     assert.equal(catRes.status, 200);
-    assert.equal(catRes.json.games.length, 8);
+    assert.equal(catRes.json.games.length, 9);
     assert.match(catRes.json.gameDisclaimer, /Sanal oyun parası/);
 
     // SSE bağlantısı aç ve game + lottery + duel olaylarını canlı dinle!

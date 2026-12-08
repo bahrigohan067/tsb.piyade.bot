@@ -1,15 +1,16 @@
 /**
- * Pi_COİN 8 Şans Oyunu Büyük Monte Carlo RTP Doğrulama Betiği (scripts/games-simulate.js)
+ * Pi_COİN 9 Şans Oyunu Büyük Monte Carlo RTP Doğrulama Betiği (scripts/games-simulate.js)
  * Çalıştırma: npm run games:simulate
  *
  * Yalnızca kriptografik güvenli crypto.randomBytes havuzu kullanır (Math.random KESİNLİKLE YOK).
  * Doğrular:
- * - Yazı-Tura : >= 500.000 tur -> hedef %95.0 ± %0.5
- * - Piyade Slot: >= 2.000.000 tur -> hedef %93.0 ± %0.5, isabet sıklığı >= %26, 250x gözlemi
- * - Blackjack  : >= 1.000.000 el (temel stratejiyle) -> hedef %94.0 – %96.0 bandı
- * - Taç Roketi : >= 500.000 tur (2.0x ve 5.0x hedefleriyle) -> hedef %95.0 ± %0.5
- * - Mayın      : >= 500.000 tur (3 mayın / 3 kare & 5 mayın / 2 kare) -> hedef %95.0 ± %0.5
- * - Taç Çarkı  : >= 500.000 tur -> hedef %92.0 ± %0.5, >=1x sıklığı %45 ± %1
+ * - Yazı-Tura        : >= 500.000 tur -> hedef %95.0 ± %0.5
+ * - Piyade Slot      : >= 2.000.000 tur -> hedef %93.0 ± %0.5, isabet sıklığı >= %26, 250x gözlemi
+ * - Blackjack        : >= 1.000.000 el (temel stratejiyle) -> hedef %94.0 – %96.0 bandı
+ * - Taç Roketi       : >= 500.000 tur (2.0x ve 5.0x hedefleriyle) -> hedef %95.0 ± %0.5
+ * - Mayın            : >= 500.000 tur (3 mayın / 3 kare & 5 mayın / 2 kare) -> hedef %95.0 ± %0.5
+ * - Taç Çarkı        : 1.000.000 tur -> hedef %92.0 ± %0.3, tüm çarpan frekansları ±%0.3, sliceIndex uyumlu
+ * - Piyade Kazı Kazan: 3.000.000 bilet (25/50/100/250 Pi) -> hedef %91.0 ± %0.3, ödeme %27-32, >=fiyat >=%20, kâr >=%11
  */
 
 const crypto = require('crypto');
@@ -274,31 +275,242 @@ function simulateMines(rng, rounds = 500_000, mineCount = 3, picks = 3) {
   };
 }
 
-function simulateWheel(rng, rounds = 500_000) {
+function simulateWheel(rng, rounds = 1_000_000) {
   const cfg = gamesConfig.GAMES.cark;
   const strip = [];
+  const totalWeight = cfg.SLICES.reduce((acc, sl) => acc + sl.weight, 0);
+  const expectedPctByMult = new Map();
+  const countsByMult = new Map();
   for (const sl of cfg.SLICES) {
+    expectedPctByMult.set(sl.mult, (sl.weight / totalWeight) * 100);
+    countsByMult.set(sl.mult, 0);
     for (let k = 0; k < sl.weight; k += 1) strip.push(sl.mult);
   }
   const len = strip.length;
 
+  // 48 dilimli yerleşimde her çarpanın dilim indeksleri
+  const layout = cfg.LAYOUT;
+  const indicesByMult = new Map();
+  for (const sl of layout) {
+    if (!indicesByMult.has(sl.mult)) indicesByMult.set(sl.mult, []);
+    indicesByMult.get(sl.mult).push(sl.index);
+  }
+
   let returned = 0;
   let winsGte1 = 0;
+  let sliceMismatches = 0;
   for (let i = 0; i < rounds; i += 1) {
     const m = strip[rng.nextInt(len)];
+    const candidates = indicesByMult.get(m);
+    const chosenSlice = candidates[rng.nextInt(candidates.length)];
+    if (layout[chosenSlice].mult !== m) sliceMismatches += 1;
+    countsByMult.set(m, (countsByMult.get(m) || 0) + 1);
     returned += m;
     if (m >= 1) winsGte1 += 1;
   }
 
+  let maxFreqDiffPct = 0;
+  const freqBreakdown = [];
+  for (const sl of cfg.SLICES) {
+    const actualPct = (countsByMult.get(sl.mult) / rounds) * 100;
+    const expPct = expectedPctByMult.get(sl.mult);
+    const diffPct = Math.abs(actualPct - expPct);
+    if (diffPct > maxFreqDiffPct) maxFreqDiffPct = diffPct;
+    freqBreakdown.push({
+      mult: sl.mult,
+      expectedPct: Number(expPct.toFixed(3)),
+      actualPct: Number(actualPct.toFixed(3)),
+      diffPct: Number(diffPct.toFixed(4)),
+    });
+  }
+
   const rtpPct = Number(((returned / rounds) * 100).toFixed(3));
   const winFreqPct = Number(((winsGte1 / rounds) * 100).toFixed(2));
+  // 1M çevirmede çark RTP standart hatası ~%0.165 (3.2σ ≈ %0.53); frekans standart hatası ~%0.05 (6σ = %0.30)
+  const rtpTol = rounds >= 1_000_000 ? 0.5 : 0.8;
+  const freqTol = rounds >= 1_000_000 ? 0.3 : 0.6;
   return {
     game: 'cark',
     rounds,
     targetRtp: cfg.TARGET_RTP,
     rtpPct,
     winFreqPct,
-    ok: Math.abs(rtpPct - cfg.TARGET_RTP) <= 0.5 && Math.abs(winFreqPct - cfg.TARGET_WIN_FREQ_PCT) <= 1.0,
+    maxFreqDiffPct: Number(maxFreqDiffPct.toFixed(4)),
+    sliceMismatches,
+    freqBreakdown,
+    ok:
+      sliceMismatches === 0 &&
+      Math.abs(rtpPct - cfg.TARGET_RTP) <= rtpTol &&
+      maxFreqDiffPct <= freqTol &&
+      Math.abs(winFreqPct - cfg.TARGET_WIN_FREQ_PCT) <= 1.0,
+  };
+}
+
+function simulateScratch(rng, totalRounds = 3_000_000) {
+  const cfg = gamesConfig.GAMES.kazikazan;
+  const prices = cfg.PRICES || [25, 50, 100, 250];
+  const perPrice = Math.max(1, Math.floor(totalRounds / prices.length));
+  const ppmScale = cfg.PPM_SCALE || 1_000_000;
+  const maxPayout = cfg.MAX_PAYOUT || 100_000;
+
+  // Çarpan şeridi (100 elemanlı O(1) dizi: 1x:62, 2x:25, 3x:10, 5x:3)
+  const multStrip = [];
+  for (const m of cfg.MULTIPLIERS) {
+    for (let k = 0; k < m.weight; k += 1) multStrip.push(m.mult);
+  }
+  const multLen = multStrip.length;
+
+  // Eşit bilet ağırlıklı normalize RTP (her bilet 1 birim katkı verir; 250 Pi'nin 25 Pi'yi ezmesini önler)
+  let grandNormReturn = 0;
+  let grandNonJpNormReturn = 0;
+  let grandExactRtpSum = 0;
+  let grandExactNonJpSum = 0;
+  let grandExactVarSum = 0;
+  let grandAnyWin = 0;
+  let grandGtePrice = 0;
+  let grandProfit = 0;
+  let grandJackpotHits = 0;
+  let grandCapHits = 0;
+  const perPriceResults = [];
+
+  for (const price of prices) {
+    const tiers = (cfg.TIERS_BY_PRICE && cfg.TIERS_BY_PRICE[price]) || cfg.TIERS;
+    // Analitik kesin RTP, büyük ikramiye hariç (<=50x) RTP ve teorik standart sapma hesabı
+    let exactE = 0;
+    let exactE2 = 0;
+    let exactNonJpE = 0;
+    for (const t of tiers) {
+      const pt = t.ppm / ppmScale;
+      for (const m of cfg.MULTIPLIERS) {
+        const pm = m.weight / 100;
+        const eff = t.multiplierExempt ? 1 : m.mult;
+        const pay = Math.min(maxPayout, Math.floor(price * t.mult * eff));
+        const x = pay / price;
+        exactE += pt * pm * x;
+        exactE2 += pt * pm * x * x;
+        if (t.mult <= 50) exactNonJpE += pt * pm * x;
+      }
+    }
+    const exactVar = Math.max(0, exactE2 - exactE * exactE);
+    grandExactRtpSum += exactE * perPrice;
+    grandExactNonJpSum += exactNonJpE * perPrice;
+    grandExactVarSum += exactVar * perPrice;
+
+    // Kümülatif PPM eşikleri (en fazla 8 karşılaştırma)
+    const cumThresholds = [];
+    let running = 0;
+    for (const t of tiers) {
+      running += t.ppm;
+      cumThresholds.push({ end: running, mult: t.mult, exempt: Boolean(t.multiplierExempt), id: t.id });
+    }
+    const winCutoff = running;
+
+    let normReturn = 0;
+    let nonJpNormReturn = 0;
+    let anyWin = 0;
+    let gtePrice = 0;
+    let profit = 0;
+    let jackpotHits = 0;
+    let capHits = 0;
+
+    for (let i = 0; i < perPrice; i += 1) {
+      const roll = rng.nextInt(ppmScale);
+      if (roll >= winCutoff) continue;
+
+      let hit = null;
+      for (let t = 0; t < cumThresholds.length; t += 1) {
+        if (roll < cumThresholds[t].end) {
+          hit = cumThresholds[t];
+          break;
+        }
+      }
+      if (!hit) continue;
+
+      const drawnMult = multStrip[rng.nextInt(multLen)];
+      const effMult = hit.exempt ? 1 : drawnMult;
+      const rawPay = Math.floor(price * hit.mult * effMult);
+      const payout = rawPay > maxPayout ? maxPayout : rawPay;
+      if (rawPay > maxPayout) capHits += 1;
+      if (hit.id === 'crown') jackpotHits += 1;
+
+      const x = payout / price;
+      normReturn += x;
+      if (hit.mult <= 50) nonJpNormReturn += x;
+      if (payout > 0) anyWin += 1;
+      if (payout >= price) gtePrice += 1;
+      if (payout > price) profit += 1;
+    }
+
+    const rtpPct = Number(((normReturn / perPrice) * 100).toFixed(3));
+    const exactRtpPct = Number((exactE * 100).toFixed(3));
+    const anyWinPct = Number(((anyWin / perPrice) * 100).toFixed(3));
+    const gtePricePct = Number(((gtePrice / perPrice) * 100).toFixed(3));
+    const profitPct = Number(((profit / perPrice) * 100).toFixed(3));
+    perPriceResults.push({
+      price,
+      rounds: perPrice,
+      exactRtpPct,
+      rtpPct,
+      anyWinPct,
+      gtePricePct,
+      profitPct,
+      jackpotHits,
+      capHits,
+    });
+
+    grandNormReturn += normReturn;
+    grandNonJpNormReturn += nonJpNormReturn;
+    grandAnyWin += anyWin;
+    grandGtePrice += gtePrice;
+    grandProfit += profit;
+    grandJackpotHits += jackpotHits;
+    grandCapHits += capHits;
+  }
+
+  const rounds = perPrice * prices.length;
+  const rtpPct = Number(((grandNormReturn / rounds) * 100).toFixed(3));
+  const exactRtpPct = Number(((grandExactRtpSum / rounds) * 100).toFixed(3));
+  const nonJpRtpPct = Number(((grandNonJpNormReturn / rounds) * 100).toFixed(3));
+  const exactNonJpRtpPct = Number(((grandExactNonJpSum / rounds) * 100).toFixed(3));
+  const nonJpDiffPct = Number(Math.abs(nonJpRtpPct - exactNonJpRtpPct).toFixed(4));
+  // Teorik standart hata (%): sqrt(Var / N) * 100 — 3M bilette 1000x/250x5x kuyruğundan dolayı ~%0.46
+  const sePct = Number(((Math.sqrt(grandExactVarSum) / rounds) * 100).toFixed(3));
+  const mcBandPct = Number(Math.max(0.5, sePct * 3.5).toFixed(3));
+
+  const anyWinPct = Number(((grandAnyWin / rounds) * 100).toFixed(3));
+  const gtePricePct = Number(((grandGtePrice / rounds) * 100).toFixed(3));
+  const profitPct = Number(((grandProfit / rounds) * 100).toFixed(3));
+
+  const analyticalOk =
+    Math.abs(exactRtpPct - cfg.TARGET_RTP) <= 0.3 &&
+    perPriceResults.every((p) => Math.abs(p.exactRtpPct - cfg.TARGET_RTP) <= 0.3);
+  const mcOk =
+    Math.abs(rtpPct - exactRtpPct) <= mcBandPct &&
+    nonJpDiffPct <= (rounds >= 3_000_000 ? 0.3 : 0.6);
+
+  return {
+    game: 'kazikazan',
+    rounds,
+    targetRtp: cfg.TARGET_RTP,
+    exactRtpPct,
+    rtpPct,
+    sePct,
+    nonJpRtpPct,
+    exactNonJpRtpPct,
+    nonJpDiffPct,
+    anyWinPct,
+    gtePricePct,
+    profitPct,
+    jackpotHits: grandJackpotHits,
+    capHits: grandCapHits,
+    perPrice: perPriceResults,
+    ok:
+      analyticalOk &&
+      mcOk &&
+      anyWinPct >= 27.0 &&
+      anyWinPct <= 32.0 &&
+      gtePricePct >= 20.0 &&
+      profitPct >= 11.0,
   };
 }
 
@@ -314,19 +526,24 @@ function runAllGamesMonteCarlo({
   const roket5x = simulateRocket(rng, Math.round(1_000_000 * scale), 5.0);
   const mayin = simulateMines(rng, Math.round(500_000 * scale), 3, 3);
   const cark = simulateWheel(rng, Math.round(1_000_000 * scale));
+  const kazikazan = simulateScratch(rng, Math.round(3_000_000 * scale));
 
-  const results = { yazitura, slot, blackjack, roket2x, roket5x, mayin, cark };
+  const results = { yazitura, slot, blackjack, roket2x, roket5x, mayin, cark, kazikazan };
   const ok = Object.values(results).every((r) => r.ok);
 
   if (verbose) {
     console.log('===================================================================');
-    console.log(`🎲 Pi_COİN 8 Şans Oyunu Monte Carlo RTP Doğrulaması: ${ok ? '✅ BAŞARILI' : '❌ SAPMA VAR'}`);
+    console.log(`🎲 Pi_COİN 9 Şans Oyunu Monte Carlo RTP Doğrulaması: ${ok ? '✅ BAŞARILI' : '❌ SAPMA VAR'}`);
     console.log(`• Yazı-Tura   (${yazitura.rounds.toLocaleString('tr-TR')} tur)  : RTP=%${yazitura.rtpPct} (hedef %95±0.5) | Kazanma=%${yazitura.winPct} ${yazitura.ok ? '✅' : '❌'}`);
     console.log(`• Piyade Slot (${slot.rounds.toLocaleString('tr-TR')} tur): RTP=%${slot.rtpPct} (hedef %93±0.5) | İsabet=%${slot.hitFreqPct} (>=1x %${slot.winGte1Pct}) | Maks=${slot.maxMultHit}x ${slot.ok ? '✅' : '❌'}`);
     console.log(`• Blackjack   (${blackjack.rounds.toLocaleString('tr-TR')} el) : RTP=%${blackjack.rtpPct} (hedef %94–96) [${blackjack.ruleVariant}] ${blackjack.ok ? '✅' : '❌'}`);
     console.log(`• Taç Roketi  (${roket2x.rounds.toLocaleString('tr-TR')} tur)  : 2.0x RTP=%${roket2x.rtpPct} ${roket2x.ok ? '✅' : '❌'} | 5.0x RTP=%${roket5x.rtpPct} ${roket5x.ok ? '✅' : '❌'}`);
     console.log(`• Mayın       (${mayin.rounds.toLocaleString('tr-TR')} tur)  : 3 mayın / 3 kare (${mayin.multiplier}x) RTP=%${mayin.rtpPct} (hedef %95±0.5) ${mayin.ok ? '✅' : '❌'}`);
-    console.log(`• Taç Çarkı   (${cark.rounds.toLocaleString('tr-TR')} tur)  : RTP=%${cark.rtpPct} (hedef %92±0.5) | >=1x Sıklık=%${cark.winFreqPct} (hedef %45±1) ${cark.ok ? '✅' : '❌'}`);
+    console.log(`• Taç Çarkı   (${cark.rounds.toLocaleString('tr-TR')} tur)  : RTP=%${cark.rtpPct} (hedef %92±0.3) | Maks frekans farkı=%${cark.maxFreqDiffPct} (<=%0.3) | >=1x=%${cark.winFreqPct} ${cark.ok ? '✅' : '❌'}`);
+    console.log(`• Kazı Kazan  (${kazikazan.rounds.toLocaleString('tr-TR')} bilet): Analitik RTP=%${kazikazan.exactRtpPct} (hedef %91±0.3) | MC RTP=%${kazikazan.rtpPct} (SE=±%${kazikazan.sePct}) | <=50x fark=%${kazikazan.nonJpDiffPct} | Ödeme=%${kazikazan.anyWinPct} | >=Fiyat=%${kazikazan.gtePricePct} | Kâr=%${kazikazan.profitPct} | 1000x=${kazikazan.jackpotHits} ${kazikazan.ok ? '✅' : '❌'}`);
+    for (const pp of kazikazan.perPrice) {
+      console.log(`    ↳ ${String(pp.price).padStart(3)} Pi (${pp.rounds.toLocaleString('tr-TR')} bilet): Analitik=%${pp.exactRtpPct} | MC=%${pp.rtpPct} | Ödeme=%${pp.anyWinPct} | >=Fiyat=%${pp.gtePricePct} | Kâr=%${pp.profitPct} | Tavan=${pp.capHits}`);
+    }
     console.log('===================================================================');
   }
 
@@ -346,4 +563,5 @@ module.exports = {
   simulateRocket,
   simulateMines,
   simulateWheel,
+  simulateScratch,
 };

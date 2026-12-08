@@ -190,5 +190,15 @@
   { "id": 185, "group": "v2", "q": "Günlük kayıp limiti (/pi limit) ve geri alınamaz mola (/pi mola) nasıl konur?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["24 saat", "geri alınamaz", "/pi limit", "/pi mola"] },
   { "id": 186, "group": "v2", "q": "How do provably fair verification and responsible gaming limits work in /games?", "expectFiles": ["economy.en.md"], "expectKeywords": ["hmac-sha256", "/games verify", "/pi limit", "/pi break"] },
   { "id": 187, "group": "v2", "q": "Can I spin the daily free wheel while on a break?", "expectFiles": ["economy.en.md"], "expectKeywords": ["free-wheel", "break", "50–500"] },
-  { "id": 188, "group": "v2", "q": "What are the exchange fees, profit tax, and circuit breaker rules?", "expectFiles": ["economy.en.md"], "expectKeywords": ["0.5%", "2%", "circuit breaker"] }
+  { "id": 188, "group": "v2", "q": "What are the exchange fees, profit tax, and circuit breaker rules?", "expectFiles": ["economy.en.md"], "expectKeywords": ["0.5%", "2%", "circuit breaker"] },
+  { "id": 189, "group": "v2", "q": "Piyade Kazı Kazan (/sans kazikazan) bilet fiyatları, kuralları ve RTP oranı nedir?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["25", "250 pi", "3×3", "%91", "100.000 pi"] },
+  { "id": 190, "group": "v2", "q": "Kazı Kazan oyununda Taç 1000x çıkarsa çarpan uygulanır mı, süre dolunca ne olur?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["1000x", "çarpandan etkilenmez", "10 dakika", "otomatik"] },
+  { "id": 191, "group": "v2", "q": "How does Piyade Scratch (/games scratch) work and what is the max payout?", "expectFiles": ["economy.en.md"], "expectKeywords": ["25", "1000x", "100,000 pi", "91%"] },
+  { "id": 192, "group": "v2", "q": "Taç Çarkı kaç dilimlidir, aynı çarpanlar komşu mu ve kanıt nasıl doğrulanır?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["48 dilimli", "komşu değildir", "sliceindex"] },
+  { "id": 193, "group": "v2", "q": "How many slices does Crown Wheel have and does proof verification check sliceIndex?", "expectFiles": ["economy.en.md"], "expectKeywords": ["48-slice", "sliceindex", "adjacent"] },
+  { "id": 194, "group": "v2", "q": "Haftalık Piyango bilet numaraları nasıl verilir ve ödül nasıl ödenir?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["#0001", "otomatik yatırılır"] },
+  { "id": 195, "group": "v2", "q": "How do Weekly Lottery ticket numbers and automatic payouts work?", "expectFiles": ["economy.en.md"], "expectKeywords": ["#0001", "automatically"] },
+  { "id": 196, "group": "v2", "q": "Düello teklifi ve transfer bildirimi Discord kanalına mı düşer, Google üyesine ne olur?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["1559316204030533722", "2 dakika", "google"] },
+  { "id": 197, "group": "v2", "q": "When are Duel and Transfer notifications posted in Discord vs Google members?", "expectFiles": ["economy.en.md"], "expectKeywords": ["1559316204030533722", "2 minutes", "google"] },
+  { "id": 198, "group": "v2", "q": "Bugünkü kâr/zarar hesabına başlangıç 5.000 Pi veya transferler dahil midir?", "expectFiles": ["economy.tr.md"], "expectKeywords": ["5.000 pi", "transferler", "00:00"] }
 ]

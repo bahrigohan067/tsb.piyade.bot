@@ -3,7 +3,7 @@ title: Sunucu Rolleri ve Açıklamaları
 tags: rol, roller, cengaver, hesabi onayli, yetkili, developer, community official, vip, english, kayitsiz, oyun rolleri, aktiflik rolleri, roles, permissions
 lang: tr,en
 audience: public
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 ## Sunucu Rolleri ve Ne İşe Yaradıkları (TR)
 Not: Renk rolleri (Siyah, Mavi, Pembe, Kırmızı, Yeşil, Sarı) kozmetiktir ve renk panelinden seçilir.

@@ -3,7 +3,7 @@ title: Discord Slash Komutları
 tags: komut, slash, profilim, aktivitem, oyun, dil, kayit, temizle, commands, profile, activity, game, language
 lang: tr,en
 audience: public
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 ## Discord Slash Komutları (TR)
 Sunucuda aktif olan slash komutları şunlardır:
@@ -22,7 +22,7 @@ Sunucuda aktif olan slash komutları şunlardır:
 - `/profilim` *(Yetki: Kayıtlı herkes)*: Oynadığın oyunları ve kullanıcı adlarını herkese göster 🎮
 - `/renk_paneli_kur` *(Yetki: Yönetici)*: İsim Rengi Seçim panelini belirlenen kanala kurar. — Seçenekler: `kanal`
 - `/rols` *(Yetki: Kurucu ve Developer)*: Tüm rolleri hiyerarşik sırayla etiketler ve listeler. (Kurucu & Developer)
-- `/sans` *(Yetki: Kayıtlı üyeler)*: Pi_COİN kanıtlanabilir adil sanal şans oyunları — Seçenekler: `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `bilgi`, `dogrula`
+- `/sans` *(Yetki: Kayıtlı üyeler)*: Pi_COİN kanıtlanabilir adil sanal şans oyunları — Seçenekler: `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `kazikazan`, `bilgi`, `dogrula`
 - `/ses-aktarma` *(Yetki: Yalnızca Developer)*: Yalnızca Developer rolüne özel yönetim komutudur.
 - `/temizle` *(Yetki: Mesajları Yönet yetkisi)*: Belirtilen miktarda mesajı kanaldan siler. — Seçenekler: `sayi`
 - `/uyari-iptal` *(Yetki: Developer ve Yönetim)*: Verilen bir uyarıyı (puan, rol, timeout, askıda veya ban dahil) tamamen geri alır. — Seçenekler: `uyari_id`
@@ -46,7 +46,7 @@ Active slash commands on the server:
 - `/profile` *(Permission: Registered members)*: Show the games you play and your usernames to everyone 🎮
 - `/renk_paneli_kur` *(Permission: Administrator)*: İsim Rengi Seçim panelini belirlenen kanala kurar. — Options: `kanal`
 - `/rols` *(Permission: Founder & Developer)*: Tüm rolleri hiyerarşik sırayla etiketler ve listeler. (Kurucu & Developer)
-- `/games` *(Permission: Registered members)*: Pi_COİN provably fair virtual chance games — Options: `coinflip`, `slots`, `blackjack`, `rocket`, `mines`, `wheel`, `free-wheel`, `lottery`, `duel`, `info`, `verify`
+- `/games` *(Permission: Registered members)*: Pi_COİN provably fair virtual chance games — Options: `coinflip`, `slots`, `blackjack`, `rocket`, `mines`, `wheel`, `free-wheel`, `lottery`, `duel`, `scratch`, `info`, `verify`
 - `/voice-transfer` *(Permission: Developer only)*: Developer-only administrative command.
 - `/temizle` *(Permission: Manage Messages permission)*: Belirtilen miktarda mesajı kanaldan siler. — Options: `sayi`
 - `/uyari-iptal` *(Permission: Developer & Management)*: Verilen bir uyarıyı (puan, rol, timeout, askıda veya ban dahil) tamamen geri alır. — Options: `uyari_id`

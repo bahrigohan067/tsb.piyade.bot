@@ -3,7 +3,7 @@ title: Oyunlar ve Kayıt Sistemi
 tags: kayit, basvuru, oyun, roblox, cs2, zula, minecraft, tlauncher, cinsiyet, onay, cengaver, hesabi onayli, register, registration, games, verify
 lang: tr,en
 audience: public
-updated: 2026-12-07
+updated: 2026-12-08
 ---
 ## Desteklenen Oyunlar ve Kullanıcı Adı Kuralları (TR)
 - **🧱 Roblox**: Kullanıcı adı kuralı: 3–100 karakter (canlı Roblox hesap doğrulaması zorunludur; görünen ad değil @kullanıcı adı yazılır). Onaylanınca ilgili oyun rolü verilir.

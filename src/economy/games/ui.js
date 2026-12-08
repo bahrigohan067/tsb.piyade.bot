@@ -214,7 +214,7 @@ function buildPostRoundActionRows({
   const rows = [];
   const row = new ActionRowBuilder();
 
-  if (replay && replay.replayAllowed && ['yazitura', 'slot', 'cark', 'blackjack', 'roket', 'mayin'].includes(gameId)) {
+  if (replay && replay.replayAllowed && ['yazitura', 'slot', 'cark', 'blackjack', 'roket', 'mayin', 'kazikazan'].includes(gameId)) {
     const cid = `gam_re:${userId}:${gameId}:${betAmount}:${extraTag}`.slice(0, 100);
     row.addComponents(
       new ButtonBuilder()
@@ -583,16 +583,23 @@ function startRocketDiscordLoop({ sessionId, acct, userId, target, games = defau
 function buildDuelOfferPayload({ duel, challengerName, opponentDiscordId, opponentName, lang = 'tr' }) {
   const isEn = lang === 'en';
   const expUnix = Math.floor(duel.expiresAt / 1000);
+  const safeChallenger = escapeEmbedText(challengerName, 40);
+  const safeOpponent = escapeEmbedText(opponentName, 40);
+  const betFmt = formatPi(duel.betAmount, lang);
+
+  const headline = isEn
+    ? `⚔️ **${safeChallenger}** challenged you to a \`${betFmt}\` duel. Expires: <t:${expUnix}:R>`
+    : `⚔️ **${safeChallenger}** sana \`${betFmt}\` düello teklif etti. Süre: <t:${expUnix}:R>`;
+
   const embed = new EmbedBuilder()
     .setTitle(isEn ? '⚔️ Pi_COİN Duel Challenge!' : '⚔️ Pi_COİN Düello Teklifi!')
     .setColor(COLOR_AMBER)
     .setDescription(
       [
         isEn
-          ? `**${escapeEmbedText(challengerName, 40)}** challenged **${escapeEmbedText(opponentName, 40)}**!`
-          : `**${escapeEmbedText(challengerName, 40)}**, **${escapeEmbedText(opponentName, 40)}** üyesine düello teklif etti!`,
-        `• **${isEn ? 'Bet' : 'Bahis'}:** \`${formatPi(duel.betAmount, lang)}\` (${isEn ? '50/50 fair draw' : '%50/%50 güvenli rastgele'}, %${duel.feePct} ${isEn ? 'pool fee' : 'havuz komisyonu'})`,
-        `• **${isEn ? 'Expires' : 'Geçerlilik'}:** <t:${expUnix}:R>`,
+          ? `**${safeChallenger}** challenged **${safeOpponent}**!`
+          : `⚔️ **${safeChallenger}** sana \`${betFmt}\` düello teklif etti. Süre: <t:${expUnix}:R>`,
+        `• **${isEn ? 'Bet' : 'Bahis'}:** \`${betFmt}\` (${isEn ? '50/50 fair draw' : '%50/%50 güvenli rastgele'}, %${duel.feePct} ${isEn ? 'pool fee' : 'havuz komisyonu'})`,
         `🔐 \`${duel.duelId}\` • SHA-256: \`${duel.commitHash.slice(0, 16)}…\``,
       ].join('\n')
     )
@@ -601,25 +608,156 @@ function buildDuelOfferPayload({ duel, challengerName, opponentDiscordId, oppone
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
       .setCustomId(`gam_du:${duel.duelId}:accept`)
-      .setLabel(isEn ? '✅ Accept Duel' : '✅ Kabul Et')
+      .setLabel(isEn ? '✅ Accept' : '✅ Kabul Et')
       .setStyle(ButtonStyle.Success),
     new ButtonBuilder()
       .setCustomId(`gam_du:${duel.duelId}:decline`)
-      .setLabel(isEn ? '❌ Decline' : '❌ Reddet')
-      .setStyle(ButtonStyle.Danger),
-    new ButtonBuilder()
-      .setCustomId(`gam_du:${duel.duelId}:cancel`)
-      .setLabel(isEn ? '🚫 Cancel' : '🚫 İptal Et')
-      .setStyle(ButtonStyle.Secondary)
+      .setLabel(isEn ? '✖️ Decline' : '✖️ Reddet')
+      .setStyle(ButtonStyle.Danger)
   );
 
   return {
-    content: opponentDiscordId ? `<@${opponentDiscordId}>` : undefined,
+    content: opponentDiscordId ? `<@${opponentDiscordId}> ${headline}` : undefined,
     embeds: [embed],
     components: [row],
     // Yalnızca davet edilen B kullanıcısını etiketle (diğer pingler kapalı)
     allowedMentions: opponentDiscordId ? { users: [String(opponentDiscordId)] } : { parse: [] },
   };
+}
+
+/**
+ * Piyade Kazı Kazan aktif bilet kartı:
+ * 3×3 düğme ("❓" -> açılınca sembol emojisi) + 4. satırda "ÇARPAN" ve "Hepsini Aç" (toplam 4 satır, 11 düğme <= 25).
+ */
+function buildScratchActivePayload({ userId, publicState, lang = 'tr' }) {
+  const isEn = lang === 'en';
+  const cfg = gamesConfig.GAMES.kazikazan;
+  const cells = publicState.cells || Array(9).fill(null);
+  const revealedCount = (publicState.revealedCells || []).length;
+  const multLabel = publicState.multRevealed
+    ? `✖️ ${publicState.multiplier}x`
+    : isEn
+      ? '✖️ MULTIPLIER'
+      : '✖️ ÇARPAN';
+
+  const paySummary = cfg.TIERS.map((t) => `${t.emoji}${t.mult}x`).join(' • ');
+  const expUnix = Math.floor(Number(publicState.expiresAt || Date.now()) / 1000);
+
+  const embed = new EmbedBuilder()
+    .setTitle(
+      isEn
+        ? `🎫 Piyade Scratch — ${formatPi(publicState.price, 'en')} Ticket`
+        : `🎫 Piyade Kazı Kazan — ${formatPi(publicState.price, 'tr')} Bileti`
+    )
+    .setColor(COLOR_PURPLE)
+    .setDescription(
+      [
+        `• **${isEn ? 'Scratched' : 'Kazınan'}:** \`${revealedCount}/9\` • **${isEn ? 'Multiplier' : 'Çarpan'}:** \`${publicState.multRevealed ? `${publicState.multiplier}x` : '❓'}\` • ${isEn ? 'Expires' : 'Süre'}: <t:${expUnix}:R>`,
+        `• **${isEn ? 'Match 3' : '3 Eşleşme Ödülleri'}:** ${paySummary} *(👑 ${isEn ? 'exempt from mult' : 'çarpandan muaf'})*`,
+        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\``,
+      ].join('\n')
+    )
+    .setFooter({ text: getGameDisclaimer(lang) });
+
+  const rows = [];
+  for (let r = 0; r < 3; r += 1) {
+    const row = new ActionRowBuilder();
+    for (let c = 0; c < 3; c += 1) {
+      const idx = r * 3 + c;
+      const cell = cells[idx];
+      const opened = Boolean(cell);
+      row.addComponents(
+        new ButtonBuilder()
+          .setCustomId(`gam_kk:${userId}:${publicState.sessionId}:c:${idx}`)
+          .setLabel(opened ? cell.emoji : '❓')
+          .setStyle(opened ? ButtonStyle.Success : ButtonStyle.Secondary)
+          .setDisabled(opened)
+      );
+    }
+    rows.push(row);
+  }
+
+  const ctrlRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`gam_kk:${userId}:${publicState.sessionId}:m:0`)
+      .setLabel(multLabel)
+      .setStyle(publicState.multRevealed ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setDisabled(Boolean(publicState.multRevealed)),
+    new ButtonBuilder()
+      .setCustomId(`gam_kk:${userId}:${publicState.sessionId}:a:0`)
+      .setLabel(isEn ? '✨ Reveal All' : '✨ Hepsini Aç')
+      .setStyle(ButtonStyle.Primary)
+  );
+  rows.push(ctrlRow);
+
+  return { embeds: [embed], components: rows, allowedMentions: { parse: [] } };
+}
+
+/**
+ * Piyade Kazı Kazan sonuç kartı (3×3 açık sembol ızgarası + çarpan + net 🟢/🔴 + 3 tekrar sınırı).
+ */
+function buildScratchResultPayload({ userId, res, lang = 'tr' }) {
+  const isEn = lang === 'en';
+  const o = res.outcome;
+  const net = toBigIntStrict(res.netDelta, { allowZero: true, allowNegative: true });
+  const color = net > 0n ? COLOR_GREEN : net < 0n ? COLOR_RED : COLOR_AMBER;
+
+  const gridLines = [];
+  for (let r = 0; r < 3; r += 1) {
+    const slice = (o.cells || []).slice(r * 3, r * 3 + 3);
+    gridLines.push(`> ${slice.map((c) => c.emoji).join(' │ ')}`);
+  }
+
+  const payoutVal = res.payout ?? res.winAmount ?? o.payout ?? '0';
+  const winText = o.winTierId
+    ? isEn
+      ? `🎉 **3× Match:** \`${o.winTierMult}x\` × **Multiplier:** \`${o.multiplier}x\`${o.multiplierExempt ? ' *(👑 1000x exempt)*' : ''} ➜ **Payout:** \`${formatPi(payoutVal, 'en')}\``
+      : `🎉 **3'lü Eşleşme:** \`${o.winTierMult}x\` × **Çarpan:** \`${o.multiplier}x\`${o.multiplierExempt ? ' *(👑 1000x muaf)*' : ''} ➜ **Ödeme:** \`${formatPi(payoutVal, 'tr')}\``
+    : isEn
+      ? `• **No 3× match** • **Multiplier:** \`${o.multiplier}x\` • **Payout:** \`0 Pi\``
+      : `• **3'lü eşleşme yok** • **Çarpan:** \`${o.multiplier}x\` • **Ödeme:** \`0 Pi\``;
+
+  const autoNote = o.autoReason ? `\n*(${isEn ? 'Auto-revealed' : 'Otomatik tamamlandı'}: \`${o.autoReason}\`)*` : '';
+  const extraNote = buildReminderNoticeText({
+    replay: res.replay,
+    sessionReminder: res.sessionReminder,
+    sessionMinutes: res.sessionMinutes,
+    lang,
+  });
+
+  const embed = new EmbedBuilder()
+    .setTitle(
+      o.winTierId
+        ? isEn
+          ? `🎫 Piyade Scratch — Won ${formatPi(payoutVal, 'en')}!`
+          : `🎫 Piyade Kazı Kazan — ${formatPi(payoutVal, 'tr')} Kazandın!`
+        : isEn
+          ? '🎫 Piyade Scratch — Result'
+          : '🎫 Piyade Kazı Kazan — Sonuç'
+    )
+    .setColor(color)
+    .setDescription(
+      [
+        buildNetResultHeader(res.netDelta, res.balance, lang),
+        '',
+        ...gridLines,
+        '',
+        winText,
+        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + autoNote + extraNote,
+      ].join('\n')
+    )
+    .setFooter({ text: getGameDisclaimer(lang) });
+
+  const rows = buildPostRoundActionRows({
+    userId,
+    gameId: 'kazikazan',
+    betAmount: res.price || res.betAmount,
+    replay: res.replay,
+    sessionReminder: res.sessionReminder,
+    lang,
+  });
+
+  return { embeds: [embed], components: rows, allowedMentions: { parse: [] } };
 }
 
 // =========================================================================
@@ -647,6 +785,7 @@ function buildGameInfoEmbed(gameId = null, lang = 'tr') {
       `• 🎡 **${isEn ? 'Crown Wheel' : 'Taç Çarkı'}** — Max \`10.000 Pi\` • 25x max + günlük bedava • RTP \`%${wheelTheo.rtpPct}\``,
       `• 🎟️ **${isEn ? 'Weekly Lottery' : 'Haftalık Piyango'}** — \`100 Pi\`/bilet, Pazar 21:00 TR • Havuz \`%85\` (%60/%20/%5)`,
       `• ⚔️ **${isEn ? 'Duel' : 'Düello'}** — Max \`5.000 Pi\` • %50/%50, %5 komisyon • RTP \`%95\``,
+      `• 🎫 **${isEn ? 'Piyade Scratch' : 'Piyade Kazı Kazan'}** — \`25/50/100/250 Pi\` • 3×3 + Çarpan, 1000x max • RTP \`%91\``,
       '',
       isEn
         ? '🛡️ **Responsible Gaming:** Set daily loss limits with `/pi limit` (lower instantly, raise after 24h) or take an irreversible break with `/pi break`. Expected long-term return is below 100% by design (virtual game sink).'
@@ -692,11 +831,26 @@ function buildGameInfoEmbed(gameId = null, lang = 'tr') {
     const sliceStr = gCfg.SLICES.map((s) => `${s.emoji} \`${s.label}\` (${(s.weight / 10).toFixed(1)}%)`).join(' • ');
     body = [
       `**RTP:** \`%${wheelTheo.rtpPct}\` • **>=1x ${isEn ? 'Win Rate' : 'Kazanç Sıklığı'}:** \`%${wheelTheo.winFreqPct}\` • **Max:** \`${gCfg.MAX_BET} Pi\``,
+      `**${isEn ? 'Wheel Layout' : 'Çark Yerleşimi'}:** \`${gCfg.SLICE_COUNT}\` ${isEn ? 'fixed slices' : 'sabit dilim'} (\`${gCfg.LAYOUT_VERSION}\`, ${isEn ? 'no adjacent identical multipliers' : 'aynı çarpanlar komşu değil'})`,
       sliceStr,
       '',
       isEn
-        ? `🎁 **Daily Free Spin (\`/games free-wheel\`):** 1 free spin/day (50–500 Pi), no bet, not counted in loss limit, works even during a break.`
-        : `🎁 **Günlük Bedava Çark (\`/sans cark-bedava\`):** Günde 1 kez bahissiz (50–500 Pi), kayıp limitine sayılmaz, molada bile çevrilebilir.`,
+        ? `🎁 **Daily Free Spin (\`/games free-wheel\`):** 1 free spin/day (50–500 Pi, 48-slice layout), no bet, not counted in loss limit, works even during a break.`
+        : `🎁 **Günlük Bedava Çark (\`/sans cark-bedava\`):** Günde 1 kez bahissiz (50–500 Pi, 48 dilim), kayıp limitine sayılmaz, molada bile çevrilebilir.`,
+    ].join('\n');
+  } else if (clean === 'kazikazan') {
+    const scale = gCfg.PPM_SCALE || 1_000_000;
+    const tierLines = gCfg.TIERS.map(
+      (t) =>
+        `${t.emoji} **${isEn ? t.name.en : t.name.tr}** — \`${t.mult}x\` (${((t.ppm / scale) * 100).toFixed(4)}%)${t.multiplierExempt ? (isEn ? ' *(Mult exempt)*' : ' *(Çarpan muaf)*') : ''}`
+    );
+    const multStr = gCfg.MULTIPLIERS.map((m) => `\`${m.mult}x\` (%${m.weight})`).join(' • ');
+    body = [
+      `**${isEn ? 'Ticket Prices' : 'Bilet Fiyatları'}:** \`${gCfg.PRICES.join(' / ')} Pi\` • **${isEn ? 'Target RTP' : 'Hedef RTP'}:** \`%${gCfg.TARGET_RTP}\` • **${isEn ? 'Max Payout' : 'Üst Ödeme'}:** \`${formatPi(gCfg.MAX_PAYOUT, lang)}\``,
+      `**${isEn ? 'Rule' : 'Kural'}:** ${isEn ? '3×3 grid + Multiplier. Match EXACTLY 3 identical symbols to win; losing tickets have no 3-of-a-kind.' : '3×3 ızgara + Çarpan. TAM 3 aynı sembol kazanır; kaybeden bilette 3\'lü yoktur.'}`,
+      `**${isEn ? 'Multiplier' : 'Çarpan Alanı'}:** ${multStr} *(${isEn ? '250 Pi uses cap-compensated small tiers to keep 91% RTP' : '250 Pi biletinde 100.000 tavan telafisi ile RTP %91 korunur'})*`,
+      '',
+      ...tierLines,
     ].join('\n');
   } else if (clean === 'roket') {
     body = isEn
@@ -883,6 +1037,32 @@ async function handleGamesButton(interaction, { games = defaultGamesService } = 
     return interaction.update(buildRocketResultPayload({ userId, res, lang }));
   }
 
+  // 4.5. Piyade Kazı Kazan: gam_kk:<userId>:<sessionId>:<c|m|a>:<idx>
+  if (cid.startsWith('gam_kk:')) {
+    const [, ownerId, sessionId, subAct, idxStr] = cid.split(':');
+    if (ownerId !== userId) {
+      return interaction.reply({ content: formatGameErrorMessage({ code: 'NOT_YOUR_TURN' }, lang), flags: MessageFlags.Ephemeral });
+    }
+    const cellVal = subAct === 'a' ? 'all' : subAct === 'm' ? 'mult' : Number(idxStr);
+    const res = await games.performSessionAction({
+      acct,
+      sessionId,
+      type: 'reveal',
+      cell: cellVal,
+      platform: 'discord',
+      member: interaction.member,
+      guild: interaction.guild,
+      idempotencyKey: `gam_kk:${interaction.id}`,
+    });
+    if (!res.ok) {
+      return interaction.reply({ content: formatGameErrorMessage(res, lang), flags: MessageFlags.Ephemeral });
+    }
+    if (res.status === 'settled') {
+      return interaction.update(buildScratchResultPayload({ userId, res, lang }));
+    }
+    return interaction.update(buildScratchActivePayload({ userId, publicState: res.publicState, lang }));
+  }
+
   // 5. Düello: gam_du:<duelId>:<accept|decline|cancel>
   if (cid.startsWith('gam_du:')) {
     const [, duelId, act] = cid.split(':');
@@ -894,6 +1074,7 @@ async function handleGamesButton(interaction, { games = defaultGamesService } = 
       member: interaction.member,
       guild: interaction.guild,
       idempotencyKey: `gam_du:${interaction.id}`,
+      skipDiscordEdit: true,
     });
     if (!res.ok) {
       return interaction.reply({ content: formatGameErrorMessage(res, lang), flags: MessageFlags.Ephemeral });
@@ -986,6 +1167,13 @@ async function handleGamesButton(interaction, { games = defaultGamesService } = 
       return msg;
     }
 
+    if (gameId === 'kazikazan') {
+      const payload = buildScratchActivePayload({ userId, publicState: res.publicState, lang });
+      const msg = await interaction.reply({ ...payload, fetchReply: true });
+      schedulePublicMessageCleanup(msg);
+      return msg;
+    }
+
     // Anlık oyunlar (yazitura, slot, cark)
     const payload = buildInstantGameResultPayload({ userId, gameId, res, lang, extraTag });
     const msg = await interaction.reply({ ...payload, fetchReply: true });
@@ -1011,16 +1199,17 @@ function buildInstantGameResultPayload({ userId, gameId, res, lang = 'tr', extra
   let detailLine = '';
   if (gameId === 'yazitura') {
     const o = res.outcome;
-    const landLabel = o.landing === 'tura' ? (isEn ? 'Tails' : 'Tura') : isEn ? 'Heads' : 'Yazı';
-    const choiceLabel = o.choice === 'tura' ? (isEn ? 'Tails' : 'Tura') : isEn ? 'Heads' : 'Yazı';
-    title = o.won
-      ? isEn
-        ? `🪙 Coin Flip — ${landLabel}! You Won!`
-        : `🪙 Yazı-Tura — ${landLabel}! Kazandın!`
-      : isEn
-        ? `🪙 Coin Flip — ${landLabel}`
-        : `🪙 Yazı-Tura — ${landLabel}`;
-    detailLine = `• **${isEn ? 'Pick' : 'Seçim'}:** \`${choiceLabel}\` → **${isEn ? 'Landed' : 'Gelen'}:** \`${landLabel}\``;
+    const face = o.face || o.landing;
+    const pick = o.pick || o.choice;
+    const win = o.win !== undefined ? Boolean(o.win) : Boolean(o.won);
+    const faceBadge = face === 'tura' ? (isEn ? '👑 TAILS' : '👑 TURA') : isEn ? '🪙 HEADS' : '🪙 YAZI';
+    const pickBadge = pick === 'tura' ? (isEn ? '👑 TAILS' : '👑 TURA') : isEn ? '🪙 HEADS' : '🪙 YAZI';
+    const verdict = win ? (isEn ? '✅ Correct!' : '✅ Bildin') : isEn ? '❌ Missed' : '❌ Bilemedin';
+    title = isEn ? `🪙 Coin Flip — ${faceBadge}` : `🪙 Yazı-Tura — ${faceBadge}`;
+    detailLine = [
+      `• **${isEn ? 'Result Face' : 'Gelen Yüz'}:** ${faceBadge}`,
+      `• **${isEn ? 'Your Pick' : 'Seçimin'}:** ${pickBadge} — **${verdict}**`,
+    ].join('\n');
   } else if (gameId === 'slot') {
     const o = res.outcome;
     const strip = o.reels.map((r) => r.emoji).join(' │ ');
@@ -1035,8 +1224,10 @@ function buildInstantGameResultPayload({ userId, gameId, res, lang = 'tr', extra
     detailLine = `> **[ ${strip} ]**  ${o.matchType === 'triple' ? '👑 3×' : o.matchType === 'pair' ? '✨ 2×' : '—'}`;
   } else {
     const o = res.outcome;
+    const sliceNo = Number.isInteger(o.sliceIndex) ? o.sliceIndex + 1 : 1;
+    const sliceTot = Number(o.sliceCount || gamesConfig.GAMES.cark.SLICE_COUNT || 48);
     title = isEn ? `🎡 Crown Wheel — ${o.emoji} ${o.label}` : `🎡 Taç Çarkı — ${o.emoji} ${o.label}`;
-    detailLine = `• **${isEn ? 'Landed' : 'Durduğu Dilim'}:** ${o.emoji} \`${o.label}\``;
+    detailLine = `• **${isEn ? 'Landed Slice' : 'Kazanılan Dilim'}:** \`#${sliceNo}/${sliceTot}\` • **${isEn ? 'Multiplier' : 'Çarpan'}:** ${o.emoji} \`${o.label}\``;
   }
 
   const embed = new EmbedBuilder()
@@ -1081,6 +1272,8 @@ module.exports = {
   buildRocketResultPayload,
   startRocketDiscordLoop,
   buildDuelOfferPayload,
+  buildScratchActivePayload,
+  buildScratchResultPayload,
   buildInstantGameResultPayload,
   buildGameInfoEmbed,
   buildVerifyProofEmbed,
