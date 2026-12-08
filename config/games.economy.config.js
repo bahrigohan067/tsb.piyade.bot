@@ -31,6 +31,19 @@ const WHEEL_SLICES = Object.freeze([
   { mult: 25, label: '25x', emoji: '👑', weight: 2 },
 ]);
 
+// 48 dilimli sabit, deterministik, sürümlenmiş çark yerleşimi (aynı çarpanlar ASLA komşu değil; yüksek çarpanlar dağınık)
+// Dilim sayıları ağırlıkla orantılı: 0x:22, 0.5x:3, 1.2x:8, 1.5x:6, 2x:4, 3x:2, 5x:1, 10x:1, 25x:1 (toplam 48)
+const WHEEL_LAYOUT_VERSION = 'v1';
+const WHEEL_LAYOUT_MULTS = Object.freeze([
+  25, 0, 1.2, 0, 0.5, 0, 2, 0, 1.5, 0, 1.2, 2,
+  5, 0, 1.5, 0, 1.2, 0, 3, 0, 0.5, 0, 1.5, 0,
+  10, 0, 1.2, 0, 1.5, 0, 2, 0, 1.2, 0, 1.5, 0.5,
+  3, 0, 1.2, 0, 1.5, 0, 2, 0, 1.2, 0, 1.2, 0,
+]);
+const WHEEL_LAYOUT = Object.freeze(
+  WHEEL_LAYOUT_MULTS.map((mult, index) => Object.freeze({ index, mult }))
+);
+
 // Günlük bedava çark (50 - 500 Pi arası, hafif ağırlıklı küçük ödüller; faucet.wheel)
 const FREE_WHEEL_SEGMENTS = Object.freeze([
   { amount: 50, weight: 24 },
@@ -41,6 +54,51 @@ const FREE_WHEEL_SEGMENTS = Object.freeze([
   { amount: 200, weight: 6 },
   { amount: 300, weight: 3 },
   { amount: 500, weight: 1 },
+]);
+
+// Günlük bedava çark 48 dilimli sabit yerleşim (aynı tutarlar komşu değil; 500/300/200 dağınık)
+// Dilim sayıları ağırlıkla orantılı: 50:11, 75:10, 100:9, 125:7, 150:5, 200:3, 300:2, 500:1 (toplam 48)
+const FREE_WHEEL_LAYOUT_VERSION = 'v1';
+const FREE_WHEEL_LAYOUT_AMOUNTS = Object.freeze([
+  500, 50, 75, 50, 75, 50, 100, 50, 200, 75, 100, 50,
+  75, 100, 125, 50, 300, 75, 100, 125, 50, 75, 100, 125,
+  200, 150, 50, 75, 100, 125, 150, 50, 300, 75, 100, 125,
+  150, 50, 75, 100, 200, 125, 150, 50, 75, 100, 125, 150,
+]);
+const FREE_WHEEL_LAYOUT = Object.freeze(
+  FREE_WHEEL_LAYOUT_AMOUNTS.map((amount, index) => Object.freeze({ index, amount }))
+);
+
+// Piyade Kazı Kazan (9. oyun): scripts/scratch-solve.js ile çözülmüş kesin kademe olasılıkları (1.000.000 ppm)
+// 25/50/100 Pi ortak tablo (RTP: %90.92 / %91.10 / %90.95; ödeme %29.67, >=fiyat %22.21, kâr %13.48)
+const SCRATCH_TIERS_STANDARD = Object.freeze([
+  { id: 'crown', emoji: '👑', name: { tr: 'Taç', en: 'Crown' }, mult: 1000, ppm: 20, multiplierExempt: true },
+  { id: 'seven', emoji: '7️⃣', name: { tr: 'Yedi', en: 'Seven' }, mult: 250, ppm: 200, multiplierExempt: false },
+  { id: 'bacon', emoji: '🥓', name: { tr: 'Bacon', en: 'Bacon' }, mult: 50, ppm: 1200, multiplierExempt: false },
+  { id: 'train', emoji: '🚂', name: { tr: 'Tren', en: 'Train' }, mult: 10, ppm: 9000, multiplierExempt: false },
+  { id: 'fire', emoji: '🔥', name: { tr: 'Alev', en: 'Fire' }, mult: 5, ppm: 22562, multiplierExempt: false },
+  { id: 'shield', emoji: '🛡️', name: { tr: 'Kalkan', en: 'Shield' }, mult: 2, ppm: 51141, multiplierExempt: false },
+  { id: 'coin', emoji: '🪙', name: { tr: 'Pi', en: 'Pi Coin' }, mult: 1, ppm: 92258, multiplierExempt: false },
+  { id: 'clover', emoji: '🍀', name: { tr: 'Yonca', en: 'Clover' }, mult: 0.5, ppm: 120333, multiplierExempt: false },
+]);
+
+// 250 Pi bileti için MAX_PAYOUT (100.000 Pi) tavan telafili tablo (RTP %91.00; ödeme %31.07, >=fiyat %23.24, kâr %14.09)
+const SCRATCH_TIERS_250 = Object.freeze([
+  { id: 'crown', emoji: '👑', name: { tr: 'Taç', en: 'Crown' }, mult: 1000, ppm: 20, multiplierExempt: true },
+  { id: 'seven', emoji: '7️⃣', name: { tr: 'Yedi', en: 'Seven' }, mult: 250, ppm: 200, multiplierExempt: false },
+  { id: 'bacon', emoji: '🥓', name: { tr: 'Bacon', en: 'Bacon' }, mult: 50, ppm: 1200, multiplierExempt: false },
+  { id: 'train', emoji: '🚂', name: { tr: 'Tren', en: 'Train' }, mult: 10, ppm: 9000, multiplierExempt: false },
+  { id: 'fire', emoji: '🔥', name: { tr: 'Alev', en: 'Fire' }, mult: 5, ppm: 23661, multiplierExempt: false },
+  { id: 'shield', emoji: '🛡️', name: { tr: 'Kalkan', en: 'Shield' }, mult: 2, ppm: 53632, multiplierExempt: false },
+  { id: 'coin', emoji: '🪙', name: { tr: 'Pi', en: 'Pi Coin' }, mult: 1, ppm: 96749, multiplierExempt: false },
+  { id: 'clover', emoji: '🍀', name: { tr: 'Yonca', en: 'Clover' }, mult: 0.5, ppm: 126193, multiplierExempt: false },
+]);
+
+const SCRATCH_MULTIPLIERS = Object.freeze([
+  { mult: 1, weight: 62 },
+  { mult: 2, weight: 25 },
+  { mult: 3, weight: 10 },
+  { mult: 5, weight: 3 },
 ]);
 
 module.exports = {
@@ -66,6 +124,7 @@ module.exports = {
       blackjack: 180,                 // 3 dk hareketsizlikte otomatik "Dur"
       mayin: 300,                     // 5 dk hareketsizlikte otomatik çek (0 kare ise iade)
       roket: 120,                     // 2 dk üst sınırında sunucu saatinde otomatik çek/patla
+      kazikazan: 600,                 // 10 dk hareketsizlikte otomatik hepsi açılır ve ödenir
     },
   },
 
@@ -162,10 +221,16 @@ module.exports = {
       TARGET_RTP: 92.0,
       TARGET_WIN_FREQ_PCT: 45.0,
       SLICES: WHEEL_SLICES,
+      SLICE_COUNT: WHEEL_LAYOUT.length,
+      LAYOUT: WHEEL_LAYOUT,
+      LAYOUT_VERSION: WHEEL_LAYOUT_VERSION,
       FREE_DAILY_SPIN: true,
       FREE_MIN: 50,
       FREE_MAX: 500,
       FREE_SEGMENTS: FREE_WHEEL_SEGMENTS,
+      FREE_SLICE_COUNT: FREE_WHEEL_LAYOUT.length,
+      FREE_LAYOUT: FREE_WHEEL_LAYOUT,
+      FREE_LAYOUT_VERSION: FREE_WHEEL_LAYOUT_VERSION,
     },
 
     piyango: {
@@ -199,6 +264,31 @@ module.exports = {
       PAIR_DAILY_NET_CAP: 10_000,
       REPEAT_ALERT_THRESHOLD: 4, // Aynı çift günde 4+ düello -> izleme uyarısı
       TARGET_RTP: 95.0,
+    },
+
+    kazikazan: {
+      id: 'kazikazan',
+      enabled: true,
+      emoji: '🎫',
+      name: { tr: 'Piyade Kazı Kazan', en: 'Piyade Scratch' },
+      PRICES: [25, 50, 100, 250],
+      MIN_BET: 25,
+      MAX_BET: 250,
+      MAX_PAYOUT: 100_000,
+      TARGET_RTP: 91.0,
+      SESSION_TTL_MIN: 10,
+      GRID_ROWS: 3,
+      GRID_COLS: 3,
+      GRID_SIZE: 9,
+      PPM_SCALE: 1_000_000,
+      TIERS: SCRATCH_TIERS_STANDARD,
+      TIERS_BY_PRICE: Object.freeze({
+        25: SCRATCH_TIERS_STANDARD,
+        50: SCRATCH_TIERS_STANDARD,
+        100: SCRATCH_TIERS_STANDARD,
+        250: SCRATCH_TIERS_250,
+      }),
+      MULTIPLIERS: SCRATCH_MULTIPLIERS,
     },
   },
 };

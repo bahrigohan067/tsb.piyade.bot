@@ -156,6 +156,9 @@ function deriveCoinFlip({ serverSeed, acct, nonce, choice = 'yazi', winPct = gam
   const landing = won ? normalizedChoice : normalizedChoice === 'yazi' ? 'tura' : 'yazi';
   return {
     roll: Number(roll.toFixed(4)),
+    pick: normalizedChoice,
+    face: landing,
+    win: won,
     choice: normalizedChoice,
     landing,
     won,
@@ -259,25 +262,151 @@ function deriveMinesLayout({
 }
 
 /**
- * Taç Çarkı bahisli dilimini türetir.
+ * Taç Çarkı bahisli sonucunu türetir:
+ * 1) Önce çarpan tanımlı ağırlıkla seçilir.
+ * 2) Sonra 48 dilimli sabit yerleşimde o çarpana ait dilimlerden biri aynı HMAC akışıyla eşit olasılıkla seçilir.
  */
-function deriveWheelSpin({ serverSeed, acct, nonce, slices = gamesConfig.GAMES.cark.SLICES }) {
+function deriveWheelSpin({
+  serverSeed,
+  acct,
+  nonce,
+  slices = gamesConfig.GAMES.cark.SLICES,
+  layout = gamesConfig.GAMES.cark.LAYOUT,
+  layoutVersion = gamesConfig.GAMES.cark.LAYOUT_VERSION,
+}) {
   const stream = createFairStream({ serverSeed, acct, nonce, game: 'cark' });
   const picked = stream.weightedPick(slices);
+  const pickedMult = Number(picked.mult);
+  const matching = (layout || []).filter((s) => Number(s.mult) === pickedMult);
+  const chosenSlice = matching.length > 0 ? matching[stream.nextInt(matching.length)] : { index: 0, mult: pickedMult };
   return {
-    mult: Number(picked.mult),
+    mult: pickedMult,
+    multiplier: pickedMult,
     label: picked.label,
     emoji: picked.emoji,
+    sliceIndex: Number(chosenSlice.index),
+    sliceCount: Array.isArray(layout) && layout.length > 0 ? layout.length : 48,
+    layoutVersion: layoutVersion || 'v1',
   };
 }
 
 /**
- * Günlük Bedava Taç Çarkı ödülünü (50-500 Pi) türetir.
+ * Günlük Bedava Taç Çarkı ödülünü (50-500 Pi) ve 48 dilimli yerleşimdeki indeksini türetir.
  */
-function deriveFreeWheelSpin({ serverSeed, acct, nonce, segments = gamesConfig.GAMES.cark.FREE_SEGMENTS }) {
+function deriveFreeWheelSpin({
+  serverSeed,
+  acct,
+  nonce,
+  segments = gamesConfig.GAMES.cark.FREE_SEGMENTS,
+  layout = gamesConfig.GAMES.cark.FREE_LAYOUT,
+  layoutVersion = gamesConfig.GAMES.cark.FREE_LAYOUT_VERSION,
+}) {
   const stream = createFairStream({ serverSeed, acct, nonce, game: 'cark_bedava' });
   const picked = stream.weightedPick(segments);
-  return { amount: Number(picked.amount) };
+  const pickedAmt = Number(picked.amount);
+  const matching = (layout || []).filter((s) => Number(s.amount) === pickedAmt);
+  const chosenSlice = matching.length > 0 ? matching[stream.nextInt(matching.length)] : { index: 0, amount: pickedAmt };
+  return {
+    amount: pickedAmt,
+    sliceIndex: Number(chosenSlice.index),
+    sliceCount: Array.isArray(layout) && layout.length > 0 ? layout.length : 48,
+    layoutVersion: layoutVersion || 'v1',
+  };
+}
+
+/**
+ * Piyade Kazı Kazan (3×3 ızgara + 1 çarpan alanı) biletini deterministik HMAC akışıyla üretir.
+ * - Kazanan bilette TAM 3 aynı sembol yer alır; kalan 6 hücre diğer 7 sembolden eşit olasılıkla
+ *   (her biri en çok 2 kez görünecek şekilde, yapay yakın kaçırma ARTIRILMADAN) doldurulur.
+ * - Kaybeden bilette 9 hücre 8 sembolden eşit olasılıkla (hiçbir sembol 3 kez görünmeden, en çok 2) doldurulur.
+ * - Çarpan (1x/2x/3x/5x) yalnız kazanan bilette uygulanır; Taç (1000x) çarpandan MUAFTIR.
+ */
+function deriveScratchTicket({
+  serverSeed,
+  acct,
+  nonce,
+  price,
+  cfg = gamesConfig.GAMES.kazikazan,
+}) {
+  const numPrice = Number(price);
+  const tiers = cfg.TIERS_BY_PRICE?.[numPrice] || cfg.TIERS;
+  const scale = Number(cfg.PPM_SCALE || 1_000_000);
+  const stream = createFairStream({ serverSeed, acct, nonce, game: 'kazikazan' });
+
+  // 1. Kademe seçimi (1.000.000 ppm ölçeğinde tam olasılık)
+  const tierRoll = stream.nextInt(scale);
+  let acc = 0;
+  let winTier = null;
+  for (const t of tiers) {
+    acc += Number(t.ppm) || 0;
+    if (tierRoll < acc) {
+      winTier = t;
+      break;
+    }
+  }
+
+  // 2. Çarpan alanı (1x %62, 2x %25, 3x %10, 5x %3)
+  const multPicked = stream.weightedPick(cfg.MULTIPLIERS);
+  const multiplier = Number(multPicked.mult);
+
+  // 3. 3×3 ızgara üretimi (yapay yakın kaçırma yok; saf tekdüze reddetme örneklemesi)
+  let rawCells = [];
+  if (winTier) {
+    const others = tiers.filter((t) => t.id !== winTier.id);
+    let fillers = null;
+    while (!fillers) {
+      const counts = new Map();
+      const trial = [];
+      let valid = true;
+      for (let i = 0; i < 6; i += 1) {
+        const sym = others[stream.nextInt(others.length)];
+        const c = (counts.get(sym.id) || 0) + 1;
+        if (c >= 3) {
+          valid = false;
+          break;
+        }
+        counts.set(sym.id, c);
+        trial.push(sym);
+      }
+      if (valid) fillers = trial;
+    }
+    rawCells = stream.shuffle([winTier, winTier, winTier, ...fillers]);
+  } else {
+    let board = null;
+    while (!board) {
+      const counts = new Map();
+      const trial = [];
+      let valid = true;
+      for (let i = 0; i < 9; i += 1) {
+        const sym = tiers[stream.nextInt(tiers.length)];
+        const c = (counts.get(sym.id) || 0) + 1;
+        if (c >= 3) {
+          valid = false;
+          break;
+        }
+        counts.set(sym.id, c);
+        trial.push(sym);
+      }
+      if (valid) board = trial;
+    }
+    rawCells = board;
+  }
+
+  // 4. Ödeme hesabı: floor(bilet × kademe × çarpan), en çok MAX_PAYOUT (Taç 1000x çarpandan muaf)
+  const effectiveMult = winTier ? (winTier.multiplierExempt ? 1 : multiplier) : multiplier;
+  const maxPayout = Number(cfg.MAX_PAYOUT || 100_000);
+  const payout = winTier ? Math.min(maxPayout, Math.floor(numPrice * Number(winTier.mult) * effectiveMult)) : 0;
+
+  return {
+    price: numPrice,
+    cells: rawCells.map((s) => ({ id: s.id, emoji: s.emoji, name: s.name })),
+    winTierId: winTier ? winTier.id : null,
+    winTierMult: winTier ? Number(winTier.mult) : 0,
+    multiplierExempt: Boolean(winTier?.multiplierExempt),
+    multiplier,
+    effectiveMult,
+    payout,
+  };
 }
 
 /**
@@ -335,9 +464,19 @@ function verifyRoundProof(round) {
       serverSeed: round.serverSeed,
       acct: round.acct,
       nonce: round.nonce,
-      choice: round.params?.choice || 'yazi',
+      choice: round.params?.choice || round.params?.pick || 'yazi',
     });
-    outcomeMatch = recomputed.landing === round.outcome?.landing && recomputed.won === round.outcome?.won;
+    const hasFace = round.outcome?.face !== undefined || round.outcome?.landing !== undefined;
+    const faceOk =
+      hasFace &&
+      (round.outcome?.face === undefined || recomputed.face === round.outcome.face) &&
+      (round.outcome?.landing === undefined || recomputed.face === round.outcome.landing);
+    const hasWin = round.outcome?.win !== undefined || round.outcome?.won !== undefined;
+    const winOk =
+      hasWin &&
+      (round.outcome?.win === undefined || recomputed.win === Boolean(round.outcome.win)) &&
+      (round.outcome?.won === undefined || recomputed.won === Boolean(round.outcome.won));
+    outcomeMatch = faceOk && winOk;
   } else if (game === 'slot') {
     recomputed = deriveSlotSpin({
       serverSeed: round.serverSeed,
@@ -379,14 +518,34 @@ function verifyRoundProof(round) {
       acct: round.acct,
       nonce: round.nonce,
     });
-    outcomeMatch = recomputed.mult === Number(round.outcome?.mult);
+    const sliceOk =
+      round.outcome?.sliceIndex === undefined ||
+      recomputed.sliceIndex === Number(round.outcome.sliceIndex);
+    outcomeMatch = recomputed.mult === Number(round.outcome?.mult ?? round.outcome?.multiplier) && sliceOk;
   } else if (game === 'cark_bedava') {
     recomputed = deriveFreeWheelSpin({
       serverSeed: round.serverSeed,
       acct: round.acct,
       nonce: round.nonce,
     });
-    outcomeMatch = recomputed.amount === Number(round.outcome?.amount);
+    const sliceOk =
+      round.outcome?.sliceIndex === undefined ||
+      recomputed.sliceIndex === Number(round.outcome.sliceIndex);
+    outcomeMatch = recomputed.amount === Number(round.outcome?.amount) && sliceOk;
+  } else if (game === 'kazikazan') {
+    recomputed = deriveScratchTicket({
+      serverSeed: round.serverSeed,
+      acct: round.acct,
+      nonce: round.nonce,
+      price: Number(round.params?.price || round.betAmount || 25),
+    });
+    const recCells = recomputed.cells.map((c) => c.id).join(',');
+    const origCells = (round.outcome?.cells || []).map((c) => c.id).join(',');
+    outcomeMatch =
+      recCells === origCells &&
+      recomputed.multiplier === Number(round.outcome?.multiplier) &&
+      recomputed.winTierId === (round.outcome?.winTierId ?? null) &&
+      recomputed.payout === Number(round.outcome?.payout);
   } else if (game === 'piyango') {
     recomputed = {
       winningIndices: deriveLotteryWinners({
@@ -431,6 +590,7 @@ module.exports = {
   deriveMinesLayout,
   deriveWheelSpin,
   deriveFreeWheelSpin,
+  deriveScratchTicket,
   deriveLotteryWinners,
   deriveDuelWinner,
   verifyRoundProof,

@@ -1,5 +1,5 @@
 /**
- * /sans Slash Komutu — Pi_COİN 8 Şans Oyunu (src/commands/sans.js)
+ * /sans Slash Komutu — Pi_COİN 9 Şans Oyunu (src/commands/sans.js)
  *
  * - Yeni eklenen TEK slash komutudur (/sans, en-US: /games).
  * - Oynanan alt komutlar YALNIZCA COMMAND_CHANNEL_IDS içinde çalışır; bilgi ve dogrula her yerde ephemeral çalışır.
@@ -25,6 +25,7 @@ const {
   buildBlackjackActivePayload,
   buildBlackjackResultPayload,
   buildMinesActivePayload,
+  buildScratchActivePayload,
   buildRocketActivePayload,
   buildRocketResultPayload,
   startRocketDiscordLoop,
@@ -43,6 +44,7 @@ const GAME_CHOICES = [
   { name: '🎡 Taç Çarkı', name_localizations: { 'en-US': '🎡 Crown Wheel' }, value: 'cark' },
   { name: '🎟️ Haftalık Piyango', name_localizations: { 'en-US': '🎟️ Weekly Lottery' }, value: 'piyango' },
   { name: '⚔️ Düello', name_localizations: { 'en-US': '⚔️ Duel' }, value: 'duello' },
+  { name: '🎫 Piyade Kazı Kazan', name_localizations: { 'en-US': '🎫 Piyade Scratch' }, value: 'kazikazan' },
 ];
 
 const data = new SlashCommandBuilder()
@@ -228,6 +230,22 @@ const data = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub
+      .setName('kazikazan')
+      .setNameLocalizations({ 'en-US': 'scratch' })
+      .setDescription('Piyade Kazı Kazan bileti aç (3×3 ızgara + Çarpan, 1000x max, %91 RTP)')
+      .setDescriptionLocalizations({ 'en-US': 'Play Piyade Scratch (3x3 grid + Multiplier, 1000x max, 91% RTP)' })
+      .addIntegerOption((o) =>
+        o
+          .setName('bilet')
+          .setNameLocalizations({ 'en-US': 'ticket' })
+          .setDescription('Bilet fiyatı (25, 50, 100 veya 250 Pi)')
+          .setDescriptionLocalizations({ 'en-US': 'Ticket price (25, 50, 100, or 250 Pi)' })
+          .setRequired(true)
+          .setAutocomplete(true)
+      )
+  )
+  .addSubcommand((sub) =>
+    sub
       .setName('bilgi')
       .setNameLocalizations({ 'en-US': 'info' })
       .setDescription('Oyun kuralları, ödeme tabloları, hedef RTP ve sorumlu oyun bilgisi')
@@ -321,12 +339,16 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
       return interaction.reply({ content: formatGameErrorMessage(res, lang), flags: MessageFlags.Ephemeral });
     }
     const nextUnix = Math.floor(res.nextDailyAt / 1000);
+    const sliceText =
+      Number.isInteger(res.sliceIndex) && res.sliceCount
+        ? `• **${isEn ? 'Landed Slice' : 'Kazanılan Dilim'}:** \`#${res.sliceIndex + 1}/${res.sliceCount}\` (**+${formatPi(res.amount, lang)}**)\n`
+        : '';
     const embed = new EmbedBuilder()
       .setTitle(isEn ? '🎡 Daily Free Crown Wheel!' : '🎡 Günlük Bedava Taç Çarkı!')
       .setColor(COLOR_GREEN)
       .setDescription(
         [
-          `🟢 **+${formatPi(res.amount, lang)}**  •  🪙 **${isEn ? 'Balance' : 'Bakiye'}:** \`${formatPi(res.balance, lang)}\``,
+          `${sliceText}🟢 **+${formatPi(res.amount, lang)}**  •  🪙 **${isEn ? 'Balance' : 'Bakiye'}:** \`${formatPi(res.balance, lang)}\``,
           `• ${isEn ? 'Next free spin' : 'Sonraki bedava hak'}: <t:${nextUnix}:R>`,
           `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\``,
         ].join('\n')
@@ -354,14 +376,17 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
       }
       const lot = res.lottery;
       const drawUnix = Math.floor(lot.nextDrawAt / 1000);
+      const boughtNos = (res.tickets || []).map((t) => `\`${t.no}\``).join(', ');
       const embed = new EmbedBuilder()
         .setTitle(isEn ? `🎟️ Bought ${res.boughtCount} Lottery Ticket(s)!` : `🎟️ ${res.boughtCount} Piyango Bileti Alındı!`)
         .setColor(COLOR_GREEN)
         .setDescription(
           [
+            `• **${isEn ? 'Ticket Numbers' : 'Bilet Numaraların'}:** ${boughtNos || '-'}`,
             `• **${isEn ? 'Spent' : 'Tutar'}:** \`-${formatPi(res.cost, lang)}\` | 🪙 **${isEn ? 'Balance' : 'Bakiye'}:** \`${formatPi(res.balance, lang)}\``,
-            `• **${isEn ? 'Your Tickets' : 'Biletin'}:** \`${lot.userTickets}/${lot.maxTicketsPerUserWeek}\` (**%${lot.userChancePct}** ${isEn ? 'chance' : 'şans'})`,
-            `• **${isEn ? 'Pool' : 'Havuz'}:** \`${formatPi(lot.totalPool, lang)}\` (\`${lot.totalTickets}\` ${isEn ? 'tickets' : 'bilet'}) • ${isEn ? 'Draw' : 'Çekiliş'}: <t:${drawUnix}:R>`,
+            `• **${isEn ? 'Your Tickets' : 'Toplam Biletin'}:** \`${lot.userTickets}/${lot.maxTicketsPerUserWeek}\` (**%${lot.userChancePct}** ${isEn ? 'chance' : 'şans'})`,
+            `• **${isEn ? 'Pool' : 'Havuz'}:** \`${formatPi(lot.totalPool, lang)}\` (\`${lot.totalTickets}\` ${isEn ? 'tickets' : 'bilet'}, \`${lot.participants}\` ${isEn ? 'participants' : 'katılımcı'}) • ${isEn ? 'Draw' : 'Çekiliş'}: <t:${drawUnix}:R>`,
+            `• 💳 ${isEn ? 'Prizes are paid automatically to winners’ wallets.' : 'Ödüller çekiliş sonrası kazananların cüzdanına otomatik yatırılır.'}`,
             `🔐 \`${lot.drawId}\` • SHA-256: \`${lot.commitHash.slice(0, 14)}…\``,
           ].join('\n')
         )
@@ -373,6 +398,9 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
 
     const lot = games.getLotteryState({ acct });
     const drawUnix = Math.floor(lot.nextDrawAt / 1000);
+    const myTicketNos = Array.isArray(lot.userTicketNos) && lot.userTicketNos.length > 0
+      ? lot.userTicketNos.slice(0, 10).map((n) => `\`${n}\``).join(', ') + (lot.userTicketNos.length > 10 ? ` (+${lot.userTicketNos.length - 10})` : '')
+      : isEn ? '*None yet*' : '*Henüz biletin yok*';
     const lastWinLines =
       lot.lastWinners.length > 0
         ? lot.lastWinners[0].winners.map((w) => `  ${w.rank}. ${w.label} (\`${formatPi(w.prize, lang)}\`)`).join('\n')
@@ -385,9 +413,9 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
       .setColor(COLOR_PURPLE)
       .setDescription(
         [
-          `• **${isEn ? 'Current Pool' : 'Güncel Havuz'}:** \`${formatPi(lot.totalPool, lang)}\` (\`${lot.totalTickets}\` ${isEn ? 'tickets' : 'bilet'})`,
-          `• **${isEn ? 'Prizes (85%)' : 'Ödül Dağılımı (%85)'}:** 1. \`${formatPi(lot.prizesPreview.first, lang)}\` | 2. \`${formatPi(lot.prizesPreview.second, lang)}\` | 3. \`${formatPi(lot.prizesPreview.third, lang)}\``,
-          `• **${isEn ? 'Your Tickets' : 'Senin Biletin'}:** \`${lot.userTickets}/${lot.maxTicketsPerUserWeek}\` (**%${lot.userChancePct}** ${isEn ? 'chance' : 'şans'})`,
+          `• **${isEn ? 'Current Pool' : 'Güncel Havuz'}:** \`${formatPi(lot.totalPool, lang)}\` (\`${lot.totalTickets}\` ${isEn ? 'tickets' : 'bilet'}, \`${lot.participants}\` ${isEn ? 'participants' : 'katılımcı'})`,
+          `• **${isEn ? 'Prizes (85%, auto-payout)' : 'Ödül Dağılımı (%85, otomatik ödeme)'}:** 1. \`${formatPi(lot.prizesPreview.first, lang)}\` | 2. \`${formatPi(lot.prizesPreview.second, lang)}\` | 3. \`${formatPi(lot.prizesPreview.third, lang)}\``,
+          `• **${isEn ? 'Your Tickets' : 'Senin Biletin'}:** \`${lot.userTickets}/${lot.maxTicketsPerUserWeek}\` (**%${lot.userChancePct}** ${isEn ? 'chance' : 'şans'}) — ${myTicketNos}`,
           `• **${isEn ? 'Next Draw' : 'Sonraki Çekiliş'}:** <t:${drawUnix}:F> (<t:${drawUnix}:R>) — ${lot.drawSchedule}`,
           `• **${isEn ? 'Last Draw' : 'Son Kazananlar'}:**\n${lastWinLines}`,
           `🔐 \`${lot.drawId}\` • SHA-256: \`${lot.commitHash.slice(0, 14)}…\``,
@@ -429,6 +457,31 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
       lang,
     });
     const msg = await interaction.reply({ ...payload, fetchReply: true });
+    if (msg?.id) {
+      games.attachDuelDiscordMessage(res.duel.duelId, msg.channelId || interaction.channelId, msg.id);
+    }
+    schedulePublicMessageCleanup(msg);
+    return msg;
+  }
+
+  // 5B. PİYADE KAZI KAZAN (bilet seçimi: 25, 50, 100, 250 Pi)
+  if (sub === 'kazikazan') {
+    const ticketPrice = interaction.options.getInteger('bilet', true);
+    const res = await games.startGame({
+      acct,
+      gameId: 'kazikazan',
+      bet: ticketPrice,
+      options: {},
+      platform: 'discord',
+      member: interaction.member,
+      guild: interaction.guild,
+      idempotencyKey: `discord:${interaction.id}`,
+    });
+    if (!res.ok) {
+      return interaction.reply({ content: formatGameErrorMessage(res, lang), flags: MessageFlags.Ephemeral });
+    }
+    const payload = buildScratchActivePayload({ userId, publicState: res.publicState, lang });
+    const msg = await interaction.reply({ ...payload, fetchReply: true });
     schedulePublicMessageCleanup(msg);
     return msg;
   }
@@ -458,7 +511,7 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
   // Yazı-Tura (3 karelik dönen para animasyonu -> sonuç)
   if (sub === 'yazitura') {
     if (!skipAnimations) {
-      const frames = ['🪙 ↻ …', '🪙 ↺ …', '🪙 ✨ …'];
+      const frames = ['🪙 ↻ …', '👑 ↺ …', '🪙 ✨ …'];
       const msg = await interaction.reply({
         embeds: [
           new EmbedBuilder()
@@ -591,7 +644,35 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
   return null;
 }
 
+/**
+ * /sans kazikazan <bilet> için otomatik tamamlama (25, 50, 100, 250 Pi).
+ */
+async function autocomplete(interaction) {
+  const focused = interaction.options.getFocused(true);
+  if (focused?.name !== 'bilet') {
+    return interaction.respond([]).catch(() => {});
+  }
+  const lang = resolveLang(interaction);
+  const isEn = lang === 'en';
+  const query = String(focused.value ?? '').trim();
+  const prices = gamesConfig.GAMES.kazikazan?.PRICES || [25, 50, 100, 250];
+  const maxPayout = gamesConfig.GAMES.kazikazan?.MAX_PAYOUT || 100_000;
+  const choices = prices
+    .filter((p) => !query || String(p).includes(query))
+    .map((p) => {
+      const topPrize = Math.min(maxPayout, p * 1000);
+      return {
+        name: isEn
+          ? `🎫 ${p} Pi Ticket (Top Prize: ${formatPi(topPrize, 'en')})`
+          : `🎫 ${p} Pi Bilet (Büyük Ödül: ${formatPi(topPrize, 'tr')})`,
+        value: p,
+      };
+    });
+  return interaction.respond(choices).catch(() => {});
+}
+
 module.exports = {
   data,
   execute,
+  autocomplete,
 };

@@ -13,9 +13,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } = require('discord.js');
 
 const economyConfig = require('../../../config/economy.config');
 const gamesConfig = require('../../../config/games.economy.config');
+const { escapeEmbedText } = require('../../utils/inputSanitizer');
 const { economyService: defaultEconomyService, parseAcct } = require('../index');
 const { marketService: defaultMarketService } = require('../market');
 const { toBigIntStrict, toAmountString, minBigInt, absBigInt, formatPi } = require('../money');
@@ -31,6 +33,7 @@ const {
   deriveMinesLayout,
   deriveWheelSpin,
   deriveFreeWheelSpin,
+  deriveScratchTicket,
   deriveLotteryWinners,
   deriveDuelWinner,
   verifyRoundProof,
@@ -73,6 +76,10 @@ function computeNextLotteryDrawMs(nowMs, cfg = gamesConfig.GAMES.piyango, timeZo
 
 function makePairKey(a, b) {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
+}
+
+function formatLotteryTicketNo(n) {
+  return `#${String(Math.max(1, Math.floor(Number(n) || 1))).padStart(4, '0')}`;
 }
 
 class GamesService {
@@ -137,6 +144,10 @@ class GamesService {
     // Hesap silinme / dondurulma yaşam döngüsü kancasını kaydet
     if (typeof this.economy.addAccountLifecycleHook === 'function') {
       this.economy.addAccountLifecycleHook((ev) => this.handleAccountLifecycle(ev));
+    }
+    // Geçmiş ref alanı için düello rakip çözücüsünü bağla
+    if (typeof this.economy.setDuelCounterpartyResolver === 'function') {
+      this.economy.setDuelCounterpartyResolver((roundId, viewerAcct) => this.getDuelCounterparty(roundId, viewerAcct));
     }
 
     this.initialized = true;
@@ -261,17 +272,28 @@ class GamesService {
         }
       }
       if (raw.lottery && typeof raw.lottery === 'object') {
+        const loadedTickets = Array.isArray(raw.lottery.tickets)
+          ? raw.lottery.tickets.map((t, i) => ({
+              no: t?.no || formatLotteryTicketNo(t?.seqNo || i + 1),
+              seqNo: Number(t?.seqNo) || i + 1,
+              acct: String(t?.acct || ''),
+              ts: Number(t?.ts) || this.now(),
+            }))
+          : [];
+        const maxSeqNo = loadedTickets.reduce((m, t) => Math.max(m, t.seqNo || 0), 0);
         this.lottery = {
           drawId: String(raw.lottery.drawId || generateRoundId('lot')),
           weekKey: String(raw.lottery.weekKey || getIstanbulWeekKey(this.now())),
           serverSeed: String(raw.lottery.serverSeed || generateServerSeedCommit().serverSeed),
           commitHash: String(raw.lottery.commitHash || ''),
-          tickets: Array.isArray(raw.lottery.tickets) ? raw.lottery.tickets : [],
+          tickets: loadedTickets,
+          nextTicketNo: Math.max(maxSeqNo + 1, Number(raw.lottery.nextTicketNo) || loadedTickets.length + 1),
           rolloverPoolPi: toAmountString(
             toBigIntStrict(raw.lottery.rolloverPoolPi || '0', { allowZero: true, allowNegative: false })
           ),
           nextDrawAt: Number(raw.lottery.nextDrawAt) || computeNextLotteryDrawMs(this.now(), this.config.GAMES.piyango),
           history: Array.isArray(raw.lottery.history) ? raw.lottery.history.slice(0, 12) : [],
+          drawRecords: Array.isArray(raw.lottery.drawRecords) ? raw.lottery.drawRecords.slice(0, 16) : [],
         };
       }
     } catch {
@@ -421,6 +443,25 @@ class GamesService {
       if (d.status === 'pending') n += 1;
     }
     return n;
+  }
+
+  /**
+   * Geçmiş ref alanı için bir düello kimliğinden karşı taraf hesap kimliğini döndürür.
+   */
+  getDuelCounterparty(duelId, viewerAcct) {
+    const did = String(duelId || '').trim();
+    if (!did) return null;
+    const duel = this.duels.get(did);
+    if (duel) {
+      if (duel.challengerAcct === viewerAcct) return duel.opponentAcct;
+      if (duel.opponentAcct === viewerAcct) return duel.challengerAcct;
+    }
+    const round = this.roundsById.get(did);
+    if (round?.game === 'duello' && round.params) {
+      if (round.params.challengerAcct === viewerAcct) return round.params.opponentAcct;
+      if (round.params.opponentAcct === viewerAcct) return round.params.challengerAcct;
+    }
+    return null;
   }
 
   /**
@@ -783,8 +824,25 @@ class GamesService {
   }) {
     this.init();
     const cleanGame = String(gameId || '').trim().toLowerCase();
-    if (!['yazitura', 'slot', 'blackjack', 'roket', 'mayin', 'cark'].includes(cleanGame)) {
+    if (!['yazitura', 'slot', 'blackjack', 'roket', 'mayin', 'cark', 'kazikazan'].includes(cleanGame)) {
       return { ok: false, code: 'UNKNOWN_GAME', error: 'Bilinmeyen şans oyunu.' };
+    }
+
+    // Kazı Kazan için yalnızca tanımlı bilet fiyatları (25, 50, 100, 250 Pi) kabul edilir
+    let effectiveRawBet = rawBet;
+    if (cleanGame === 'kazikazan') {
+      const priceCandidate = rawBet !== undefined && rawBet !== null ? rawBet : options?.price;
+      const numPrice = Number(priceCandidate);
+      const allowedPrices = this.config.GAMES.kazikazan?.PRICES || [25, 50, 100, 250];
+      if (!Number.isInteger(numPrice) || !allowedPrices.includes(numPrice)) {
+        return {
+          ok: false,
+          code: 'INVALID_AMOUNT',
+          error: `Geçersiz Kazı Kazan bilet fiyatı (izinli fiyatlar: ${allowedPrices.join(', ')} Pi).`,
+          allowedPrices,
+        };
+      }
+      effectiveRawBet = numPrice;
     }
 
     if (idempotencyKey) {
@@ -806,7 +864,7 @@ class GamesService {
       const pre = await this._preflightBet({
         acct: parsedAcct.acct,
         gameId: cleanGame,
-        rawBet,
+        rawBet: effectiveRawBet,
         platform,
         member,
         guild,
@@ -822,7 +880,7 @@ class GamesService {
 
       // ---- 1. YAZI-TURA (anlık) ----
       if (cleanGame === 'yazitura') {
-        const choice = String(options?.choice || 'yazi').toLowerCase() === 'tura' ? 'tura' : 'yazi';
+        const choice = String(options?.choice || options?.pick || 'yazi').toLowerCase() === 'tura' ? 'tura' : 'yazi';
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
@@ -846,7 +904,7 @@ class GamesService {
           nonce,
           commitHash,
           serverSeed,
-          params: { choice },
+          params: { choice, pick: choice },
           outcome,
           betAmount: toAmountString(bet),
           winAmount: toAmountString(payout),
@@ -855,6 +913,7 @@ class GamesService {
         this._saveCompletedRound(proofRecord);
         this.persistState();
 
+        const payoutStr = toAmountString(payout);
         const result = {
           ok: true,
           status: 'settled',
@@ -863,8 +922,13 @@ class GamesService {
           nonce,
           commitHash,
           serverSeed,
+          pick: outcome.pick,
+          face: outcome.face,
+          win: outcome.win,
+          payout: payoutStr,
+          proof: { roundId, nonce, commitHash, serverSeed },
           betAmount: toAmountString(bet),
-          winAmount: toAmountString(payout),
+          winAmount: payoutStr,
           netDelta: toAmountString(payout - bet),
           balance: toAmountString(settled.balance),
           outcome,
@@ -932,12 +996,19 @@ class GamesService {
         return result;
       }
 
-      // ---- 6. TAÇ ÇARKI (bahisli anlık) ----
+      // ---- 6. TAÇ ÇARKI (bahisli anlık — 48 dilimli sabit yerleşim) ----
       if (cleanGame === 'cark') {
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
-        const outcome = deriveWheelSpin({ serverSeed, acct: parsedAcct.acct, nonce, slices: gameCfg.SLICES });
+        const outcome = deriveWheelSpin({
+          serverSeed,
+          acct: parsedAcct.acct,
+          nonce,
+          slices: gameCfg.SLICES,
+          layout: gameCfg.LAYOUT,
+          layoutVersion: gameCfg.LAYOUT_VERSION,
+        });
         const payout = outcome.mult > 0 ? multiplyBetDown(bet, outcome.mult) : 0n;
         const settled = await this._settleEscrow({
           acct: parsedAcct.acct,
@@ -957,7 +1028,7 @@ class GamesService {
           nonce,
           commitHash,
           serverSeed,
-          params: {},
+          params: { layoutVersion: outcome.layoutVersion },
           outcome,
           betAmount: toAmountString(bet),
           winAmount: toAmountString(payout),
@@ -965,6 +1036,7 @@ class GamesService {
         });
         this.persistState();
 
+        const payoutStr = toAmountString(payout);
         const result = {
           ok: true,
           status: 'settled',
@@ -973,8 +1045,14 @@ class GamesService {
           nonce,
           commitHash,
           serverSeed,
+          multiplier: outcome.multiplier,
+          sliceIndex: outcome.sliceIndex,
+          sliceCount: outcome.sliceCount,
+          layoutVersion: outcome.layoutVersion,
+          payout: payoutStr,
+          proof: { roundId, nonce, commitHash, serverSeed, sliceIndex: outcome.sliceIndex },
           betAmount: toAmountString(bet),
-          winAmount: toAmountString(payout),
+          winAmount: payoutStr,
           netDelta: toAmountString(payout - bet),
           balance: toAmountString(settled.balance),
           outcome,
@@ -983,6 +1061,75 @@ class GamesService {
           replay,
         };
         this._emitSse('game', { acct: parsedAcct.acct, platform, game: cleanGame, roundId, status: 'settled', netDelta: result.netDelta, ts: now });
+        if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
+        return result;
+      }
+
+      // ---- 9. PİYADE KAZI KAZAN (sunucu tarafı gizli 3×3 bilet + 1 çarpan) ----
+      if (cleanGame === 'kazikazan') {
+        const ticketPrice = Number(bet);
+        await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
+        this.lastPlayAt.set(parsedAcct.acct, now);
+
+        const ticket = deriveScratchTicket({
+          serverSeed,
+          acct: parsedAcct.acct,
+          nonce,
+          price: ticketPrice,
+          cfg: gameCfg,
+        });
+
+        const ttlMs = Number(gameCfg.SESSION_TTL_MIN || 10) * 60 * 1000;
+        const sessionId = roundId;
+        const session = {
+          sessionId,
+          roundId,
+          game: cleanGame,
+          acct: parsedAcct.acct,
+          platform,
+          status: 'active',
+          nonce,
+          commitHash,
+          serverSeed,
+          betAmount: toAmountString(bet),
+          stakedAmount: toAmountString(bet),
+          startedAt: now,
+          updatedAt: now,
+          expiresAt: now + ttlMs,
+          state: {
+            // GİZLİ ALANLAR: açılmayan hücreler, kademe ve ödeme istemciye ASLA gönderilmez!
+            price: ticketPrice,
+            cells: ticket.cells,
+            multiplier: ticket.multiplier,
+            effectiveMult: ticket.effectiveMult,
+            winTierId: ticket.winTierId,
+            winTierMult: ticket.winTierMult,
+            multiplierExempt: ticket.multiplierExempt,
+            payout: ticket.payout,
+            revealedCells: [],
+            multRevealed: false,
+          },
+        };
+        this.sessions.set(sessionId, session);
+        this.persistState();
+
+        const accAfter = this.economy.store.getAccount(parsedAcct.acct);
+        const result = {
+          ok: true,
+          status: 'active',
+          sessionId,
+          roundId,
+          game: cleanGame,
+          platform,
+          nonce,
+          commitHash,
+          price: toAmountString(bet),
+          betAmount: toAmountString(bet),
+          balance: toAmountString(accAfter ? accAfter.balance : 0n),
+          expiresAt: session.expiresAt,
+          publicState: this._buildPublicSessionState(session, now),
+        };
+        this._emitSse('game', { acct: parsedAcct.acct, platform, game: cleanGame, sessionId, status: 'active', ts: now });
         if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
         return result;
       }
@@ -1392,6 +1539,28 @@ class GamesService {
         expiresAt: session.expiresAt,
       };
     }
+    if (session.game === 'kazikazan') {
+      // GÜVENLİK: Açılmamış hücreler, winTier, payout ve serverSeed ASLA istemciye gönderilmez!
+      const revSet = new Set(session.state.revealedCells || []);
+      const maskedCells = Array.from({ length: 9 }, (_, i) =>
+        revSet.has(i) ? session.state.cells[i] : null
+      );
+      return {
+        game: 'kazikazan',
+        sessionId: session.sessionId,
+        roundId: session.roundId,
+        platform: session.platform,
+        status: session.status,
+        commitHash: session.commitHash,
+        price: toAmountString(session.state.price),
+        betAmount: session.stakedAmount,
+        cells: maskedCells,
+        revealedCells: [...(session.state.revealedCells || [])],
+        multRevealed: Boolean(session.state.multRevealed),
+        multiplier: session.state.multRevealed ? session.state.multiplier : null,
+        expiresAt: session.expiresAt,
+      };
+    }
     return null;
   }
 
@@ -1432,6 +1601,7 @@ class GamesService {
     sessionId,
     type,
     index = null,
+    cell = undefined,
     platform = 'discord',
     forceResolveCrossPlatform = false,
     member = null,
@@ -1675,6 +1845,78 @@ class GamesService {
         return { ok: false, code: 'INVALID_ACTION', error: 'Geçersiz Mayın hamlesi (reveal veya cashout).' };
       }
 
+      // ---- PİYADE KAZI KAZAN HAMLELERİ (reveal: 0-8 | 'mult' | 'all') ----
+      if (cur.game === 'kazikazan') {
+        if (actionType !== 'reveal') {
+          return { ok: false, code: 'INVALID_ACTION', error: "Geçersiz Kazı Kazan hamlesi ('reveal' olmalıdır)." };
+        }
+        const targetRaw = cell !== undefined && cell !== null ? cell : index;
+        if (targetRaw === 'all') {
+          cur.state.revealedCells = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+          cur.state.multRevealed = true;
+          cur.updatedAt = now;
+          const res = await this._finishScratchLocked(cur, { now });
+          if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
+          return res;
+        }
+
+        if (targetRaw === 'mult') {
+          if (cur.state.multRevealed) {
+            return { ok: false, code: 'TILE_ALREADY_REVEALED', error: 'Çarpan alanı zaten açıldı.' };
+          }
+          cur.state.multRevealed = true;
+          cur.updatedAt = now;
+          if (cur.state.revealedCells.length >= 9) {
+            const res = await this._finishScratchLocked(cur, { now });
+            res.revealed = { cell: 'mult', multiplier: cur.state.multiplier };
+            if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
+            return res;
+          }
+          this.persistState();
+          const res = {
+            ok: true,
+            status: 'active',
+            sessionId: cur.sessionId,
+            game: 'kazikazan',
+            revealed: { cell: 'mult', multiplier: cur.state.multiplier },
+            publicState: this._buildPublicSessionState(cur, now),
+          };
+          if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
+          return res;
+        }
+
+        const cellIdx = Number(targetRaw);
+        if (!Number.isInteger(cellIdx) || cellIdx < 0 || cellIdx > 8) {
+          return { ok: false, code: 'VALIDATION_ERROR', error: "Geçersiz Kazı Kazan hücresi (0-8, 'mult' veya 'all')." };
+        }
+        if (cur.state.revealedCells.includes(cellIdx)) {
+          return { ok: false, code: 'TILE_ALREADY_REVEALED', error: 'Bu hücre zaten kazındı.' };
+        }
+
+        cur.state.revealedCells.push(cellIdx);
+        cur.updatedAt = now;
+        const symbol = cur.state.cells[cellIdx];
+
+        if (cur.state.revealedCells.length >= 9 && cur.state.multRevealed) {
+          const res = await this._finishScratchLocked(cur, { now });
+          res.revealed = { cell: cellIdx, symbol };
+          if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
+          return res;
+        }
+
+        this.persistState();
+        const res = {
+          ok: true,
+          status: 'active',
+          sessionId: cur.sessionId,
+          game: 'kazikazan',
+          revealed: { cell: cellIdx, symbol },
+          publicState: this._buildPublicSessionState(cur, now),
+        };
+        if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
+        return res;
+      }
+
       return { ok: false, code: 'INVALID_ACTION', error: 'Bilinmeyen oyun hamlesi.' };
     });
   }
@@ -1887,6 +2129,78 @@ class GamesService {
     return result;
   }
 
+  async _finishScratchLocked(cur, { now = this.now(), autoReason = null } = {}) {
+    const staked = toBigIntStrict(cur.stakedAmount, { allowZero: false, allowNegative: false });
+    const payout = BigInt(Math.max(0, Math.floor(Number(cur.state.payout || 0))));
+
+    cur.state.revealedCells = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+    cur.state.multRevealed = true;
+    cur.status = 'settled';
+    this.sessions.delete(cur.sessionId);
+
+    const settled = await this._settleEscrow({
+      acct: cur.acct,
+      staked,
+      payout,
+      game: 'kazikazan',
+      roundId: cur.roundId,
+      commitHash: cur.commitHash,
+      now,
+    });
+    const replay = this._updateReplayStreak(cur.acct, 'kazikazan', now);
+    const outcome = {
+      price: cur.state.price,
+      cells: cur.state.cells,
+      winTierId: cur.state.winTierId,
+      winTierMult: cur.state.winTierMult,
+      multiplierExempt: Boolean(cur.state.multiplierExempt),
+      multiplier: cur.state.multiplier,
+      effectiveMult: cur.state.effectiveMult,
+      payout: Number(payout),
+      autoReason,
+    };
+
+    this._saveCompletedRound({
+      roundId: cur.roundId,
+      game: 'kazikazan',
+      acct: cur.acct,
+      nonce: cur.nonce,
+      commitHash: cur.commitHash,
+      serverSeed: cur.serverSeed,
+      params: { price: cur.state.price },
+      outcome,
+      betAmount: toAmountString(staked),
+      winAmount: toAmountString(payout),
+      settledAt: now,
+    });
+    this.persistState();
+
+    const payoutStr = toAmountString(payout);
+    const result = {
+      ok: true,
+      status: 'settled',
+      game: 'kazikazan',
+      sessionId: cur.sessionId,
+      roundId: cur.roundId,
+      nonce: cur.nonce,
+      commitHash: cur.commitHash,
+      serverSeed: cur.serverSeed,
+      price: toAmountString(staked),
+      payout: payoutStr,
+      proof: { roundId: cur.roundId, nonce: cur.nonce, commitHash: cur.commitHash, serverSeed: cur.serverSeed },
+      betAmount: toAmountString(staked),
+      winAmount: payoutStr,
+      netDelta: toAmountString(payout - staked),
+      balance: toAmountString(settled.balance),
+      outcome,
+      sessionReminder: settled.sessionReminder,
+      sessionMinutes: settled.sessionMinutes,
+      replay,
+    };
+    this._emitSse('game', { acct: cur.acct, platform: cur.platform, game: 'kazikazan', sessionId: cur.sessionId, status: 'settled', netDelta: result.netDelta, ts: now });
+    return result;
+  }
+
   // =========================================================================
   // ZAMAN AŞIMI VE YENİDEN BAŞLATMA KURTARMASI (İLKE 5)
   // =========================================================================
@@ -1947,6 +2261,11 @@ class GamesService {
         };
       }
 
+      if (cur.game === 'kazikazan') {
+        // Süre dolumu veya yeniden başlatmada hepsi açılır ve ödeme yapılır (kayıp fırsatçılığı iadesi YOK!)
+        return this._finishScratchLocked(cur, { now, autoReason: reason });
+      }
+
       return null;
     };
 
@@ -1957,7 +2276,7 @@ class GamesService {
   /**
    * Süresi dolan veya bot açılışında açık kalmış tüm turları ve süresi dolmuş düelloları güvenle çözer.
    */
-  async recoverOpenRounds({ now = this.now(), isBoot = false } = {}) {
+  async recoverOpenRounds({ now = this.now(), isBoot = false, guild = null } = {}) {
     if (this.economy.store.writeLocked) return { resolvedSessions: 0, expiredDuels: 0 };
     let resolvedSessions = 0;
     let expiredDuels = 0;
@@ -1977,7 +2296,11 @@ class GamesService {
 
     for (const [did, duel] of [...this.duels.entries()]) {
       if (duel.status === 'pending' && now >= Number(duel.expiresAt)) {
-        const expRes = await this._cancelOrExpireDuelLocked(did, { nextStatus: 'expired', now });
+        const expRes = await this._cancelOrExpireDuelLocked(did, {
+          nextStatus: 'expired',
+          now,
+          guild: guild || this._guild,
+        });
         if (expRes?.ok) expiredDuels += 1;
       }
     }
@@ -2037,6 +2360,8 @@ class GamesService {
         acct: elig.parsed.acct,
         nonce,
         segments: this.config.GAMES.cark.FREE_SEGMENTS,
+        layout: this.config.GAMES.cark.FREE_LAYOUT,
+        layoutVersion: this.config.GAMES.cark.FREE_LAYOUT_VERSION,
       });
       const reward = BigInt(outcome.amount);
 
@@ -2071,7 +2396,7 @@ class GamesService {
         nonce,
         commitHash,
         serverSeed,
-        params: { day: today },
+        params: { day: today, layoutVersion: outcome.layoutVersion },
         outcome,
         betAmount: '0',
         winAmount: toAmountString(reward),
@@ -2079,6 +2404,7 @@ class GamesService {
       });
       this.persistState();
 
+      const payoutStr = toAmountString(reward);
       const result = {
         ok: true,
         status: 'settled',
@@ -2087,7 +2413,13 @@ class GamesService {
         nonce,
         commitHash,
         serverSeed,
-        amount: toAmountString(reward),
+        amount: payoutStr,
+        payout: payoutStr,
+        sliceIndex: outcome.sliceIndex,
+        sliceCount: outcome.sliceCount,
+        layoutVersion: outcome.layoutVersion,
+        proof: { roundId, nonce, commitHash, serverSeed, sliceIndex: outcome.sliceIndex },
+        outcome,
         balance: toAmountString(account.balance),
         nextDailyAt,
         day: today,
@@ -2105,15 +2437,19 @@ class GamesService {
     const cfg = this.config.GAMES.piyango;
     const { serverSeed, commitHash } = generateServerSeedCommit();
     const prevHistory = this.lottery?.history || [];
+    const prevRecords = this.lottery?.drawRecords || [];
+    const maxCarryNo = carryTickets.reduce((m, t) => Math.max(m, Number(t?.seqNo) || 0), 0);
     this.lottery = {
       drawId: generateRoundId('lot'),
       weekKey: getIstanbulWeekKey(now, this.economy.config.TIMEZONE),
       serverSeed,
       commitHash,
       tickets: [...carryTickets],
+      nextTicketNo: maxCarryNo + 1,
       rolloverPoolPi: toAmountString(rolloverPoolPi),
       nextDrawAt: computeNextLotteryDrawMs(now, cfg, this.economy.config.TIMEZONE),
       history: prevHistory.slice(0, 12),
+      drawRecords: prevRecords.slice(0, 16),
     };
   }
 
@@ -2122,33 +2458,79 @@ class GamesService {
     const cfg = this.config.GAMES.piyango;
     const ticketPrice = BigInt(cfg.TICKET);
     const totalTickets = this.lottery.tickets.length;
+    const participants = new Set(this.lottery.tickets.map((t) => t.acct)).size;
     const ticketPool = BigInt(totalTickets) * ticketPrice;
     const rollover = toBigIntStrict(this.lottery.rolloverPoolPi || '0', { allowZero: true, allowNegative: false });
-    // Rollover edilen biletler zaten tickets içinde tutulur; ekstra nakit havuzu varsa eklenir
     const totalPool = ticketPool + rollover;
-    const userTickets = acct ? this.lottery.tickets.filter((t) => t.acct === acct).length : 0;
+    const myTicketsList = acct ? this.lottery.tickets.filter((t) => t.acct === acct) : [];
+    const userTickets = myTicketsList.length;
     const chancePct = totalTickets > 0 ? Number(((userTickets / totalTickets) * 100).toFixed(2)) : 0;
 
     return {
       ok: true,
       drawId: this.lottery.drawId,
+      week: this.lottery.weekKey,
       commitHash: this.lottery.commitHash,
       ticketPrice: toAmountString(ticketPrice),
       maxTicketsPerUserWeek: cfg.MAX_TICKETS_PER_USER_WEEK,
       minTicketsForDraw: cfg.MIN_TICKETS_FOR_DRAW,
+      participants,
       totalTickets,
       totalPool: toAmountString(totalPool),
+      payoutMode: 'auto',
       prizesPreview: {
         first: toAmountString((totalPool * BigInt(cfg.PRIZE_SHARES_PCT[0])) / 100n),
         second: toAmountString((totalPool * BigInt(cfg.PRIZE_SHARES_PCT[1])) / 100n),
         third: toAmountString((totalPool * BigInt(cfg.PRIZE_SHARES_PCT[2])) / 100n),
       },
       userTickets,
+      myTickets: myTicketsList.map((t) => ({ no: t.no })),
       remainingUserQuota: Math.max(0, cfg.MAX_TICKETS_PER_USER_WEEK - userTickets),
       userChancePct: chancePct,
       nextDrawAt: this.lottery.nextDrawAt,
       drawSchedule: cfg.DRAW_LABEL,
       lastWinners: this.lottery.history.slice(0, 5),
+      now,
+    };
+  }
+
+  /**
+   * Kişisel piyango durumu ve son 8 haftanın çekiliş sonuçları (GET /api/economy/lottery/me).
+   */
+  getLotteryMe({ acct, now = this.now() } = {}) {
+    this.init();
+    const parsed = parseAcct(acct);
+    if (!parsed) {
+      return { ok: false, code: 'VALIDATION_ERROR', error: 'Geçersiz hesap kimliği.' };
+    }
+    const weekTickets = this.lottery.tickets
+      .filter((t) => t.acct === parsed.acct)
+      .map((t) => ({ no: t.no, ts: t.ts }));
+
+    const pastDraws = [];
+    for (const rec of this.lottery.drawRecords || []) {
+      const mine = rec?.participantsByAcct?.[parsed.acct];
+      if (!mine) continue;
+      pastDraws.push({
+        weekId: rec.weekId,
+        drawId: rec.drawId,
+        drawnAt: rec.drawnAt,
+        result: mine.result, // 'won' | 'lost' | 'rollover'
+        prize: mine.prize || '0',
+        place: mine.place ?? null,
+        myTicketNos: Array.isArray(mine.ticketNos) ? [...mine.ticketNos] : [],
+      });
+      if (pastDraws.length >= 8) break;
+    }
+
+    return {
+      ok: true,
+      week: this.lottery.weekKey,
+      drawId: this.lottery.drawId,
+      drawAt: this.lottery.nextDrawAt,
+      payoutMode: 'auto',
+      weekTickets,
+      pastDraws,
       now,
     };
   }
@@ -2221,9 +2603,21 @@ class GamesService {
         now,
       });
 
+      const boughtTickets = [];
+      let nextNo = Math.max(this.lottery.tickets.length + 1, Number(this.lottery.nextTicketNo) || 1);
       for (let i = 0; i < qty; i += 1) {
-        this.lottery.tickets.push({ acct: parsedAcct.acct, ts: now });
+        const ticket = {
+          no: formatLotteryTicketNo(nextNo),
+          seqNo: nextNo,
+          acct: parsedAcct.acct,
+          ts: now,
+        };
+        nextNo += 1;
+        this.lottery.tickets.push(ticket);
+        boughtTickets.push({ no: ticket.no });
       }
+      this.lottery.nextTicketNo = nextNo;
+
       this.economy.store.markDirty();
       this.persistState();
       this._emitWallet(parsedAcct.acct, now);
@@ -2232,6 +2626,7 @@ class GamesService {
       this._emitSse('lottery', {
         kind: 'ticket_purchase',
         drawId: stateAfter.drawId,
+        participants: stateAfter.participants,
         totalTickets: stateAfter.totalTickets,
         totalPool: stateAfter.totalPool,
         ts: now,
@@ -2240,6 +2635,15 @@ class GamesService {
       const result = {
         ok: true,
         drawId: this.lottery.drawId,
+        tickets: boughtTickets,
+        totalMine: stateAfter.userTickets,
+        week: this.lottery.weekKey,
+        drawAt: stateAfter.nextDrawAt,
+        poolNow: stateAfter.totalPool,
+        participants: stateAfter.participants,
+        totalTickets: stateAfter.totalTickets,
+        minTicketsForDraw: cfg.MIN_TICKETS_FOR_DRAW,
+        payoutMode: 'auto',
         boughtCount: qty,
         cost: toAmountString(cost),
         balance: toAmountString(acc.balance),
@@ -2268,28 +2672,66 @@ class GamesService {
     const cfg = this.config.GAMES.piyango;
     const totalTickets = this.lottery.tickets.length;
 
-    // Bilet sayısı MIN_TICKETS_FOR_DRAW (3) altındaysa devret (rollover; biletler korunur)
+    // Bilet sayısı MIN_TICKETS_FOR_DRAW (3) altındaysa devret (rollover; biletler ve numaralar korunur)
     if (totalTickets < cfg.MIN_TICKETS_FOR_DRAW) {
       const prevDrawId = this.lottery.drawId;
+      const prevWeek = this.lottery.weekKey;
+      const participantsMap = {};
+      for (const t of this.lottery.tickets) {
+        if (!participantsMap[t.acct]) {
+          participantsMap[t.acct] = { ticketNos: [], result: 'rollover', prize: '0', place: null };
+        }
+        participantsMap[t.acct].ticketNos.push(t.no);
+      }
+
+      if (!Array.isArray(this.lottery.drawRecords)) this.lottery.drawRecords = [];
+      if (Object.keys(participantsMap).length > 0) {
+        this.lottery.drawRecords.unshift({
+          weekId: prevWeek,
+          drawId: prevDrawId,
+          drawnAt: now,
+          rollover: true,
+          participantsByAcct: participantsMap,
+        });
+        this.lottery.drawRecords = this.lottery.drawRecords.slice(0, 16);
+      }
+
       this.lottery.nextDrawAt = computeNextLotteryDrawMs(now + 60_000, cfg, this.economy.config.TIMEZONE);
       this.persistState();
 
       this._emitSse('lottery', {
         kind: 'rollover',
         drawId: prevDrawId,
+        week: prevWeek,
         totalTickets,
         nextDrawAt: this.lottery.nextDrawAt,
+        payoutMode: 'auto',
         ts: now,
       });
+      for (const [pAcct, info] of Object.entries(participantsMap)) {
+        this._emitSse('lottery.result', {
+          acct: pAcct,
+          weekId: prevWeek,
+          drawId: prevDrawId,
+          result: 'rollover',
+          prize: '0',
+          place: null,
+          tickets: info.ticketNos,
+          nextDrawAt: this.lottery.nextDrawAt,
+          payoutMode: 'auto',
+          ts: now,
+        });
+      }
       await this._announceInCommandChannel(
         guild,
         `🎟️ **Haftalık Piyango Devretti (Rollover):** Yeterli bilet (${totalTickets}/${cfg.MIN_TICKETS_FOR_DRAW}) toplanmadığı için tüm biletler ve havuz gelecek haftaya devretti.\n*${this.config.DISCLAIMERS.TR}*`
       );
-      return { ok: true, rollover: true, totalTickets, nextDrawAt: this.lottery.nextDrawAt };
+      return { ok: true, rollover: true, totalTickets, nextDrawAt: this.lottery.nextDrawAt, payoutMode: 'auto' };
     }
 
     // Çekiliş: 3 benzersiz bilet HMAC akışından seçilir
     const drawId = this.lottery.drawId;
+    const weekId = this.lottery.weekKey;
     const serverSeed = this.lottery.serverSeed;
     const commitHash = this.lottery.commitHash;
     const tickets = [...this.lottery.tickets];
@@ -2305,6 +2747,7 @@ class GamesService {
 
     const uniqueWinnerAccts = [...new Set(winningIndices.map((idx) => tickets[idx].acct))];
     const winnersSummary = [];
+    const winnerAggByAcct = new Map(); // acct -> { prize: BigInt, bestPlace: number, winningNos: [] }
 
     await this.economy.store.withAccountLock(uniqueWinnerAccts, async () => {
       const batch = [];
@@ -2319,9 +2762,16 @@ class GamesService {
           rank: rank + 1,
           acct: hidden ? 'anonymous' : ticket.acct,
           label: displayLabel,
+          ticketNo: ticket.no,
           ticketIndex: winningIndices[rank],
           prize: toAmountString(prize),
         });
+
+        const agg = winnerAggByAcct.get(ticket.acct) || { prize: 0n, bestPlace: rank + 1, winningNos: [] };
+        agg.prize += prize;
+        agg.bestPlace = Math.min(agg.bestPlace, rank + 1);
+        agg.winningNos.push(ticket.no);
+        winnerAggByAcct.set(ticket.acct, agg);
 
         if (prize > 0n) {
           batch.push({
@@ -2354,13 +2804,44 @@ class GamesService {
       }
     });
 
+    // Tüm katılımcılar için kişisel çekiliş kaydı oluştur (son 8 hafta /lottery/me için)
+    const ticketsByAcct = new Map();
+    for (const t of tickets) {
+      if (!ticketsByAcct.has(t.acct)) ticketsByAcct.set(t.acct, []);
+      ticketsByAcct.get(t.acct).push(t.no);
+    }
+    const participantsByAcct = {};
+    for (const [pAcct, myNos] of ticketsByAcct.entries()) {
+      const winInfo = winnerAggByAcct.get(pAcct);
+      if (winInfo) {
+        participantsByAcct[pAcct] = {
+          ticketNos: myNos,
+          result: 'won',
+          prize: toAmountString(winInfo.prize),
+          place: winInfo.bestPlace,
+          winningNos: winInfo.winningNos,
+        };
+      } else {
+        participantsByAcct[pAcct] = {
+          ticketNos: myNos,
+          result: 'lost',
+          prize: '0',
+          place: null,
+          winningNos: [],
+        };
+      }
+    }
+
     // Kanıt kaydı + geçmişe ekle + yeni hafta başlat
     const drawSummary = {
       drawId,
+      weekId,
       drawnAt: now,
+      participants: ticketsByAcct.size,
       totalTickets: tickets.length,
       pool: toAmountString(pool),
       houseSink: toAmountString(houseSink),
+      payoutMode: 'auto',
       commitHash,
       winners: winnersSummary,
     };
@@ -2379,6 +2860,14 @@ class GamesService {
       settledAt: now,
     });
 
+    if (!Array.isArray(this.lottery.drawRecords)) this.lottery.drawRecords = [];
+    this.lottery.drawRecords.unshift({
+      weekId,
+      drawId,
+      drawnAt: now,
+      rollover: false,
+      participantsByAcct,
+    });
     this.lottery.history.unshift(drawSummary);
     this._startNewLotteryCycle(now + 60_000, 0n, []);
     this.persistState();
@@ -2390,14 +2879,31 @@ class GamesService {
       ts: now,
     });
 
+    // Her katılımcıya hesap etiketli kişisel SSE olayı ("lottery.result")
+    for (const [pAcct, info] of Object.entries(participantsByAcct)) {
+      this._emitSse('lottery.result', {
+        acct: pAcct,
+        weekId,
+        drawId,
+        result: info.result, // 'won' | 'lost'
+        prize: info.prize,
+        place: info.place,
+        tickets: info.result === 'won' ? info.winningNos : info.ticketNos,
+        myTicketNos: info.ticketNos,
+        payoutMode: 'auto',
+        ts: now,
+      });
+    }
+
     const winnerLines = winnersSummary.map(
-      (w) => `• **${w.rank}.** ${w.label} — \`${formatPi(w.prize, 'tr')}\``
+      (w) => `• **${w.rank}.** ${w.label} (${w.ticketNo}) — \`${formatPi(w.prize, 'tr')}\``
     );
     await this._announceInCommandChannel(
       guild,
       [
-        `🎟️ **Haftalık Piyango Sonuçları!** (Havuz: \`${formatPi(pool, 'tr')}\`, Bilet: \`${tickets.length}\`)`,
+        `🎟️ **Haftalık Piyango Sonuçları!** (Havuz: \`${formatPi(pool, 'tr')}\`, Bilet: \`${tickets.length}\`, Katılımcı: \`${ticketsByAcct.size}\`)`,
         ...winnerLines,
+        `💳 Ödüller kazananların cüzdanına otomatik yatırıldı.`,
         `🔍 Doğrulama: \`/sans dogrula ${drawId}\``,
         `*${this.config.DISCLAIMERS.TR}*`,
       ].join('\n')
@@ -2417,19 +2923,26 @@ class GamesService {
     }
   }
 
-  listDuels({ acct = null, now = this.now() } = {}) {
+  listDuels({ acct = null, scope = null, guild = null, now = this.now() } = {}) {
     this.init();
+    const targetGuild = guild || this._guild;
+    const onlyPending = String(scope || '').trim().toLowerCase() === 'pending';
     const out = [];
     for (const d of this.duels.values()) {
       if (acct && d.challengerAcct !== acct && d.opponentAcct !== acct) continue;
       const expired = d.status === 'pending' && now >= Number(d.expiresAt);
+      const effectiveStatus = expired ? 'expired' : d.status;
+      if (onlyPending && effectiveStatus !== 'pending') continue;
       out.push({
         duelId: d.duelId,
         challengerAcct: d.challengerAcct,
+        challengerName: d.challengerName || this.economy.resolveDisplayNameSync(d.challengerAcct, targetGuild),
         opponentAcct: d.opponentAcct,
+        opponentName: d.opponentName || this.economy.resolveDisplayNameSync(d.opponentAcct, targetGuild),
+        role: acct ? (d.opponentAcct === acct ? 'incoming' : 'outgoing') : null,
         betAmount: d.betAmount,
         feePct: d.feePct,
-        status: expired ? 'expired' : d.status,
+        status: effectiveStatus,
         commitHash: d.commitHash,
         createdAt: d.createdAt,
         expiresAt: d.expiresAt,
@@ -2440,6 +2953,144 @@ class GamesService {
       });
     }
     return out.sort((a, b) => b.createdAt - a.createdAt).slice(0, 30);
+  }
+
+  /**
+   * /sans duello ile gönderilen Discord teklif mesajını düelloya bağlar (siteden kabul/ret/süre dolumunda güncellenir).
+   */
+  attachDuelDiscordMessage(duelId, channelId, messageId) {
+    const duel = this.duels.get(String(duelId || '').trim());
+    if (!duel || !channelId || !messageId) return false;
+    duel.noticeMessage = { channelId: String(channelId), messageId: String(messageId) };
+    this.persistState();
+    return true;
+  }
+
+  /**
+   * Alıcı Discord üyesiyse bot komut kanalına (NOTICE_CHANNEL_ID) yalnızca alıcıyı etiketleyen
+   * düğmeli düello teklif kartı gönderir. Alıcı Google üyesiyse Discord'a HİÇBİR ŞEY yazılmaz!
+   */
+  async _postDuelNoticeToDiscord(duel, guild = this._guild) {
+    const oppParsed = parseAcct(duel.opponentAcct);
+    if (!oppParsed || oppParsed.kind !== 'discord') return null;
+
+    const targetGuild = guild || this._guild;
+    const chId = this.economy.config.NOTICE_CHANNEL_ID || this.economy.config.COMMAND_CHANNEL_IDS?.[0];
+    if (!targetGuild || !chId) return null;
+
+    let ch = targetGuild.channels?.cache?.get?.(String(chId)) || null;
+    if (!ch && typeof targetGuild.channels?.fetch === 'function') {
+      ch = await targetGuild.channels.fetch(String(chId)).catch(() => null);
+    }
+    if (!ch || typeof ch.send !== 'function') return null;
+
+    const expUnix = Math.floor(Number(duel.expiresAt) / 1000);
+    const safeChallenger = escapeEmbedText(duel.challengerName || 'Üye', 40);
+    const betStr = formatPi(duel.betAmount, 'tr');
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`gam_du:${duel.duelId}:accept`)
+        .setLabel('✅ Kabul Et')
+        .setStyle(ButtonStyle.Success),
+      new ButtonBuilder()
+        .setCustomId(`gam_du:${duel.duelId}:decline`)
+        .setLabel('✖️ Reddet')
+        .setStyle(ButtonStyle.Danger)
+    );
+
+    const embed = new EmbedBuilder()
+      .setTitle('⚔️ Pi_COİN Düello Teklifi!')
+      .setColor(0xf59e0b)
+      .setDescription(
+        [
+          `⚔️ **${safeChallenger}** sana \`${betStr}\` düello teklif etti. Süre: <t:${expUnix}:R>`,
+          `• %50/%50 güvenli rastgele çekiliş • Havuz komisyonu: \`%${duel.feePct}\``,
+          `🔐 \`${duel.duelId}\` • SHA-256: \`${duel.commitHash.slice(0, 16)}…\``,
+        ].join('\n')
+      )
+      .setFooter({ text: this.config.DISCLAIMERS.TR });
+
+    try {
+      const msg = await ch.send({
+        content: `<@${oppParsed.id}> ⚔️ **${safeChallenger}** sana \`${betStr}\` düello teklif etti. Süre: <t:${expUnix}:R>`,
+        embeds: [embed],
+        components: [row],
+        // YALNIZCA alıcıyı etiketle
+        allowedMentions: { users: [oppParsed.id] },
+      });
+      if (msg?.id) {
+        duel.noticeMessage = { channelId: String(msg.channelId || chId), messageId: String(msg.id) };
+        this.persistState();
+      }
+      return msg;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Düello sonuçlandığında, reddedildiğinde, iptal edildiğinde veya süresi dolduğunda
+   * bağlı Discord teklif mesajını günceller ve butonları kaldırır (components: []).
+   */
+  async _updateDuelDiscordNotice(duel, guild = this._guild) {
+    if (!duel?.noticeMessage?.channelId || !duel?.noticeMessage?.messageId) return false;
+    const targetGuild = guild || this._guild;
+    if (!targetGuild) return false;
+
+    const chId = duel.noticeMessage.channelId;
+    const msgId = duel.noticeMessage.messageId;
+    let ch = targetGuild.channels?.cache?.get?.(String(chId)) || null;
+    if (!ch && typeof targetGuild.channels?.fetch === 'function') {
+      ch = await targetGuild.channels.fetch(String(chId)).catch(() => null);
+    }
+    if (!ch?.messages) return false;
+
+    let msg = ch.messages.cache?.get?.(String(msgId)) || null;
+    if (!msg && typeof ch.messages.fetch === 'function') {
+      msg = await ch.messages.fetch(String(msgId)).catch(() => null);
+    }
+    if (!msg || typeof msg.edit !== 'function') return false;
+
+    let embed;
+    if (duel.status === 'settled') {
+      const winnerLabel = duel.winnerAcct?.startsWith('d:')
+        ? `<@${duel.winnerAcct.slice(2)}>`
+        : escapeEmbedText(
+            duel.winnerAcct === duel.challengerAcct ? duel.challengerName : duel.opponentName,
+            40
+          );
+      embed = new EmbedBuilder()
+        .setTitle('⚔️ Düello Sonuçlandı!')
+        .setColor(0x22c55e)
+        .setDescription(
+          [
+            `🏆 **Kazanan:** ${winnerLabel}`,
+            `• **Ödeme:** \`+${formatPi(duel.payoutAmount || '0', 'tr')}\` (Komisyon: \`${formatPi(duel.feeAmount || '0', 'tr')}\`)`,
+            `🔍 \`/sans dogrula ${duel.duelId}\` • SHA-256: \`${duel.commitHash.slice(0, 14)}…\``,
+          ].join('\n')
+        )
+        .setFooter({ text: this.config.DISCLAIMERS.TR });
+    } else {
+      const statusText =
+        duel.status === 'declined'
+          ? '❌ Düello Reddedildi (Bahis İade Edildi)'
+          : duel.status === 'cancelled'
+            ? '🚫 Düello İptal Edildi (Bahis İade Edildi)'
+            : '⌛ Düello Süresi Doldu (Bahis İade Edildi)';
+      embed = new EmbedBuilder()
+        .setTitle(`⚔️ ${statusText}`)
+        .setColor(0xf59e0b)
+        .setDescription(`• \`${formatPi(duel.betAmount, 'tr')}\` meydan okuyana iade edildi.`)
+        .setFooter({ text: this.config.DISCLAIMERS.TR });
+    }
+
+    try {
+      await msg.edit({ content: '', embeds: [embed], components: [], allowedMentions: { parse: [] } });
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async createDuel({
@@ -2544,10 +3195,14 @@ class GamesService {
       this.lastPlayAt.set(pA.acct, now);
 
       const ttlMs = Number(cfg.OFFER_TTL_MIN || 10) * 60 * 1000;
+      const challengerName = await this._resolvePublicDisplayName(pA.acct, guild || this._guild);
+      const opponentName = await this._resolvePublicDisplayName(pB.acct, guild || this._guild);
       const duel = {
         duelId,
         challengerAcct: pA.acct,
+        challengerName,
         opponentAcct: pB.acct,
+        opponentName,
         betAmount: toAmountString(bet),
         feePct: cfg.FEE_PCT,
         platform,
@@ -2556,6 +3211,7 @@ class GamesService {
         commitHash,
         createdAt: now,
         expiresAt: now + ttlMs,
+        noticeMessage: null,
         winnerAcct: null,
         payoutAmount: null,
         feeAmount: null,
@@ -2568,7 +3224,9 @@ class GamesService {
       const publicDuel = {
         duelId,
         challengerAcct: pA.acct,
+        challengerName,
         opponentAcct: pB.acct,
+        opponentName,
         betAmount: duel.betAmount,
         feePct: duel.feePct,
         status: 'pending',
@@ -2577,6 +3235,26 @@ class GamesService {
         expiresAt: duel.expiresAt,
       };
       this._emitSse('duel', { kind: 'offer', acct: pB.acct, challengerAcct: pA.acct, opponentAcct: pB.acct, duel: publicDuel, ts: now });
+      this._emitSse('duel.offer', {
+        acct: pB.acct,
+        duelId,
+        challengerAcct: pA.acct,
+        challengerName,
+        opponentAcct: pB.acct,
+        opponentName,
+        betAmount: duel.betAmount,
+        feePct: duel.feePct,
+        expiresAt: duel.expiresAt,
+        commitHash,
+        platform,
+        ts: now,
+      });
+
+      // Siteden gelen teklifte alıcı Discord üyesiyse komut kanalına etiketli + düğmeli mesaj at!
+      // Alıcı Google üyesiyse Discord'a HİÇBİR ŞEY yazılmaz!
+      if (platform !== 'discord' && pB.kind === 'discord') {
+        await this._postDuelNoticeToDiscord(duel, guild || this._guild);
+      }
 
       const accA = this.economy.store.getAccount(pA.acct);
       const result = {
@@ -2597,6 +3275,7 @@ class GamesService {
     member = null,
     guild = null,
     idempotencyKey = null,
+    skipDiscordEdit = false,
     now = this.now(),
   }) {
     this.init();
@@ -2631,7 +3310,7 @@ class GamesService {
       }
 
       if (now >= Number(duel.expiresAt)) {
-        await this._cancelOrExpireDuelLocked(did, { nextStatus: 'expired', now, alreadyLocked: true });
+        await this._cancelOrExpireDuelLocked(did, { nextStatus: 'expired', now, guild: guild || this._guild, alreadyLocked: true });
         return { ok: false, code: 'OFFER_EXPIRED', error: 'Düello teklifinin süresi (10 dk) doldu; bahis iade edildi.' };
       }
 
@@ -2639,7 +3318,13 @@ class GamesService {
         if (acct !== duel.challengerAcct) {
           return { ok: false, code: 'NOT_YOUR_TURN', error: 'Teklifi yalnızca meydan okuyan kişi iptal edebilir.' };
         }
-        const res = await this._cancelOrExpireDuelLocked(did, { nextStatus: 'cancelled', now, alreadyLocked: true });
+        const res = await this._cancelOrExpireDuelLocked(did, {
+          nextStatus: 'cancelled',
+          now,
+          guild: guild || this._guild,
+          skipDiscordEdit,
+          alreadyLocked: true,
+        });
         if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
         return res;
       }
@@ -2649,7 +3334,13 @@ class GamesService {
       }
 
       if (act === 'decline') {
-        const res = await this._cancelOrExpireDuelLocked(did, { nextStatus: 'declined', now, alreadyLocked: true });
+        const res = await this._cancelOrExpireDuelLocked(did, {
+          nextStatus: 'declined',
+          now,
+          guild: guild || this._guild,
+          skipDiscordEdit,
+          alreadyLocked: true,
+        });
         if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
         return res;
       }
@@ -2823,13 +3514,43 @@ class GamesService {
         result,
         ts: now,
       });
+      // İki tarafa ayrı hesap etiketli duel.result SSE olayı
+      for (const targetAcct of [duel.challengerAcct, duel.opponentAcct]) {
+        this._emitSse('duel.result', {
+          acct: targetAcct,
+          duelId: duel.duelId,
+          status: 'settled',
+          challengerAcct: duel.challengerAcct,
+          challengerName: duel.challengerName || null,
+          opponentAcct: duel.opponentAcct,
+          opponentName: duel.opponentName || null,
+          winnerAcct: outcome.winnerAcct,
+          loserAcct,
+          won: targetAcct === outcome.winnerAcct,
+          betAmount: duel.betAmount,
+          poolAmount: result.poolAmount,
+          feeAmount: result.feeAmount,
+          payoutAmount: result.payoutAmount,
+          commitHash: duel.commitHash,
+          serverSeed: duel.serverSeed,
+          ts: now,
+        });
+      }
+
+      // Bağlı Discord mesajı varsa (ör. siteden kabul edildi) mesajı güncelle ve butonları kaldır
+      if (!skipDiscordEdit) {
+        await this._updateDuelDiscordNotice(duel, guild || this._guild);
+      }
 
       if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
       return result;
     });
   }
 
-  async _cancelOrExpireDuelLocked(duelId, { nextStatus = 'expired', now = this.now(), alreadyLocked = false } = {}) {
+  async _cancelOrExpireDuelLocked(
+    duelId,
+    { nextStatus = 'expired', now = this.now(), guild = this._guild, skipDiscordEdit = false, alreadyLocked = false } = {}
+  ) {
     const duel = this.duels.get(duelId);
     if (!duel || duel.status !== 'pending') return { ok: false, code: 'OFFER_EXPIRED' };
 
@@ -2855,6 +3576,21 @@ class GamesService {
         duelId: cur.duelId,
         ts: now,
       });
+      for (const targetAcct of [cur.challengerAcct, cur.opponentAcct]) {
+        this._emitSse('duel.update', {
+          acct: targetAcct,
+          duelId: cur.duelId,
+          status: nextStatus,
+          challengerAcct: cur.challengerAcct,
+          opponentAcct: cur.opponentAcct,
+          betAmount: cur.betAmount,
+          refundAmount: toAmountString(bet),
+          ts: now,
+        });
+      }
+      if (!skipDiscordEdit) {
+        await this._updateDuelDiscordNotice(cur, guild || this._guild);
+      }
       return {
         ok: true,
         status: nextStatus,
@@ -2997,6 +3733,19 @@ class GamesService {
       ...(g.id === 'cark'
         ? {
             slices: g.SLICES,
+            sliceCount: g.SLICE_COUNT,
+            layout: g.LAYOUT,
+            version: g.LAYOUT_VERSION,
+            wheel: {
+              sliceCount: g.SLICE_COUNT,
+              layout: g.LAYOUT,
+              version: g.LAYOUT_VERSION,
+            },
+            freeWheel: {
+              sliceCount: g.FREE_SLICE_COUNT,
+              layout: g.FREE_LAYOUT,
+              version: g.FREE_LAYOUT_VERSION,
+            },
             theoreticalRtpPct: wheelTheo.rtpPct,
             winFreqPct: wheelTheo.winFreqPct,
             freeDailySpin: g.FREE_DAILY_SPIN,
@@ -3013,6 +3762,7 @@ class GamesService {
             prizeSharesPct: g.PRIZE_SHARES_PCT,
             drawSchedule: g.DRAW_LABEL,
             minTicketsForDraw: g.MIN_TICKETS_FOR_DRAW,
+            payoutMode: 'auto',
           }
         : {}),
       ...(g.id === 'duello'
@@ -3023,8 +3773,27 @@ class GamesService {
             pairDailyNetCap: g.PAIR_DAILY_NET_CAP,
           }
         : {}),
+      ...(g.id === 'kazikazan'
+        ? {
+            prices: [...g.PRICES],
+            maxPayout: g.MAX_PAYOUT,
+            sessionTtlMin: g.SESSION_TTL_MIN,
+            gridRows: g.GRID_ROWS,
+            gridCols: g.GRID_COLS,
+            tiers: g.TIERS.map((t) => ({
+              id: t.id,
+              emoji: t.emoji,
+              name: t.name,
+              mult: t.mult,
+              probabilityPct: Number(((t.ppm / (g.PPM_SCALE || 1_000_000)) * 100).toFixed(4)),
+              multiplierExempt: Boolean(t.multiplierExempt),
+            })),
+            multipliers: g.MULTIPLIERS.map((m) => ({ mult: m.mult, weightPct: m.weight })),
+          }
+        : {}),
     }));
 
+    const wheelCfg = this.config.GAMES.cark;
     return {
       ok: true,
       general: {
@@ -3034,6 +3803,16 @@ class GamesService {
         maxConcurrentPerGame: this.config.GENERAL.MAX_CONCURRENT_PER_GAME,
         maxConcurrentTotal: this.config.GENERAL.MAX_CONCURRENT_TOTAL,
         maxConsecutiveReplay: this.config.GENERAL.MAX_CONSECUTIVE_REPLAY,
+      },
+      wheel: {
+        sliceCount: wheelCfg.SLICE_COUNT,
+        layout: wheelCfg.LAYOUT,
+        version: wheelCfg.LAYOUT_VERSION,
+        free: {
+          sliceCount: wheelCfg.FREE_SLICE_COUNT,
+          layout: wheelCfg.FREE_LAYOUT,
+          version: wheelCfg.FREE_LAYOUT_VERSION,
+        },
       },
       games,
       responsible,
