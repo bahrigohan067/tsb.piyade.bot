@@ -127,6 +127,9 @@ class EconomyService {
     this._portfolioResolver = null; // 2. parça (borsa) portföy değeri ve gerçekleşmemiş K/Z kancası
     this._beforeAccountDeleteHook = null; // Geriye dönük tekli kanca
     this._accountLifecycleHooks = []; // Çoklu yaşam döngüsü kancaları (borsa + şans oyunları)
+    this._sse = null; // Canlı SSE yayını (transfer.received / wallet)
+    this._duelCounterpartyResolver = null; // Geçmişte düello rakip adı çözümü için kanca
+    this._noticeTimers = new Set(); // 2 dk sonra silinen transfer bildirim zamanlayıcıları
   }
 
   /**
@@ -134,6 +137,28 @@ class EconomyService {
    */
   setPortfolioResolver(fn) {
     this._portfolioResolver = typeof fn === 'function' ? fn : null;
+  }
+
+  /**
+   * Canlı SSE merkezini bağlar (transfer.received ve wallet olayları için).
+   */
+  setSseHub(sseHub) {
+    this._sse = sseHub || null;
+  }
+
+  /**
+   * Düello kimliğinden karşı taraf hesap kimliğini çözen kanca (hareket geçmişi ref alanı için).
+   */
+  setDuelCounterpartyResolver(fn) {
+    this._duelCounterpartyResolver = typeof fn === 'function' ? fn : null;
+  }
+
+  _emitSse(eventName, data) {
+    if (this._sse && typeof this._sse.publish === 'function') {
+      try {
+        this._sse.publish(eventName, data);
+      } catch {}
+    }
   }
 
   /**
@@ -167,20 +192,63 @@ class EconomyService {
     }
   }
 
-  _getPortfolioMetrics(acct) {
+  _getPortfolioMetrics(acct, now = this.now()) {
     if (typeof this._portfolioResolver === 'function') {
       try {
-        const res = this._portfolioResolver(acct) || {};
+        const res = this._portfolioResolver(acct, now) || {};
         return {
           portfolioValue: toBigIntStrict(res.portfolioValue ?? 0n, { allowZero: true, allowNegative: false }),
           piggyBankValue: toBigIntStrict(res.piggyBankValue ?? 0n, { allowZero: true, allowNegative: false }),
           unrealizedPnl: toBigIntStrict(res.unrealizedPnl ?? 0n, { allowZero: true, allowNegative: true }),
+          dayStartPortfolioValue: toBigIntStrict(res.dayStartPortfolioValue ?? 0n, { allowZero: true, allowNegative: false }),
+          dayStartUnrealizedPnl: toBigIntStrict(res.dayStartUnrealizedPnl ?? 0n, { allowZero: true, allowNegative: true }),
+          hasDayStartPortfolioSnapshot: Boolean(res.hasDayStartPortfolioSnapshot),
         };
       } catch {
         // Kanca hatasında güvenli varsayılan 0
       }
     }
-    return { portfolioValue: 0n, piggyBankValue: 0n, unrealizedPnl: 0n };
+    return {
+      portfolioValue: 0n,
+      piggyBankValue: 0n,
+      unrealizedPnl: 0n,
+      dayStartPortfolioValue: 0n,
+      dayStartUnrealizedPnl: 0n,
+      hasDayStartPortfolioSnapshot: false,
+    };
+  }
+
+  /**
+   * Bir hesap kimliğinin kamusal görünen adını (kişisel veri sızdırmadan) çözer.
+   */
+  resolveDisplayNameSync(acct, guild = this._guild) {
+    const raw = String(acct || '').trim();
+    if (!raw || raw === 'deleted') return 'Silinen Hesap';
+    const parsed = parseAcct(raw);
+    if (!parsed) return 'Üye';
+    if (parsed.kind === 'discord') {
+      const g = guild || this._guild;
+      const mem = g?.members?.cache?.get?.(parsed.id) || null;
+      if (mem?.displayName) return String(mem.displayName).trim();
+      if (mem?.user?.globalName) return String(mem.user.globalName).trim();
+      if (mem?.user?.username) return String(mem.user.username).trim();
+      const reg =
+        typeof this.db?.getRegistrationByDiscordId === 'function'
+          ? this.db.getRegistrationByDiscordId(parsed.id)
+          : null;
+      if (reg?.displayName) return String(reg.displayName).trim();
+      if (reg?.realName) return String(reg.realName).trim();
+      return 'Discord Üyesi';
+    }
+    if (parsed.kind === 'google') {
+      if (typeof this.db?.getAllSiteApplications === 'function') {
+        const apps = this.db.getAllSiteApplications();
+        const app = apps.find((a) => a && a.status === 'approved' && a.applicant?.ownerRef === parsed.id);
+        if (app?.applicant?.nickname) return String(app.applicant.nickname).trim();
+      }
+      return 'Site Üyesi';
+    }
+    return 'Üye';
   }
 
   /**
@@ -258,8 +326,44 @@ class EconomyService {
       clearInterval(this._maintenanceTimer);
       this._maintenanceTimer = null;
     }
+    for (const t of this._noticeTimers) {
+      clearTimeout(t);
+    }
+    this._noticeTimers.clear();
     this._pendingConfirmations.clear();
     this.store.shutdown();
+  }
+
+  /**
+   * Komut kanalına (NOTICE_CHANNEL_ID) yalnızca belirtilen kullanıcıyı etiketleyen kısa bildirim atar.
+   * İsteğe bağlı autoDeleteMs (örn. 2 dk) sonra mesajı sessizce siler.
+   */
+  async _sendNoticeToChannel({ guild = null, content, mentionUserId = null, autoDeleteMs = 0 }) {
+    const targetGuild = guild || this._guild;
+    const chId = this.config.NOTICE_CHANNEL_ID || this.config.COMMAND_CHANNEL_IDS?.[0];
+    if (!targetGuild || !chId || !content) return null;
+    let ch = targetGuild.channels?.cache?.get?.(String(chId)) || null;
+    if (!ch && typeof targetGuild.channels?.fetch === 'function') {
+      ch = await targetGuild.channels.fetch(String(chId)).catch(() => null);
+    }
+    if (!ch || typeof ch.send !== 'function') return null;
+    try {
+      const msg = await ch.send({
+        content: String(content).slice(0, 1950),
+        allowedMentions: mentionUserId ? { users: [String(mentionUserId)] } : { parse: [] },
+      });
+      if (autoDeleteMs > 0 && msg && typeof msg.delete === 'function') {
+        const timer = setTimeout(() => {
+          this._noticeTimers.delete(timer);
+          msg.delete().catch(() => {});
+        }, autoDeleteMs);
+        if (typeof timer.unref === 'function') timer.unref();
+        this._noticeTimers.add(timer);
+      }
+      return msg;
+    } catch {
+      return null;
+    }
   }
 
   async _sendStaffLog(guild, text) {
@@ -900,11 +1004,14 @@ class EconomyService {
         );
       }
 
+      const fromDisplayName = this.resolveDisplayNameSync(fromParsed.acct, guild || this._guild);
+
       const result = {
         ok: true,
         txId,
         seq: entries[0].seq,
         from: fromParsed.acct,
+        fromDisplayName,
         to: toParsed.acct,
         amount: toAmountString(quote.amount),
         fee: toAmountString(quote.fee),
@@ -914,6 +1021,30 @@ class EconomyService {
         flagged: flags.length > 0,
         flags,
       };
+
+      // Site SSE bildirimleri: alıcıya hesap etiketli transfer.received + iki hesaba wallet güncellemesi
+      this._emitSse('transfer.received', {
+        acct: toParsed.acct,
+        txId,
+        from: fromParsed.acct,
+        fromDisplayName,
+        amount: result.amount,
+        balance: result.recipientBalance,
+        ts: now,
+      });
+      this._emitSse('wallet', { acct: fromParsed.acct, balance: result.senderBalance, ts: now });
+      this._emitSse('wallet', { acct: toParsed.acct, balance: result.recipientBalance, ts: now });
+
+      // Alıcı Discord üyesiyse ve TRANSFER_CHANNEL_NOTICE açıksa komut kanalına 2 dk'lık kısa bildirim (Google alıcıya ASLA Discord mesajı yok!)
+      if (this.config.TRANSFER_CHANNEL_NOTICE && toParsed.kind === 'discord') {
+        const cleanSender = String(fromDisplayName || 'Üye').replace(/[`*_~@<>]/g, '').slice(0, 48);
+        await this._sendNoticeToChannel({
+          guild: guild || this._guild,
+          content: `💸 **${cleanSender}** -> <@${toParsed.id}>: \`${formatPi(quote.amount, 'tr')}\``,
+          mentionUserId: toParsed.id,
+          autoDeleteMs: 2 * 60 * 1000,
+        });
+      }
 
       if (idempotencyKey) {
         this.store.saveIdempotentResult(idempotencyKey, result);
@@ -946,19 +1077,72 @@ class EconomyService {
     }
 
     const wallet = account ? account.balance : 0n;
-    const { portfolioValue, piggyBankValue, unrealizedPnl } = this._getPortfolioMetrics(parsed.acct);
+    const {
+      portfolioValue,
+      piggyBankValue,
+      unrealizedPnl,
+      dayStartPortfolioValue,
+      dayStartUnrealizedPnl,
+      hasDayStartPortfolioSnapshot,
+    } = this._getPortfolioMetrics(parsed.acct, now);
     const netWorth = wallet + portfolioValue + piggyBankValue;
+    const today = getIstanbulDay(now, this.config.TIMEZONE);
+
+    // Gün başı net servet (equityStartOfDay) ve gün başı gerçekleşmemiş borsa K/Z hesabı
+    let equityStartOfDay = 0n;
+    let unrealizedStartOfDay = 0n;
+
+    if (account) {
+      const createdDay = getIstanbulDay(account.createdAt || now, this.config.TIMEZONE);
+      if (createdDay === today) {
+        // Hesap bugün açıldıysa gün başı tabanı başlangıç sermayesidir (faucet.start)
+        const startCap =
+          (account.startBalance || 0n) > 0n
+            ? account.startBalance
+            : account.dailyPnl?.[today]?.startCapital || 0n;
+        equityStartOfDay = startCap;
+        unrealizedStartOfDay = 0n;
+      } else {
+        const todayBucket = account.dailyPnl?.[today] || null;
+        const todayWalletDelta = todayBucket ? todayBucket.walletDelta || 0n : 0n;
+        const walletStartOfDay = wallet - todayWalletDelta;
+
+        if (hasDayStartPortfolioSnapshot) {
+          equityStartOfDay = walletStartOfDay + dayStartPortfolioValue;
+          unrealizedStartOfDay = dayStartUnrealizedPnl;
+          account.dayBaseline = {
+            day: today,
+            equity: equityStartOfDay,
+            unrealizedPnl: unrealizedStartOfDay,
+          };
+        } else if (account.dayBaseline?.day === today) {
+          equityStartOfDay = account.dayBaseline.equity;
+          unrealizedStartOfDay = account.dayBaseline.unrealizedPnl;
+        } else {
+          equityStartOfDay = walletStartOfDay + portfolioValue;
+          unrealizedStartOfDay = unrealizedPnl;
+          account.dayBaseline = {
+            day: today,
+            equity: equityStartOfDay,
+            unrealizedPnl: unrealizedStartOfDay,
+          };
+        }
+      }
+      if (equityStartOfDay < 0n) equityStartOfDay = 0n;
+    }
 
     const pnlReport = getAccountPnlReport(account, {
       now,
       timeZone: this.config.TIMEZONE,
       unrealizedMarket: unrealizedPnl,
+      unrealizedStartOfDay,
+      equityStartOfDay,
     });
 
-    const today = getIstanbulDay(now, this.config.TIMEZONE);
     const claimedToday = account?.daily?.lastClaimDay === today;
     const nextDailyAt = claimedToday ? getNextIstanbulMidnightMs(now, this.config.TIMEZONE) : now;
     const responsible = serializeResponsibleStatus(account, { now, config: this.config });
+    const serializedWeek = serializePnlWindow(pnlReport.week7);
 
     return {
       ok: true,
@@ -969,11 +1153,15 @@ class EconomyService {
       portfolio: toAmountString(portfolioValue),
       piggyBank: toAmountString(piggyBankValue),
       netWorth: toAmountString(netWorth),
+      equityStartOfDay: toAmountString(equityStartOfDay),
+      equityNow: toAmountString(netWorth),
       pnl: {
         day: pnlReport.day,
         today: serializePnlWindow(pnlReport.today),
-        week7: serializePnlWindow(pnlReport.week7),
+        week: serializedWeek,
+        week7: serializedWeek,
         total: serializePnlWindow(pnlReport.total),
+        todayPct: pnlReport.todayPct,
       },
       pnlRaw: pnlReport,
       daily: {
@@ -1257,16 +1445,50 @@ class EconomyService {
   }
 
   /**
-   * Hesap geçmişini sayfalı döndürür.
+   * Hesap geçmişini banka arayüzü biçiminde (kararlı tür kodları, işaretli amount, balanceAfter, ref, category) sayfalı döndürür.
+   * Dahili ham tür adları (market.buy vb.) dışarıya SIZDIRILMAZ.
    */
-  getHistory(acct, { limit = 15, cursor = null, type = null } = {}) {
+  getHistory(acct, { limit = 15, cursor = null, type = null, category = null, guild = null } = {}) {
     this.init();
     const parsed = parseAcct(acct);
     if (!parsed) {
       return { ok: false, code: 'VALIDATION_ERROR', error: 'Geçersiz hesap kimliği.' };
     }
-    const page = this.store.getHistoryForAccount(parsed.acct, { limit, cursor, type });
-    return { ok: true, acct: parsed.acct, ...page };
+    const page = this.store.getHistoryForAccount(parsed.acct, { limit, cursor, type, category });
+    const targetGuild = guild || this._guild;
+
+    const items = (page.items || []).map((row) => {
+      let ref = null;
+      if (row.refKind === 'asset' || row.refKind === 'round') {
+        ref = row.refRaw || null;
+      } else if (row.refKind === 'transfer') {
+        ref = row.refRaw ? this.resolveDisplayNameSync(row.refRaw, targetGuild) : null;
+      } else if (row.refKind === 'duel') {
+        const oppAcct =
+          typeof this._duelCounterpartyResolver === 'function' && row.refRaw
+            ? this._duelCounterpartyResolver(row.refRaw, parsed.acct)
+            : null;
+        ref = oppAcct ? this.resolveDisplayNameSync(oppAcct, targetGuild) : row.refRaw || null;
+      }
+
+      return {
+        id: row.id,
+        ts: row.ts,
+        type: row.type,
+        amount: row.amount,
+        balanceAfter: row.balanceAfter,
+        ref,
+        category: row.category,
+      };
+    });
+
+    return {
+      ok: true,
+      acct: parsed.acct,
+      items,
+      nextCursor: page.nextCursor,
+      hasMore: page.hasMore,
+    };
   }
 
   /**

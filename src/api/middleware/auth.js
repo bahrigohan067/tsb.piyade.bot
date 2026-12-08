@@ -39,6 +39,7 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         /^\/site-applications\/[^/]+$/.test(normPath) ||
         normPath === '/economy/me' ||
         normPath === '/economy/history' ||
+        normPath === '/economy/directory' ||
         normPath === '/economy/leaderboard' ||
         normPath === '/economy/facts/random' ||
         normPath === '/economy/markets' ||
@@ -55,6 +56,7 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         /^\/economy\/games\/sessions\/[^/]+\/state$/.test(normPath) ||
         /^\/economy\/games\/[^/]+\/[^/]+\/proof$/.test(normPath) ||
         normPath === '/economy/lottery' ||
+        normPath === '/economy/lottery/me' ||
         normPath === '/economy/duels')
     ) {
       return true;
@@ -68,6 +70,7 @@ function isRouteAllowedForActor(actorType, method, reqPath) {
         normPath === '/economy/daily' ||
         normPath === '/economy/help' ||
         normPath === '/economy/transfer' ||
+        normPath === '/economy/directory/lookup' ||
         normPath === '/economy/settings' ||
         normPath === '/economy/break' ||
         /^\/economy\/accounts\/[^/]+\/status$/.test(normPath) ||

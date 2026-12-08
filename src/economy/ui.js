@@ -169,22 +169,46 @@ function formatEconomyErrorMessage(res, lang = 'tr') {
 function getLedgerTypeLabel(type, lang = 'tr') {
   const isEn = lang === 'en';
   const map = {
+    // Yeni kararlı banka tür kodları
+    start_balance: isEn ? 'Welcome Balance' : 'Başlangıç Bakiyesi',
+    daily: isEn ? 'Daily Reward' : 'Günlük Ödül',
+    help: isEn ? 'Help Package' : 'Yardım Paketi',
+    transfer_in: isEn ? 'Transfer Received' : 'Gelen Transfer',
+    transfer_out: isEn ? 'Transfer Sent' : 'Giden Transfer',
+    transfer_fee: isEn ? 'Transfer Fee' : 'Transfer Ücreti',
+    market_buy: isEn ? 'Market Buy' : 'Borsa Alış',
+    market_sell: isEn ? 'Market Sell' : 'Borsa Satış',
+    market_fee: isEn ? 'Market Fee' : 'Borsa Komisyonu',
+    market_tax: isEn ? 'Profit Tax' : 'Kâr Vergisi',
+    dividend: isEn ? 'Dividend' : 'Temettü',
+    game_coinflip: isEn ? 'Coin Flip' : 'Yazı-Tura',
+    game_slot: isEn ? 'Piyade Slots' : 'Piyade Slot',
+    game_blackjack: isEn ? 'Blackjack' : 'Blackjack',
+    game_rocket: isEn ? 'Crown Rocket' : 'Taç Roketi',
+    game_mines: isEn ? 'Mines' : 'Mayın',
+    game_wheel: isEn ? 'Crown Wheel' : 'Taç Çarkı',
+    game_wheel_free: isEn ? 'Daily Free Wheel' : 'Günlük Bedava Çark',
+    game_lottery: isEn ? 'Weekly Lottery' : 'Haftalık Piyango',
+    game_scratch: isEn ? 'Piyade Scratch' : 'Piyade Kazı Kazan',
+    game_duel: isEn ? 'Duel' : 'Düello',
+    game_other: isEn ? 'Chance Game' : 'Şans Oyunu',
+    admin_adjust: isEn ? 'Admin Adjustment' : 'Yönetici Düzeltmesi',
+    admin_break_reset: isEn ? 'Admin Break Reset' : 'Yönetici Mola Sıfırlama',
+    account_delete: isEn ? 'Account Closure Burn' : 'Hesap Kapanış Yakımı',
+    // Geriye dönük iç tür eşlemeleri
     'faucet.start': isEn ? 'Welcome Balance' : 'Başlangıç Bakiyesi',
     'faucet.daily': isEn ? 'Daily Reward' : 'Günlük Ödül',
     'faucet.help': isEn ? 'Help Package' : 'Yardım Paketi',
+    'faucet.wheel': isEn ? 'Daily Free Wheel' : 'Günlük Bedava Çark',
     transfer: isEn ? 'Transfer' : 'Transfer',
     'fee.transfer': isEn ? 'Transfer Fee' : 'Transfer Ücreti',
-    'game.bet': isEn ? 'Game Bet' : 'Oyun Bahsi',
-    'game.win': isEn ? 'Game Win' : 'Oyun Kazancı',
-    'market.buy': isEn ? 'Market Buy' : 'Borsa Alış',
-    'faucet.wheel': isEn ? 'Daily Free Wheel' : 'Günlük Bedava Çark',
     'game.bet': isEn ? 'Game Bet' : 'Oyun Bahsi',
     'game.win': isEn ? 'Game Win' : 'Oyun Kazancı',
     'game.refund': isEn ? 'Game Refund' : 'Oyun İadesi',
     'game.settle': isEn ? 'Game Settlement' : 'Oyun Kasa Aktarımı',
     'fee.lottery': isEn ? 'Lottery Fee' : 'Piyango Payı',
     'fee.duel': isEn ? 'Duel Fee' : 'Düello Komisyonu',
-    'dividend': isEn ? 'Dividend' : 'Temettü',
+    'market.buy': isEn ? 'Market Buy' : 'Borsa Alış',
     'market.sell': isEn ? 'Market Sell' : 'Borsa Satış',
     'admin.adjust': isEn ? 'Admin Adjustment' : 'Yönetici Düzeltmesi',
     'admin.break.reset': isEn ? 'Admin Break Reset' : 'Yönetici Mola Sıfırlama',
@@ -392,8 +416,11 @@ function buildHistoryPayload({ userId, historyRes, page = 1, lang = 'tr', servic
       : slice.map((item) => {
           const unix = Math.floor((Number(item.ts) || 0) / 1000);
           const label = getLedgerTypeLabel(item.type, lang);
-          const signedStr = formatSignedPi(item.signedAmount, lang, { includeUnit: true, unit: cur.SHORT });
-          return `\`#${item.seq}\` ${signedStr} — **${label}** • <t:${unix}:R>`;
+          const signedVal = item.signedAmount !== undefined ? item.signedAmount : item.amount;
+          const signedStr = formatSignedPi(signedVal, lang, { includeUnit: true, unit: cur.SHORT });
+          const refPart = item.ref ? ` (${escapeEmbedText(item.ref, 32)})` : '';
+          const rowId = item.id ?? item.seq;
+          return `\`#${rowId}\` ${signedStr} — **${label}**${refPart} • <t:${unix}:R>`;
         });
 
   const embed = new EmbedBuilder()

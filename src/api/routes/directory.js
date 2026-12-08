@@ -599,8 +599,12 @@ router.post('/lookup', async (req, res) => {
 
 module.exports = router;
 module.exports.normalizeTurkishSearch = normalizeTurkishSearch;
+module.exports.compareSortKeyAndId = compareSortKeyAndId;
 module.exports.encodeCursor = encodeCursor;
 module.exports.decodeCursor = decodeCursor;
+module.exports.resolveDiscordAvatarUrl = resolveDiscordAvatarUrl;
+module.exports.extractRobloxFromRegistration = extractRobloxFromRegistration;
+module.exports.ensureGuildMembersWarm = ensureGuildMembersWarm;
 module.exports.clearDirectoryCache = clearDirectoryCache;
 module.exports.clearDirectoryMemberCache = clearDirectoryMemberCache;
 module.exports.resetDirectoryRateLimiter = resetDirectoryRateLimiter;

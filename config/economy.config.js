@@ -93,6 +93,10 @@ module.exports = {
   // Ekonomi komutlarının herkese açık / aktif çalışabileceği bot komut kanalları
   COMMAND_CHANNEL_IDS: ['1559316204030533722'],
 
+  // Düello teklifi ve transfer bildirimlerinin gideceği bot komut kanalı
+  NOTICE_CHANNEL_ID: (process.env.ECONOMY_NOTICE_CHANNEL_ID || '1559316204030533722').trim(),
+  TRANSFER_CHANNEL_NOTICE: true,
+
   // Sorumlu oyun altyapısı (3. parça şans oyunları bu sınırları doğrudan zorlar)
   RESPONSIBLE: {
     DEFAULT_DAILY_LOSS_LIMIT: 10000,    // Varsayılan günlük oyun net kayıp sınırı

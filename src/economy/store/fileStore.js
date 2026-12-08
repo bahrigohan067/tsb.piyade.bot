@@ -32,6 +32,7 @@ const {
   serializeBucket,
   recordLedgerEntryPnl,
 } = require('../pnl');
+const { mapLedgerEntryToHistoryMeta } = require('../historyMapper');
 
 const { SYSTEM_ACCOUNTS } = economyConfig;
 
@@ -166,6 +167,8 @@ function createEmptyAccountRecord(acct, now = Date.now(), registeredAt = null) {
       },
     },
     privacyHidden: Boolean(economyConfig.LEADERBOARD.OPT_OUT_DEFAULT),
+    startBalance: 0n, // faucet.start ile gelen başlangıç sermayesi (kâr/ödül sayılmaz)
+    dayBaseline: null, // { day, equity, unrealizedPnl } — gün başı net servet çapası
     dailyPnl: {},
     totalPnl: createEmptyBucket(),
   };
@@ -272,6 +275,15 @@ function deserializeAccount(acct, raw) {
   }
 
   base.privacyHidden = Boolean(raw.privacyHidden);
+  base.startBalance = safeBi(raw.startBalance, 0n);
+
+  if (raw.dayBaseline && typeof raw.dayBaseline === 'object' && typeof raw.dayBaseline.day === 'string') {
+    base.dayBaseline = {
+      day: raw.dayBaseline.day,
+      equity: safeBi(raw.dayBaseline.equity, 0n),
+      unrealizedPnl: safeBi(raw.dayBaseline.unrealizedPnl, 0n),
+    };
+  }
 
   const dailyPnl = {};
   if (raw.dailyPnl && typeof raw.dailyPnl === 'object') {
@@ -330,6 +342,14 @@ function serializeAccount(acc) {
       session: { ...acc.responsible.session },
     },
     privacyHidden: Boolean(acc.privacyHidden),
+    startBalance: toAmountString(acc.startBalance || 0n),
+    dayBaseline: acc.dayBaseline
+      ? {
+          day: acc.dayBaseline.day,
+          equity: toAmountString(acc.dayBaseline.equity || 0n),
+          unrealizedPnl: toAmountString(acc.dayBaseline.unrealizedPnl || 0n),
+        }
+      : null,
     dailyPnl,
     totalPnl: serializeBucket(acc.totalPnl),
   };
@@ -526,10 +546,26 @@ class EconomyFileStore {
       this.lastVerifyResult = snap.lastVerifyResult;
     }
 
+    const snapVersion = Math.floor(Number(snap.schemaVersion) || 1);
+    const defaultStart = BigInt(this.config.START_BALANCE || 5000);
     if (snap.accounts && typeof snap.accounts === 'object') {
       for (const [acct, rawAcc] of Object.entries(snap.accounts)) {
         if (!isUserAccountId(acct)) continue;
-        this.accounts.set(acct, deserializeAccount(acct, rawAcc));
+        const acc = deserializeAccount(acct, rawAcc);
+        // Eski şema (v1) geçişi: faucet.start daha önce rewards içine eklenmişti; temizle ve startBalance'a taşı
+        if (snapVersion < 2 && acc.startBalance === 0n && defaultStart > 0n) {
+          const createdDay = getIstanbulDay(acc.createdAt || this.now(), this.config.TIMEZONE);
+          if (acc.totalPnl && acc.totalPnl.rewards >= defaultStart) {
+            acc.totalPnl.rewards -= defaultStart;
+            acc.totalPnl.startCapital += defaultStart;
+            acc.startBalance = defaultStart;
+          }
+          if (acc.dailyPnl?.[createdDay] && acc.dailyPnl[createdDay].rewards >= defaultStart) {
+            acc.dailyPnl[createdDay].rewards -= defaultStart;
+            acc.dailyPnl[createdDay].startCapital += defaultStart;
+          }
+        }
+        this.accounts.set(acct, acc);
       }
     }
 
@@ -718,6 +754,9 @@ class EconomyFileStore {
     } else if (isUserAccountId(to)) {
       const toAcc = this._ensureAccountObject(to, ts);
       toAcc.balance += amount;
+      if (type === 'faucet.start') {
+        toAcc.startBalance = (toAcc.startBalance || 0n) + amount;
+      }
       toAcc.updatedAt = ts;
       recordLedgerEntryPnl(toAcc, entry, 'to', {
         timeZone: this.config.TIMEZONE,
@@ -1135,7 +1174,7 @@ class EconomyFileStore {
     }
 
     const payload = {
-      schemaVersion: 1,
+      schemaVersion: 2,
       savedAt: this.now(),
       lastSeq: this.lastSeq,
       treasury: toAmountString(this.treasury),
@@ -1567,15 +1606,23 @@ class EconomyFileStore {
 
   /**
    * Bir hesabın geçmiş defter hareketlerini en yeniden eskiye doğru sayfalı okur.
+   * Kronolojik bakiye akışından her hareket için kesin balanceAfter üretir ve kararlı tür/kategori kodu döndürür.
    */
-  getHistoryForAccount(acct, { limit = 15, cursor = null, type = null } = {}) {
+  getHistoryForAccount(acct, { limit = 15, cursor = null, type = null, category = null } = {}) {
     const target = String(acct || '').trim();
     const maxItems = Math.max(1, Math.min(50, Number(limit) || 15));
     const cursorSeq = cursor !== null && cursor !== undefined && cursor !== '' ? Number(cursor) : null;
     const typeFilter = typeof type === 'string' && type.trim() ? type.trim().toLowerCase() : null;
+    const categoryFilter = typeof category === 'string' && category.trim() ? category.trim().toLowerCase() : null;
 
-    const files = this.listLedgerFiles().reverse();
-    const collected = [];
+    // 1. Kronolojik geçiş: defter sırasından kesin balanceAfter üret
+    const files = this.listLedgerFiles();
+    let runningBalance =
+      this.archiveAnchor?.accountBalances && target in this.archiveAnchor.accountBalances
+        ? toBigIntStrict(this.archiveAnchor.accountBalances[target], { allowZero: true, allowNegative: true })
+        : 0n;
+
+    const chronological = [];
 
     for (const file of files) {
       let content = '';
@@ -1586,7 +1633,7 @@ class EconomyFileStore {
       }
 
       const lines = content.split(/\r?\n/);
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
+      for (let i = 0; i < lines.length; i += 1) {
         const line = lines[i].trim();
         if (!line) continue;
         let entry;
@@ -1596,19 +1643,11 @@ class EconomyFileStore {
           continue;
         }
 
-        const seq = Number(entry.seq);
-        if (cursorSeq !== null && Number.isFinite(cursorSeq) && seq >= cursorSeq) {
-          continue;
-        }
-
         if (entry.from !== target && entry.to !== target) {
           continue;
         }
 
-        if (typeFilter && !String(entry.type || '').toLowerCase().startsWith(typeFilter)) {
-          continue;
-        }
-
+        const seq = Number(entry.seq);
         const amt = toBigIntStrict(entry.amount, { allowZero: true, allowNegative: false });
         const signed =
           entry.from === target && entry.to === target
@@ -1617,22 +1656,47 @@ class EconomyFileStore {
               ? amt
               : -amt;
 
-        collected.push({
+        runningBalance += signed;
+
+        const mapped = mapLedgerEntryToHistoryMeta(entry, target, signed);
+        chronological.push({
+          id: String(seq),
           seq,
           ts: Number(entry.ts) || 0,
-          type: String(entry.type || ''),
-          from: entry.from,
-          to: entry.to,
-          amount: toAmountString(amt),
-          signedAmount: toAmountString(signed),
-          meta: entry.meta || {},
+          type: mapped.type,
+          category: mapped.category,
+          amount: toAmountString(signed),
+          balanceAfter: toAmountString(runningBalance),
+          refKind: mapped.refKind,
+          refRaw: mapped.refRaw,
         });
+      }
+    }
 
-        if (collected.length > maxItems) {
-          const items = collected.slice(0, maxItems);
-          const nextCursor = String(items[items.length - 1].seq);
-          return { items, nextCursor, hasMore: true };
-        }
+    // 2. En yeniden eskiye süz ve sayfala
+    const collected = [];
+    for (let i = chronological.length - 1; i >= 0; i -= 1) {
+      const item = chronological[i];
+      if (cursorSeq !== null && Number.isFinite(cursorSeq) && item.seq >= cursorSeq) {
+        continue;
+      }
+      if (
+        typeFilter &&
+        item.type !== typeFilter &&
+        !item.type.startsWith(typeFilter) &&
+        item.category !== typeFilter
+      ) {
+        continue;
+      }
+      if (categoryFilter && item.category !== categoryFilter) {
+        continue;
+      }
+
+      collected.push(item);
+      if (collected.length > maxItems) {
+        const items = collected.slice(0, maxItems);
+        const nextCursor = String(items[items.length - 1].seq);
+        return { items, nextCursor, hasMore: true };
       }
     }
 

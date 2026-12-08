@@ -2,9 +2,10 @@
  * Pi_COİN Kâr / Zarar Muhasebesi (src/economy/pnl.js)
  *
  * Her defter satırını muhasebe kategorisine eşler:
- * - oyunlar     : game.bet (−), game.win (+)
- * - borsa       : market.sell / market.realized (+/−); gerçekleşmemiş kâr/zarar portföyden eklenir
- * - oduller     : faucet.* (+)
+ * - başlangıç   : faucet.start (başlangıç sermayesidir; kâr veya ödül SAYILMAZ!)
+ * - oyunlar     : game.bet (−), game.win (+), game.refund (+)
+ * - borsa       : market.sell (+/− realize), dividend (+); gerçekleşmemiş K/Z değişimi pencereye göre eklenir
+ * - oduller     : faucet.daily, faucet.help, faucet.wheel (+)
  * - ucretler    : fee.*, tax.* (−; pozitif büyüklük olarak toplanıp netten çıkarılır)
  * - transferler : transfer (gönderilen − / alınan +; kâr/zarar hesabına KATILMAZ, ayrı gösterilir)
  *
@@ -28,6 +29,8 @@ function createEmptyBucket() {
     fees: 0n,
     transfersIn: 0n,
     transfersOut: 0n,
+    walletDelta: 0n,  // faucet.start hariç gün/toplam net cüzdan değişimi (gün başı bakiye hesabı için)
+    startCapital: 0n, // faucet.start ile açılış sermayesi (kâr sayılmaz!)
   };
 }
 
@@ -52,6 +55,8 @@ function deserializeBucket(raw) {
   b.fees = safe(raw.fees);
   b.transfersIn = safe(raw.transfersIn);
   b.transfersOut = safe(raw.transfersOut);
+  b.walletDelta = safe(raw.walletDelta);
+  b.startCapital = safe(raw.startCapital);
   return b;
 }
 
@@ -68,6 +73,8 @@ function serializeBucket(bucket) {
     fees: toAmountString(bucket.fees),
     transfersIn: toAmountString(bucket.transfersIn),
     transfersOut: toAmountString(bucket.transfersOut),
+    walletDelta: toAmountString(bucket.walletDelta || 0n),
+    startCapital: toAmountString(bucket.startCapital || 0n),
   };
 }
 
@@ -83,6 +90,8 @@ function addIntoBucket(target, delta) {
   target.fees += delta.fees;
   target.transfersIn += delta.transfersIn;
   target.transfersOut += delta.transfersOut;
+  target.walletDelta += delta.walletDelta || 0n;
+  target.startCapital += delta.startCapital || 0n;
   return target;
 }
 
@@ -97,7 +106,22 @@ function applyEntryToBucket(bucket, entry, side) {
   const amount = toBigIntStrict(entry.amount ?? '0', { allowZero: true, allowNegative: false });
   if (amount === 0n) return;
 
-  // 1. Ödüller (faucet.*)
+  // 0. Başlangıç bakiyesi (faucet.start) sermayedir — kâr veya ödül OLARAK SAYILMAZ!
+  if (type === 'faucet.start') {
+    if (side === 'to') {
+      bucket.startCapital += amount;
+    }
+    return;
+  }
+
+  // Tüm normal defter hareketlerinde cüzdan net akışını kaydet (gün başı cüzdan bakiyesini birebir türetmek için)
+  if (side === 'to') {
+    bucket.walletDelta += amount;
+  } else if (side === 'from') {
+    bucket.walletDelta -= amount;
+  }
+
+  // 1. Ödüller (faucet.daily, faucet.help, faucet.wheel — faucet.start hariç!)
   if (type.startsWith('faucet.')) {
     if (side === 'to') {
       bucket.rewards += amount;
@@ -146,7 +170,7 @@ function applyEntryToBucket(bucket, entry, side) {
     return;
   }
 
-  // 5. Borsa (2. parça için kanca: market.sell satış gelirinden meta.costBasis çıkarılır veya market.realized)
+  // 5. Borsa (market.sell satış gelirinden meta.costBasis çıkarılır, dividend eklenir)
   if (type === 'market.sell') {
     if (side === 'to') {
       const costBasis = entry.meta?.costBasis
@@ -204,8 +228,22 @@ function recordLedgerEntryPnl(account, entry, side, { timeZone = 'Europe/Istanbu
 }
 
 /**
+ * BigInt net değişimin başlangıç tabanına oranını 2 ondalıklı yüzde olarak hesaplar.
+ * Başlangıç tabanı <= 0 ise null döndürür (yapay +%100 üretmez!).
+ */
+function computePnlPercent(netBi, baseBi) {
+  if (baseBi === null || baseBi === undefined) return null;
+  const base = toBigIntStrict(baseBi, { allowZero: true, allowNegative: true });
+  if (base <= 0n) return null;
+  const net = toBigIntStrict(netBi, { allowZero: true, allowNegative: true });
+  // Yarıya yuvarlamalı tam sayı ölçekleme (büyük BigInt'lerde taşma yok)
+  const scaled = (net * 10000n) / base;
+  return Number(scaled) / 100;
+}
+
+/**
  * Bir kovadan net kâr/zarar özetini çıkarır.
- * Formül: net = oyunlar + borsa (gerçekleşen + gerçekleşmemiş) + ödüller − ücretler/vergiler (transferler HARİÇ).
+ * Formül: net = oyunlar + borsa (gerçekleşen + gerçekleşmemiş değişim) + ödüller − ücretler/vergiler (transferler HARİÇ).
  */
 function computeWindowSummary(bucket, unrealizedMarket = 0n) {
   const b = bucket || createEmptyBucket();
@@ -232,8 +270,20 @@ function computeWindowSummary(bucket, unrealizedMarket = 0n) {
 
 /**
  * Hesap için Bugün, Son 7 Gün ve Toplam kâr/zarar pencerelerini hesaplar.
+ * - Bugün penceresinde yalnızca BUGÜNKÜ gerçekleşmemiş borsa değişimi (unrealizedNow - unrealizedStartOfDay) kullanılır.
+ * - todayPct: equityStartOfDay > 0 ise (today.net / equityStartOfDay) * 100, taban 0 ise null.
  */
-function getAccountPnlReport(account, { now = Date.now(), timeZone = 'Europe/Istanbul', unrealizedMarket = 0n } = {}) {
+function getAccountPnlReport(
+  account,
+  {
+    now = Date.now(),
+    timeZone = 'Europe/Istanbul',
+    unrealizedMarket = 0n,
+    unrealizedStartOfDay = 0n,
+    unrealizedStartOfWeek = 0n,
+    equityStartOfDay = null,
+  } = {}
+) {
   const todayKey = getIstanbulDay(now, timeZone);
   const weekDays = getRecentIstanbulDays(now, 7, timeZone);
   const dailyMap = account?.dailyPnl || {};
@@ -247,12 +297,21 @@ function getAccountPnlReport(account, { now = Date.now(), timeZone = 'Europe/Ist
   }
   const totalBucket = account?.totalPnl || createEmptyBucket();
 
-  // Gerçekleşmemiş borsa kâr/zararı hem Toplam hem güncel pencere görünümünde eklenir (borsa yoksa 0n)
+  const uNow = toBigIntStrict(unrealizedMarket, { allowZero: true, allowNegative: true });
+  const uDayStart = toBigIntStrict(unrealizedStartOfDay, { allowZero: true, allowNegative: true });
+  const uWeekStart = toBigIntStrict(unrealizedStartOfWeek, { allowZero: true, allowNegative: true });
+
+  const todaySummary = computeWindowSummary(todayBucket, uNow - uDayStart);
+  const weekSummary = computeWindowSummary(weekBucket, uNow - uWeekStart);
+  const totalSummary = computeWindowSummary(totalBucket, uNow);
+  const todayPct = computePnlPercent(todaySummary.net, equityStartOfDay);
+
   return {
     day: todayKey,
-    today: computeWindowSummary(todayBucket, unrealizedMarket),
-    week7: computeWindowSummary(weekBucket, unrealizedMarket),
-    total: computeWindowSummary(totalBucket, unrealizedMarket),
+    today: todaySummary,
+    week7: weekSummary,
+    total: totalSummary,
+    todayPct,
   };
 }
 
@@ -281,6 +340,7 @@ module.exports = {
   addIntoBucket,
   applyEntryToBucket,
   recordLedgerEntryPnl,
+  computePnlPercent,
   computeWindowSummary,
   getAccountPnlReport,
   serializePnlWindow,

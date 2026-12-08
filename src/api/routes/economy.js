@@ -13,9 +13,20 @@
 const express = require('express');
 const crypto = require('crypto');
 
+const rootConfig = require('../../../config');
 const economyConfig = require('../../../config/economy.config');
 const marketConfig = require('../../../config/market.config');
 const gamesEcoConfig = require('../../../config/games.economy.config');
+const robloxService = require('../../services/roblox');
+const {
+  normalizeTurkishSearch,
+  compareSortKeyAndId,
+  encodeCursor,
+  decodeCursor,
+  resolveDiscordAvatarUrl,
+  extractRobloxFromRegistration,
+  ensureGuildMembersWarm,
+} = require('./directory');
 const { ACTOR_TYPES, requireActorTypes } = require('../middleware/auth');
 const { createRateLimiter } = require('../middleware/rateLimiter');
 const { economyService: defaultEconomyService, parseAcct } = require('../../economy');
@@ -66,11 +77,91 @@ const readEconomyLimiter = createRateLimiter({
 const inFlightKeys = new Set();
 const keyFingerprints = new Map(); // idempotencyKey -> { fp, expiresAt }
 
+// Ekonomi kişi rehberi 30 saniyelik bellek önbelleği (guildId -> { entries, expiresAt })
+const ECO_DIR_CACHE_TTL_MS = 30 * 1000;
+const ECO_DIR_MAX_LOOKUP = 50;
+const ECO_DIR_MAX_LIMIT = 50;
+const ECO_DIR_DEFAULT_LIMIT = 30;
+const ecoDirectoryCache = new Map();
+
+function clearEconomyDirectoryCache(guildId = null) {
+  if (guildId) {
+    ecoDirectoryCache.delete(String(guildId));
+  } else {
+    ecoDirectoryCache.clear();
+  }
+}
+
+function isMemberEconomyEligible(member, ecoService) {
+  if (!member || member.user?.bot) return false;
+  const registered =
+    typeof rootConfig.isRegisteredMember === 'function'
+      ? rootConfig.isRegisteredMember(member)
+      : Boolean(member.roles?.cache?.has?.(rootConfig.ROLES?.REGISTERED_CHECK));
+  if (!registered) return false;
+
+  const suspendedRole = rootConfig.ROLES?.SUSPENDED;
+  if (suspendedRole && member.roles?.cache?.has?.(suspendedRole)) return false;
+
+  const bannedRole = rootConfig.ROLES?.BANNED;
+  if (bannedRole && member.roles?.cache?.has?.(bannedRole)) return false;
+
+  const acct = `d:${String(member.id)}`;
+  const acc = ecoService?.store?.getAccount?.(acct);
+  if (acc && (acc.status === 'frozen' || acc.status === 'deleted')) return false;
+
+  return true;
+}
+
+async function getEconomyDirectorySnapshot(guild, ecoService, now = Date.now()) {
+  const gid = String(guild.id || 'default');
+  const cached = ecoDirectoryCache.get(gid);
+  if (cached && cached.expiresAt > now) {
+    return cached.entries;
+  }
+
+  await ensureGuildMembersWarm(guild, now);
+  ecoService.init();
+
+  const regByDiscordId = new Map();
+  const dbRef = ecoService.db;
+  const allRegs = typeof dbRef?.getAllRegistrations === 'function' ? dbRef.getAllRegistrations() : [];
+  for (const reg of allRegs) {
+    if (reg && reg.discordId) {
+      regByDiscordId.set(String(reg.discordId), reg);
+    }
+  }
+
+  const entries = [];
+  for (const member of guild.members.cache.values()) {
+    if (!isMemberEconomyEligible(member, ecoService)) continue;
+    const id = String(member.id);
+    const displayName =
+      String(member.displayName || member.user?.globalName || member.user?.username || id).trim() || id;
+    const reg = regByDiscordId.get(id) || null;
+    const { robloxId, robloxUsername } = extractRobloxFromRegistration(reg);
+    entries.push({
+      id,
+      acct: `d:${id}`,
+      displayName,
+      discordAvatarUrl: resolveDiscordAvatarUrl(member),
+      robloxId,
+      _sortKey: normalizeTurkishSearch(displayName),
+      _robloxNorm: robloxUsername ? normalizeTurkishSearch(robloxUsername) : '',
+    });
+  }
+
+  entries.sort((a, b) => compareSortKeyAndId(a._sortKey, a.id, b._sortKey, b.id));
+  ecoDirectoryCache.set(gid, { entries, expiresAt: now + ECO_DIR_CACHE_TTL_MS });
+  return entries;
+}
+
 function resetEconomyApiState() {
   if (typeof writeEconomyLimiter.reset === 'function') writeEconomyLimiter.reset();
   if (typeof readEconomyLimiter.reset === 'function') readEconomyLimiter.reset();
   inFlightKeys.clear();
   keyFingerprints.clear();
+  ecoDirectoryCache.clear();
 }
 
 /**
@@ -339,19 +430,26 @@ router.post('/transfer', requireActingAccount, writeEconomyLimiter, requireIdemp
 });
 
 /**
- * GET /api/economy/history?cursor=&type=&limit=
+ * GET /api/economy/history?cursor=&type=&category=&limit=
  */
 router.get('/history', requireActingAccount, readEconomyLimiter, (req, res) => {
   const lang = req.query?.lang === 'en' ? 'en' : 'tr';
   const cursor = req.query?.cursor ? String(req.query.cursor).trim() : null;
   const type = req.query?.type ? String(req.query.type).trim() : null;
+  const category = req.query?.category ? String(req.query.category).trim() : null;
   const limit = req.query?.limit ? Number(req.query.limit) : 15;
 
   if (cursor !== null && !/^\d+$/.test(cursor)) {
     return res.status(400).json({ error: 'Geçersiz cursor değeri.', code: 'VALIDATION_ERROR' });
   }
 
-  const result = activeEconomyService.getHistory(req.actingAcct, { cursor, type, limit });
+  const result = activeEconomyService.getHistory(req.actingAcct, {
+    cursor,
+    type,
+    category,
+    limit,
+    guild: req.guild,
+  });
   if (!result.ok) {
     return res.status(mapErrorCodeToHttpStatus(result.code)).json({
       error: result.error || 'Geçmiş okunamadı.',
@@ -359,6 +457,134 @@ router.get('/history', requireActingAccount, readEconomyLimiter, (req, res) => {
     });
   }
   return res.json(withDisclaimer(result, lang));
+});
+
+/**
+ * GET /api/economy/directory?q=&limit=30&cursor=
+ * Ekonomiye uygun (aktif, dondurulmamış, kayıtlı, Askıda/Yasaklı olmayan) Discord hesapları.
+ * Çağıran hesabı (X-Acting-Account) hariç tutar; Türkçe harf toleranslı arama; alfabetik; 30 sn önbellek.
+ * Yalnızca 4 alan döner: { acct, displayName, avatarUrl, badge: 'discord' }.
+ */
+router.get('/directory', readEconomyLimiter, async (req, res) => {
+  try {
+    if (!req.guild) {
+      return res.status(503).json({ error: 'Discord sunucusu hazır değil.', code: 'GUILD_UNAVAILABLE' });
+    }
+
+    const rawQ = typeof req.query?.q === 'string' ? req.query.q : typeof req.query?.query === 'string' ? req.query.query : '';
+    const trimmedQ = rawQ.trim();
+    if (trimmedQ.length > 40) {
+      return res.status(400).json({ error: 'Arama sorgusu en fazla 40 karakter olabilir.', code: 'VALIDATION_ERROR' });
+    }
+    const normQ = normalizeTurkishSearch(trimmedQ);
+
+    const rawLimit = req.query?.limit !== undefined ? Number(req.query.limit) : ECO_DIR_DEFAULT_LIMIT;
+    if (!Number.isFinite(rawLimit) || rawLimit < 1) {
+      return res.status(400).json({ error: 'Geçersiz limit değeri.', code: 'VALIDATION_ERROR' });
+    }
+    const limit = Math.min(ECO_DIR_MAX_LIMIT, Math.floor(rawLimit));
+
+    let decodedCursor = null;
+    if (req.query?.cursor !== undefined && String(req.query.cursor).trim() !== '') {
+      decodedCursor = decodeCursor(String(req.query.cursor));
+      if (!decodedCursor) {
+        return res.status(400).json({ error: 'Geçersiz cursor değeri.', code: 'VALIDATION_ERROR' });
+      }
+    }
+
+    const rawActing = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
+    const callerAcct = parseAcct(rawActing)?.acct || null;
+
+    const snapshot = await getEconomyDirectorySnapshot(req.guild, activeEconomyService);
+    const filtered = snapshot.filter((entry) => {
+      if (callerAcct && entry.acct === callerAcct) return false;
+      // Canlı dondurulmuş/silinmiş değişimlerini önbellek dolmadan da yakala
+      const acc = activeEconomyService.store.getAccount(entry.acct);
+      if (acc && (acc.status === 'frozen' || acc.status === 'deleted')) return false;
+      if (normQ && !entry._sortKey.includes(normQ) && !entry._robloxNorm.includes(normQ)) {
+        return false;
+      }
+      return true;
+    });
+
+    const total = filtered.length;
+    const afterCursor = decodedCursor
+      ? filtered.filter((e) => compareSortKeyAndId(e._sortKey, e.id, decodedCursor.k, decodedCursor.id) > 0)
+      : filtered;
+
+    const hasMore = afterCursor.length > limit;
+    const pageSlice = hasMore ? afterCursor.slice(0, limit) : afterCursor;
+
+    const robloxIds = pageSlice.map((e) => e.robloxId).filter(Boolean);
+    const avatarMap = robloxIds.length > 0 ? await robloxService.getAvatarHeadshots(robloxIds) : new Map();
+
+    const items = pageSlice.map((e) => ({
+      acct: e.acct,
+      displayName: e.displayName,
+      avatarUrl: (e.robloxId && avatarMap.get(e.robloxId)) || e.discordAvatarUrl || null,
+      badge: 'discord',
+    }));
+
+    const nextCursor =
+      hasMore && pageSlice.length > 0
+        ? encodeCursor(pageSlice[pageSlice.length - 1]._sortKey, pageSlice[pageSlice.length - 1].id)
+        : null;
+
+    return res.json({ items, nextCursor, hasMore, total });
+  } catch {
+    return res.status(500).json({ error: 'Ekonomi kişi rehberi okunamadı.', code: 'INTERNAL_ERROR' });
+  }
+});
+
+/**
+ * POST /api/economy/directory/lookup  { accts: ['d:...'] } (en çok 50)
+ * İstek sırasıyla yalnızca uygun Discord hesapları için 4 alan döner: { acct, displayName, avatarUrl, badge:'discord' }.
+ */
+router.post('/directory/lookup', readEconomyLimiter, async (req, res) => {
+  try {
+    if (!req.guild) {
+      return res.status(503).json({ error: 'Discord sunucusu hazır değil.', code: 'GUILD_UNAVAILABLE' });
+    }
+    const accts = req.body?.accts;
+    if (!Array.isArray(accts) || accts.length === 0 || accts.length > ECO_DIR_MAX_LOOKUP) {
+      return res.status(400).json({
+        error: `accts alanı 1 ile ${ECO_DIR_MAX_LOOKUP} arası hesap kimliği içeren bir dizi olmalıdır.`,
+        code: 'VALIDATION_ERROR',
+      });
+    }
+
+    const snapshot = await getEconomyDirectorySnapshot(req.guild, activeEconomyService);
+    const byAcct = new Map(snapshot.map((e) => [e.acct, e]));
+
+    const seen = new Set();
+    const matched = [];
+    for (const raw of accts) {
+      if (typeof raw !== 'string') continue;
+      const parsed = parseAcct(raw);
+      if (!parsed || parsed.kind !== 'discord') continue;
+      if (seen.has(parsed.acct)) continue;
+      seen.add(parsed.acct);
+      const entry = byAcct.get(parsed.acct);
+      if (!entry) continue;
+      const acc = activeEconomyService.store.getAccount(entry.acct);
+      if (acc && (acc.status === 'frozen' || acc.status === 'deleted')) continue;
+      matched.push(entry);
+    }
+
+    const robloxIds = matched.map((e) => e.robloxId).filter(Boolean);
+    const avatarMap = robloxIds.length > 0 ? await robloxService.getAvatarHeadshots(robloxIds) : new Map();
+
+    const items = matched.map((e) => ({
+      acct: e.acct,
+      displayName: e.displayName,
+      avatarUrl: (e.robloxId && avatarMap.get(e.robloxId)) || e.discordAvatarUrl || null,
+      badge: 'discord',
+    }));
+
+    return res.json({ items });
+  } catch {
+    return res.status(500).json({ error: 'Ekonomi kişi sorgusu tamamlanamadı.', code: 'INTERNAL_ERROR' });
+  }
 });
 
 /**
@@ -816,15 +1042,16 @@ router.get('/games/:bucket/:turId/proof', readEconomyLimiter, (req, res) => {
 });
 
 /**
- * POST /api/economy/games/:id/start  { bet, options }
+ * POST /api/economy/games/:id/start  { bet?, price?, options }
  */
 router.post('/games/:id/start', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
   try {
     const lang = req.body?.lang === 'en' ? 'en' : 'tr';
+    const rawBet = req.body?.bet !== undefined ? req.body.bet : req.body?.price;
     const result = await activeGamesService.startGame({
       acct: req.actingAcct,
       gameId: req.params.id,
-      bet: req.body?.bet,
+      bet: rawBet,
       options: req.body?.options || {},
       platform: 'site',
       guild: req.guild,
@@ -847,7 +1074,7 @@ router.post('/games/:id/start', requireActingAccount, writeEconomyLimiter, requi
 });
 
 /**
- * POST /api/economy/games/sessions/:sid/action  { type, index?, forceResolve? }
+ * POST /api/economy/games/sessions/:sid/action  { type, index?, cell?, forceResolve? }
  */
 router.post('/games/sessions/:sid/action', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
   try {
@@ -857,6 +1084,7 @@ router.post('/games/sessions/:sid/action', requireActingAccount, writeEconomyLim
       sessionId: req.params.sid,
       type: req.body?.type,
       index: req.body?.index ?? null,
+      cell: req.body?.cell,
       platform: 'site',
       forceResolveCrossPlatform: Boolean(req.body?.forceResolve),
       guild: req.guild,
@@ -887,6 +1115,16 @@ router.get('/lottery', readEconomyLimiter, (req, res) => {
 });
 
 /**
+ * GET /api/economy/lottery/me
+ * Kullanıcının bu haftaki bilet numaraları + son 8 haftalık kişisel çekiliş sonuçları.
+ */
+router.get('/lottery/me', requireActingAccount, readEconomyLimiter, (req, res) => {
+  const lang = req.query?.lang === 'en' ? 'en' : 'tr';
+  const result = activeGamesService.getLotteryMe({ acct: req.actingAcct });
+  return res.json(withGameDisclaimer(result, lang));
+});
+
+/**
  * POST /api/economy/lottery/tickets  { count }
  */
 router.post('/lottery/tickets', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
@@ -911,13 +1149,14 @@ router.post('/lottery/tickets', requireActingAccount, writeEconomyLimiter, requi
 });
 
 /**
- * GET /api/economy/duels
+ * GET /api/economy/duels?scope=pending
  */
 router.get('/duels', readEconomyLimiter, (req, res) => {
   const lang = req.query?.lang === 'en' ? 'en' : 'tr';
   const rawAcct = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
   const parsed = rawAcct ? parseAcct(rawAcct) : null;
-  const items = activeGamesService.listDuels({ acct: parsed?.acct || null });
+  const scope = req.query?.scope ? String(req.query.scope).trim().toLowerCase() : null;
+  const items = activeGamesService.listDuels({ acct: parsed?.acct || null, scope, guild: req.guild });
   return res.json(withGameDisclaimer({ ok: true, items }, lang));
 });
 
@@ -1024,4 +1263,5 @@ module.exports.setEconomyServiceForApi = setEconomyServiceForApi;
 module.exports.setMarketServiceForApi = setMarketServiceForApi;
 module.exports.setGamesServiceForApi = setGamesServiceForApi;
 module.exports.resetEconomyApiState = resetEconomyApiState;
+module.exports.clearEconomyDirectoryCache = clearEconomyDirectoryCache;
 module.exports.mapErrorCodeToHttpStatus = mapErrorCodeToHttpStatus;

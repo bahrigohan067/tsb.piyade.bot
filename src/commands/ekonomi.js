@@ -573,7 +573,9 @@ async function execute(interaction, { service = economyService, market = default
         : hist.items.map((item) => {
             const unix = Math.floor((Number(item.ts) || 0) / 1000);
             const label = getLedgerTypeLabel(item.type, lang);
-            return `\`#${item.seq}\` ${formatSignedPi(item.signedAmount, lang, { includeUnit: true })} — ${label} • <t:${unix}:R>`;
+            const signedVal = item.signedAmount !== undefined ? item.signedAmount : item.amount;
+            const rowId = item.id ?? item.seq;
+            return `\`#${rowId}\` ${formatSignedPi(signedVal, lang, { includeUnit: true })} — ${label} • <t:${unix}:R>`;
           });
 
     const embed = new EmbedBuilder()

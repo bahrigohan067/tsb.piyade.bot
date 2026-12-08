@@ -21,7 +21,7 @@ const crypto = require('crypto');
 const marketConfig = require('../../../config/market.config');
 const economyConfig = require('../../../config/economy.config');
 const { parseAmount, toBigIntStrict, toAmountString, formatPi } = require('../money');
-const { getIstanbulWeekKey, getZonedDateParts } = require('../time');
+const { getIstanbulDay, getIstanbulWeekKey, getZonedDateParts } = require('../time');
 const { economyService: defaultEconomyService, parseAcct } = require('../index');
 const { MarketEngine } = require('./engine');
 const { MarketSseHub } = require('./sseHub');
@@ -104,6 +104,8 @@ class MarketService {
     // Haftalık temettü & aylık sezon takipçisi
     this.lastDividendWeek = null;
     this.lastEquityHourKey = null;
+    // Gün başı (00:00 Europe/Istanbul) portföy değeri ve gerçekleşmemiş K/Z çapası
+    this.dayStartPortfolios = { day: null, byAcct: {} };
 
     this.initialized = false;
     this._guild = null;
@@ -114,12 +116,15 @@ class MarketService {
     this._dirtyState = false;
     this._processingTick = false;
 
-    // Çekirdek ekonomi kancalarını bağla (portföy değeri + hesap silme/dondurma)
+    // Çekirdek ekonomi kancalarını bağla (portföy değeri + hesap silme/dondurma + SSE)
     if (this.economy && typeof this.economy.setPortfolioResolver === 'function') {
-      this.economy.setPortfolioResolver((acct) => this.getPortfolioMetricsForCore(acct));
+      this.economy.setPortfolioResolver((acct, now) => this.getPortfolioMetricsForCore(acct, now));
     }
     if (this.economy && typeof this.economy.setAccountLifecycleHook === 'function') {
       this.economy.setAccountLifecycleHook((ev) => this.handleAccountLifecycle(ev));
+    }
+    if (this.economy && typeof this.economy.setSseHub === 'function') {
+      this.economy.setSseHub(this.sse);
     }
   }
 
@@ -277,7 +282,8 @@ class MarketService {
       // 3. Haftalık temettü zamanlaması (Pazar 20:00 Europe/Istanbul)
       await this._checkScheduledDividend(now);
 
-      // 4. Saatlik net servet anlık kaydı (90 gün denge eğrisi)
+      // 4. Saatlik net servet anlık kaydı (90 gün denge eğrisi) ve gün başı portföy çapası
+      this._captureDayStartPortfoliosIfNeeded(now);
       this._recordHourlyEquityIfDue(now);
 
       return { ...step, fills };
@@ -308,26 +314,68 @@ class MarketService {
   // =========================================================================
 
   /**
-   * 1. parça ekonomi çekirdeğinin (/pi bakiye, /pi siralama, /pi yardim) okuyacağı portföy değerleri.
+   * Yeni Europe/Istanbul takvim gününe geçildiğinde tüm mevcut portföylerin gün başı
+   * değerini ve gerçekleşmemiş K/Z'sini çapa olarak kaydeder.
    */
-  getPortfolioMetricsForCore(acct) {
-    const posMap = this.portfolios.get(String(acct));
-    if (!posMap || posMap.size === 0) {
-      return { portfolioValue: 0n, piggyBankValue: 0n, unrealizedPnl: 0n };
+  _captureDayStartPortfoliosIfNeeded(now = this.now()) {
+    const today = getIstanbulDay(now, this.ecoConfig.TIMEZONE);
+    if (this.dayStartPortfolios.day === today) return;
+    const byAcct = {};
+    for (const [acct, posMap] of this.portfolios.entries()) {
+      if (!posMap || posMap.size === 0) continue;
+      let val = 0n;
+      let cost = 0n;
+      for (const [code, pos] of posMap.entries()) {
+        if (!pos || pos.microUnits <= 0n) continue;
+        const price = this.engine.getPriceMilli(code);
+        if (!price) continue;
+        val += computePositionValuePi(pos.microUnits, price);
+        cost += pos.costBasisPi;
+      }
+      if (val > 0n || cost > 0n) {
+        byAcct[acct] = {
+          portfolioValue: toAmountString(val),
+          unrealizedPnl: toAmountString(val - cost),
+        };
+      }
     }
+    this.dayStartPortfolios = { day: today, byAcct };
+    this._dirtyPortfolios = true;
+  }
+
+  /**
+   * 1. parça ekonomi çekirdeğinin (/pi bakiye, /pi siralama, /pi yardim, /me K/Z) okuyacağı portföy değerleri.
+   */
+  getPortfolioMetricsForCore(acct, now = this.now()) {
+    const posMap = this.portfolios.get(String(acct));
     let totalVal = 0n;
     let totalCost = 0n;
-    for (const [code, pos] of posMap.entries()) {
-      if (!pos || pos.microUnits <= 0n) continue;
-      const price = this.engine.getPriceMilli(code);
-      if (!price) continue;
-      totalVal += computePositionValuePi(pos.microUnits, price);
-      totalCost += pos.costBasisPi;
+    if (posMap && posMap.size > 0) {
+      for (const [code, pos] of posMap.entries()) {
+        if (!pos || pos.microUnits <= 0n) continue;
+        const price = this.engine.getPriceMilli(code);
+        if (!price) continue;
+        totalVal += computePositionValuePi(pos.microUnits, price);
+        totalCost += pos.costBasisPi;
+      }
     }
+
+    const today = getIstanbulDay(now, this.ecoConfig.TIMEZONE);
+    const snap = this.dayStartPortfolios?.day === today ? this.dayStartPortfolios.byAcct?.[String(acct)] : null;
+    const dayStartPortfolioValue = snap
+      ? toBigIntStrict(snap.portfolioValue || '0', { allowZero: true, allowNegative: false })
+      : 0n;
+    const dayStartUnrealizedPnl = snap
+      ? toBigIntStrict(snap.unrealizedPnl || '0', { allowZero: true, allowNegative: true })
+      : 0n;
+
     return {
       portfolioValue: totalVal,
       piggyBankValue: 0n,
       unrealizedPnl: totalVal - totalCost,
+      dayStartPortfolioValue,
+      dayStartUnrealizedPnl,
+      hasDayStartPortfolioSnapshot: Boolean(snap),
     };
   }
 
@@ -1600,6 +1648,7 @@ class MarketService {
       portfolios: portfoliosObj,
       orders: ordersArr,
       equitySnapshots: equityObj,
+      dayStartPortfolios: this.dayStartPortfolios,
     });
     this._dirtyPortfolios = false;
   }
@@ -1654,6 +1703,15 @@ class MarketService {
           this.equitySnapshots.set(acct, list);
         }
       }
+    }
+
+    if (raw.dayStartPortfolios && typeof raw.dayStartPortfolios === 'object') {
+      this.dayStartPortfolios = {
+        day: typeof raw.dayStartPortfolios.day === 'string' ? raw.dayStartPortfolios.day : null,
+        byAcct: raw.dayStartPortfolios.byAcct && typeof raw.dayStartPortfolios.byAcct === 'object'
+          ? { ...raw.dayStartPortfolios.byAcct }
+          : {},
+      };
     }
   }
 

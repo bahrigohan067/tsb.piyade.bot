@@ -758,13 +758,17 @@ test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mol
     assert.equal(g1.sessionReminder, false);
 
     const summary = await h.service.getBalanceSummary({ acct: 'd:5001', member: u1 });
-    // rewards = 5000 + 1100 = 6100, games = -200, fees = 50, transfersNet = -1000 (hariç)
-    // net = 6100 - 200 - 50 = 5850
-    assert.equal(summary.pnl.today.rewards, '6100');
+    // Başlangıç bakiyesi (5000 faucet.start) sermayedir, ödül/kâr SAYILMAZ!
+    // rewards = 1100 (yalnız günlük), games = -200, fees = 50, transfersNet = -1000 (hariç)
+    // net = 1100 - 200 - 50 = 850; equityStartOfDay = 5000; todayPct = +17
+    assert.equal(summary.equityStartOfDay, '5000');
+    assert.equal(summary.equityNow, '4850');
+    assert.equal(summary.pnl.today.rewards, '1100');
     assert.equal(summary.pnl.today.games, '-200');
     assert.equal(summary.pnl.today.fees, '50');
     assert.equal(summary.pnl.today.transfersNet, '-1000');
-    assert.equal(summary.pnl.today.net, '5850');
+    assert.equal(summary.pnl.today.net, '850');
+    assert.equal(summary.pnl.todayPct, 17);
 
     // Yeni üye bahis üst sınırı (100 Pi): 150 bahis reddedilir, 50 geçer
     const newOverBet = await h.service.canPlayGames('d:5003', { member: uNew, betAmount: 150 });
