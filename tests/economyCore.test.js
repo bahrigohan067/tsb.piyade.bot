@@ -46,7 +46,7 @@ function createTestHarness({ startMs = Date.UTC(2026, 4, 10, 10, 0, 0), cfgOverr
     ...economyConfig,
     ...cfgOverrides,
     TRANSFER: { ...economyConfig.TRANSFER, ...(cfgOverrides.TRANSFER || {}) },
-    RESPONSIBLE: { ...economyConfig.RESPONSIBLE, ...(cfgOverrides.RESPONSIBLE || {}) },
+    GAME_LIMITS: { ...economyConfig.GAME_LIMITS, ...(cfgOverrides.GAME_LIMITS || {}) },
     HELP_PACKAGE: { ...economyConfig.HELP_PACKAGE, ...(cfgOverrides.HELP_PACKAGE || {}) },
     LEADERBOARD: { ...economyConfig.LEADERBOARD, ...(cfgOverrides.LEADERBOARD || {}) },
     STORAGE: { ...economyConfig.STORAGE, ...(cfgOverrides.STORAGE || {}) },
@@ -726,9 +726,9 @@ test('5. Transfer kuralları, uygunluk (Askıda/Yasaklı/Kayıtsız/Dondurulmuş
 });
 
 // =========================================================================
-// TEST 6: Kâr/Zarar Muhasebesi + Sorumlu Oyun (Limit, Geri Alınamaz Mola, Oturum Hatırlatma, Rol Kapısı)
+// TEST 6: Kâr/Zarar Muhasebesi + İflas Kuralı + İsteğe Bağlı Kendi Limiti + Rol Kapısı
 // =========================================================================
-test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mola, 45 dk hatırlatma, rol kapısı, yeni üye bahis)', async () => {
+test('6. Kâr/zarar pencereleri (transferler hariç), iflas kuralı, isteğe bağlı anında limit ve rol kapısı', async () => {
   const h = createTestHarness();
   try {
     const u1 = h.addMember({ id: '5001', displayName: 'Oyuncu1' });
@@ -746,7 +746,7 @@ test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mol
       idempotencyKey: 'pnl_tr1',
     });
 
-    // Oyun kaydı: 300 bahis, 100 kazanç -> oyun net -200
+    // Oyun kaydı: 300 bahis, 100 kazanç -> oyun net -200 (oturum hatırlatma yok)
     const g1 = await h.service.recordGameResult('d:5001', {
       betAmount: 300,
       winAmount: 100,
@@ -755,7 +755,7 @@ test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mol
       idempotencyKey: 'gm_1',
     });
     assert.equal(g1.ok, true);
-    assert.equal(g1.sessionReminder, false);
+    assert.equal(g1.sessionReminder, undefined);
 
     const summary = await h.service.getBalanceSummary({ acct: 'd:5001', member: u1 });
     // Başlangıç bakiyesi (5000 faucet.start) sermayedir, ödül/kâr SAYILMAZ!
@@ -763,6 +763,10 @@ test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mol
     // net = 1100 - 200 - 50 = 850; equityStartOfDay = 5000; todayPct = +17
     assert.equal(summary.equityStartOfDay, '5000');
     assert.equal(summary.equityNow, '4850');
+    assert.equal(summary.bankrupt, false);
+    assert.equal(summary.minBet, '10');
+    assert.equal(summary.selfLimit.enabled, true);
+    assert.equal(summary.selfLimit.amount, null);
     assert.equal(summary.pnl.today.rewards, '1100');
     assert.equal(summary.pnl.today.games, '-200');
     assert.equal(summary.pnl.today.fees, '50');
@@ -770,55 +774,17 @@ test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mol
     assert.equal(summary.pnl.today.net, '850');
     assert.equal(summary.pnl.todayPct, 17);
 
-    // Yeni üye bahis üst sınırı (100 Pi): 150 bahis reddedilir, 50 geçer
-    const newOverBet = await h.service.canPlayGames('d:5003', { member: uNew, betAmount: 150 });
-    assert.equal(newOverBet.ok, false);
-    assert.equal(newOverBet.reason, 'NEW_MEMBER_MAX_BET');
-    const newOkBet = await h.service.canPlayGames('d:5003', { member: uNew, betAmount: 50 });
-    assert.equal(newOkBet.ok, true);
+    // Yeni üye (<24 sa) bahis kısıtı YOK (parası kadar oynar), ama transfer kısıtı KALIR!
+    const newBigBet = await h.service.canPlayGames('d:5003', { member: uNew, betAmount: 4000 });
+    assert.equal(newBigBet.ok, true);
 
-    // Oturum hatırlatma: <10 dk aralıklarla 45 dk geçince TEK SEFERLİK hatırlatma döner
-    for (let step = 1; step <= 6; step += 1) {
-      h.advanceMs(8 * 60 * 1000); // her adımda +8 dk (<10 dk boşluk) -> 6*8 = 48 dk >= 45 dk!
-      const gr = await h.service.recordGameResult('d:5001', {
-        betAmount: 10,
-        winAmount: 10,
-        gameCode: 'DICE',
-        member: u1,
-        idempotencyKey: `gm_sess_${step}`,
-      });
-      assert.equal(gr.ok, true);
-      if (step === 6) {
-        assert.equal(gr.sessionReminder, true);
-      } else {
-        assert.equal(gr.sessionReminder, false);
-      }
-    }
-    // Aynı oturumda sonraki oyunda tekrar hatırlatma yapılmaz
-    h.advanceMs(5 * 60 * 1000);
-    const afterRemind = await h.service.recordGameResult('d:5001', {
-      betAmount: 10,
-      winAmount: 10,
-      gameCode: 'DICE',
-      member: u1,
-      idempotencyKey: 'gm_sess_after',
-    });
-    assert.equal(afterRemind.sessionReminder, false);
+    // Varsayılan günlük kayıp limiti YOKTUR; isteyen üye kendi limitini koyar (anında geçerli)
+    const setLim = await h.service.updateSettings({ acct: 'd:5001', limit: 250, member: u1, idempotencyKey: 'lim_set' });
+    assert.equal(setLim.ok, true);
+    assert.equal(setLim.limitMode, 'set');
+    assert.equal(setLim.selfLimit.amount, '250');
 
-    // Limit AZALTMA anında etkili (10000 -> 250)
-    const dec = await h.service.updateSettings({ acct: 'd:5001', limit: 250, member: u1, idempotencyKey: 'lim_dec' });
-    assert.equal(dec.ok, true);
-    assert.equal(dec.limitMode, 'immediate_decrease');
-    assert.equal(dec.responsible.dailyLossLimit, '250');
-
-    // Limit ARTIRMA 24 saat gecikmeli (250 -> 5000)
-    const inc = await h.service.updateSettings({ acct: 'd:5001', limit: 5000, member: u1, idempotencyKey: 'lim_inc' });
-    assert.equal(inc.ok, true);
-    assert.equal(inc.limitMode, 'delayed_increase');
-    assert.equal(inc.responsible.dailyLossLimit, '250'); // hâlâ 250!
-    assert.equal(inc.responsible.pendingLimitIncrease.amount, '5000');
-
-    // 100 kayıp daha -> toplam kayıp 300 >= 250 -> oyunlar kilitlenir (LOSS_LIMIT_REACHED)
+    // 100 kayıp daha -> toplam kayıp 300 >= 250 -> oyunlar SELF_LIMIT_REACHED ile kilitlenir
     await h.service.recordGameResult('d:5001', {
       betAmount: 100,
       winAmount: 0,
@@ -828,43 +794,27 @@ test('6. Kâr/zarar pencereleri (transferler hariç) ve sorumlu oyun (limit, mol
     });
     const blockedLoss = await h.service.canPlayGames('d:5001', { member: u1, betAmount: 10 });
     assert.equal(blockedLoss.ok, false);
-    assert.equal(blockedLoss.reason, 'LOSS_LIMIT_REACHED');
+    assert.equal(blockedLoss.reason, 'SELF_LIMIT_REACHED');
 
-    // 24 saat ileri -> bekleyen artış (5000) yürürlüğe girer ve gün döndüğü için oyunlar tekrar açılır!
-    h.advanceMs(25 * 3600 * 1000);
-    const afterDelay = await h.service.canPlayGames('d:5001', { member: u1, betAmount: 10 });
-    assert.equal(afterDelay.ok, true);
-    assert.equal(afterDelay.lossStatus.dailyLossLimit, 5000n);
+    // Kendi limitini kaldırma ANINDA etkilidir (0 saat gecikme!) -> oyunlar hemen açılır
+    const rmLim = await h.service.updateSettings({ acct: 'd:5001', removeLimit: true, member: u1, idempotencyKey: 'lim_rm' });
+    assert.equal(rmLim.ok, true);
+    assert.equal(rmLim.limitMode, 'removed');
+    assert.equal(rmLim.selfLimit.amount, null);
+    const afterRemove = await h.service.canPlayGames('d:5001', { member: u1, betAmount: 10 });
+    assert.equal(afterRemove.ok, true);
 
-    // Geri alınamaz mola (24 saat): kısaltılamaz, oyunları kilitler, cüzdan/günlük serbesttir
-    const brk = await h.service.takeBreak({ acct: 'd:5001', hours: 24, member: u1, idempotencyKey: 'brk_24' });
-    assert.equal(brk.ok, true);
-    const shorten = await h.service.takeBreak({ acct: 'd:5001', hours: 1, member: u1, idempotencyKey: 'brk_1' });
-    assert.equal(shorten.ok, false);
-    assert.equal(shorten.code, 'ON_BREAK');
-    const gameOnBreak = await h.service.canPlayGames('d:5001', { member: u1, betAmount: 10 });
-    assert.equal(gameOnBreak.ok, false);
-    assert.equal(gameOnBreak.reason, 'ON_BREAK');
-    // Mola sırasında günlük ödül ve cüzdan serbest!
-    const dailyOnBreak = await h.service.claimDaily({ acct: 'd:5001', member: u1, idempotencyKey: 'd_brk' });
-    assert.equal(dailyOnBreak.ok, true);
+    // İflas kuralı: cüzdan < minBet (10 Pi) -> BANKRUPT
+    await h.service.adminAdjustBalance({ acct: 'd:5003', delta: -4995, adminId: '9999', reason: 'TEST_DRAIN', idempotencyKey: 'drain_u3' });
+    const bankruptCheck = await h.service.canPlayGames('d:5003', { member: uNew, minBet: 10, betAmount: 10 });
+    assert.equal(bankruptCheck.ok, false);
+    assert.equal(bankruptCheck.reason, 'BANKRUPT');
 
-    // Acil durumda Developer mola sıfırlama -> deftere 'admin.break.reset' yazar!
-    const resetBrk = await h.service.adminResetBreak({
-      acct: 'd:5001',
-      adminId: '9999',
-      reason: 'BUG_FIX',
-      guild: h.guild,
-    });
-    assert.equal(resetBrk.ok, true);
-    const afterReset = await h.service.canPlayGames('d:5001', { member: u1, betAmount: 10 });
-    assert.equal(afterReset.ok, true);
-
-    // Rol kapısı (GAMES_REQUIRE_ROLE_ID)
-    h.service.config.RESPONSIBLE.GAMES_REQUIRE_ROLE_ID = '1568995152561971312';
+    // Rol kapısı (GAME_LIMITS.GAMES_REQUIRE_ROLE_ID)
+    h.service.config.GAME_LIMITS.GAMES_REQUIRE_ROLE_ID = '1568995152561971312';
     const noRole = await h.service.canPlayGames('d:5001', { member: u1, betAmount: 10 });
     assert.equal(noRole.ok, false);
-    assert.equal(noRole.reason, 'GAMES_ROLE_REQUIRED');
+    assert.equal(noRole.reason, 'ROLE_REQUIRED');
     const uVip = h.addMember({ id: '5004', displayName: 'VipUye', extraRoles: ['1568995152561971312'] });
     const hasRole = await h.service.canPlayGames('d:5004', { member: uVip, betAmount: 10 });
     assert.equal(hasRole.ok, true);
@@ -1126,7 +1076,7 @@ test('8. REST API: site-service zorunluluğu (403), tüm uçlar, idempotensi, ha
     assert.equal(factRes.status, 200);
     assert.ok(factRes.body.fact?.text);
 
-    // 7. POST /api/economy/settings & POST /api/economy/break
+    // 7. POST /api/economy/settings (isteğe bağlı limit anında koy/kaldır) & eski kaldırılan uç 404
     const setRes = await httpRequest(port, {
       method: 'POST',
       path: '/api/economy/settings',
@@ -1135,16 +1085,25 @@ test('8. REST API: site-service zorunluluğu (403), tüm uçlar, idempotensi, ha
     });
     assert.equal(setRes.status, 200);
     assert.equal(setRes.body.privacyHidden, true);
-    assert.equal(setRes.body.responsible.dailyLossLimit, '1500');
+    assert.equal(setRes.body.selfLimit.amount, '1500');
+    assert.equal(setRes.body.responsible, undefined);
 
-    const brkRes = await httpRequest(port, {
+    const rmSetRes = await httpRequest(port, {
       method: 'POST',
-      path: '/api/economy/break',
-      headers: svcHeaders('d:7001', { 'Idempotency-Key': 'api-brk-1' }),
+      path: '/api/economy/settings',
+      headers: svcHeaders('d:7001', { 'Idempotency-Key': 'api-set-2' }),
+      body: { removeLimit: true },
+    });
+    assert.equal(rmSetRes.status, 200);
+    assert.equal(rmSetRes.body.selfLimit.amount, null);
+
+    const removedEndpoint = await httpRequest(port, {
+      method: 'POST',
+      path: '/api/economy/' + ['bre', 'ak'].join(''),
+      headers: svcHeaders('d:7001', { 'Idempotency-Key': 'api-rm-1' }),
       body: { hours: 24 },
     });
-    assert.equal(brkRes.status, 200);
-    assert.equal(brkRes.body.hours, 24);
+    assert.equal(removedEndpoint.status, 404);
 
     // 8. Google üye yaşam döngüsü: g:m_google_1 aç -> dondur -> sil (burn + anonim)
     const gMe = await httpRequest(port, {

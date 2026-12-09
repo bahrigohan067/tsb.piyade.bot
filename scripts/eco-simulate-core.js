@@ -3,7 +3,7 @@
  *
  * - 200 sahte hesap, 90 simüle gün (deterministik sahte saat)
  * - Günlük ödüller, transferler (ücret/limit/bekleme/çift sınırı), yardım paketleri,
- *   kayıp limitleri, molalar ve hesap silme işlemleri
+ *   isteğe bağlı kayıp limitleri ve hesap silme işlemleri
  * - Rastgele çökme noktalarında (defter yazıldı, anlık görüntü diske yazılmadı!) bellek
  *   sıfırlanıp yeni bir depo örneği açılarak durumun eksiksiz toparlandığı kanıtlanır
  * - Her günün sonunda tüm değişmezler ve eco:verify doğrulanır
@@ -151,7 +151,7 @@ async function runCoreSimulation({
         }
       }
 
-      // 3. Bazı hesaplarda kayıp limiti, düşük bakiye yardım paketi ve mola akışı
+      // 3. Bazı hesaplarda isteğe bağlı kayıp limiti ve düşük bakiye yardım paketi akışı
       if (dayIdx % 10 === 0 && activeList.length > 5) {
         const sample = activeList[dayIdx % activeList.length];
         await service.updateSettings({

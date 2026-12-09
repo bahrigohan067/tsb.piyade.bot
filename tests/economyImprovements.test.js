@@ -18,7 +18,7 @@
  *    reveal (0-8/'mult'/'all'), 10 dk otomatik tamamlama, yeniden başlatma kurtarması, escrow/defter değişmezleri,
  *    sorumlu oyun, Discord bileşen sınırları (<=25 bileşen, customId<=100), /sans kazikazan autocomplete
  * 8. Düello ve Transfer bildirimleri: Discord alıcıda komut kanalı mention + butonlar, Google alıcıda Discord'a sıfır mesaj,
- *    iki platformdan tek sefer kilitli kabul, mesaj güncelleme ve buton kaldırma, süre dolumu, yetersiz bakiye/mola hatası,
+ *    iki platformdan tek sefer kilitli kabul, mesaj güncelleme ve buton kaldırma, süre dolumu, yetersiz bakiye/iflas hatası,
  *    GET /duels?scope=pending, duel.offer/update/result ve transfer.received SSE, 2 dk silinen transfer notu
  * 9. Kimlik doğrulama (403), Idempotency-Key ve hız sınırı kontrolleri
  */
@@ -1015,8 +1015,8 @@ test('7B. Piyade Kazı Kazan: sunucu gizliliği, reveal (0-8/mult/all), 10 dk ot
     });
     assert.equal(badPrice.status, 400);
 
-    // 3. Yeni üye (<24 saat) üst sınırı 100 Pi -> 250 Pi bilet reddedilmeli, 100 Pi kabul edilmeli!
-    const newMemberTooHigh = await h.games.startGame({
+    // 3. Yeni üye (<24 saat) için eski 100 Pi oyun bahis sınırı kaldırıldı -> 250 Pi bilet açılabilir!
+    const newMemberTicket = await h.games.startGame({
       acct: acctNew,
       gameId: 'kazikazan',
       bet: 250,
@@ -1024,8 +1024,14 @@ test('7B. Piyade Kazı Kazan: sunucu gizliliği, reveal (0-8/mult/all), 10 dk ot
       member: mNew,
       guild: h.guild,
     });
-    assert.equal(newMemberTooHigh.ok, false);
-    assert.equal(newMemberTooHigh.code, 'NEW_MEMBER_MAX_BET');
+    assert.equal(newMemberTicket.ok, true);
+    await h.games.performSessionAction({
+      acct: acctNew,
+      sessionId: newMemberTicket.sessionId,
+      type: 'reveal',
+      cell: 'all',
+      platform: 'discord',
+    });
 
     // 4. Sunucu gizliliği testi: start yanıtında HİÇBİR hücre / çarpan / payout / serverSeed sızmamalı!
     const startRes = await httpRequest(port, {
@@ -1164,17 +1170,17 @@ test('7B. Piyade Kazı Kazan: sunucu gizliliği, reveal (0-8/mult/all), 10 dk ot
     const resEmbedDesc = updatedPayload.embeds[0].toJSON().description;
     assert.match(resEmbedDesc, /Kazı Kazan|Çarpan/);
 
-    // 3 ardışık turdan sonra "Tekrar" düğmesi kalkmalı!
-    const fakeResNoReplay = {
+    // Tekrar oyna düğmesi her zaman mevcuttur (3 tekrar sınırı kaldırıldı) ve altbilgide 🔞 yoktur
+    const fakeResWithReplay = {
       ...h.games.getRoundProof(sDisc.roundId).round,
       betAmount: '25',
       winAmount: '0',
       netDelta: '-25',
       balance: '4000',
-      replay: { consecutiveCount: 3, replayAllowed: false, replayLimit: 3 },
     };
-    const noReplayCard = buildScratchResultPayload({ userId: m1.id, res: fakeResNoReplay, lang: 'tr' });
-    assert.equal(noReplayCard.components.length, 0, '3 ardışık tur sonrası tekrar düğmesi kaldırılmalı');
+    const replayCard = buildScratchResultPayload({ userId: m1.id, res: fakeResWithReplay, lang: 'tr' });
+    assert.equal(replayCard.components.length, 1, 'Tekrar oyna düğmesi görünmeye devam etmeli');
+    assert.equal(replayCard.embeds[0].toJSON().footer.text.includes('🔞'), false);
 
     // /sans kazikazan autocomplete testi (25, 50, 100, 250 Pi)
     let autoChoices = null;
@@ -1189,12 +1195,19 @@ test('7B. Piyade Kazı Kazan: sunucu gizliliği, reveal (0-8/mult/all), 10 dk ot
       [25, 50, 100, 250]
     );
 
-    // Mola sırasında Kazı Kazan reddedilmeli
-    await h.economy.takeBreak({ acct, hours: 1, guild: h.guild });
+    // İflas durumunda (cüzdan < bilet fiyatı 25 Pi) Kazı Kazan BANKRUPT ile reddedilmeli
+    const balNow = h.economy.store.getAccount(acct).balance;
+    await h.economy.adminAdjustBalance({
+      acct,
+      delta: -(balNow - 10n),
+      adminId: '9999',
+      reason: 'TEST_BANKRUPT',
+      idempotencyKey: 'sc_bankrupt',
+    });
     h.advanceMs(10_000);
-    const onBreak = await h.games.startGame({ acct, gameId: 'kazikazan', bet: 25, platform: 'site', guild: h.guild });
-    assert.equal(onBreak.ok, false);
-    assert.equal(onBreak.code, 'ON_BREAK');
+    const onBankrupt = await h.games.startGame({ acct, gameId: 'kazikazan', bet: 25, platform: 'site', guild: h.guild });
+    assert.equal(onBankrupt.ok, false);
+    assert.equal(onBankrupt.code, 'BANKRUPT');
 
     // Defter değişmezleri (eco:verify eşdeğeri) %100 temiz!
     const inv = h.economy.store.verifyInvariants();
@@ -1318,21 +1331,35 @@ test('8. Düello ve Transfer bildirimleri: Discord mention+buton, Google alıcı
     assert.deepEqual(expMsg.edits[expMsg.edits.length - 1].components, []);
     assert.ok(sseEvents.some((e) => e.event === 'duel.update' && e.data.duelId === dExpire.duel.duelId && e.data.status === 'expired'));
 
-    // D) Alıcı moladaysa veya bakiyesi yetersizse kabul anında nazik hata dönmeli
+    // D) Alıcı iflas durumundaysa veya bakiyesi yetersizse kabul anında nazik hata dönmeli
     h.advanceMs(10_000);
-    const dBreak = await h.games.createDuel({
+    const dLowBal = await h.games.createDuel({
       challengerAcct: acctA,
       opponentAcct: acctB,
       bet: 100,
       platform: 'site',
       guild: h.guild,
     });
-    assert.equal(dBreak.ok, true);
-    await h.economy.takeBreak({ acct: acctB, hours: 1, guild: h.guild });
-    const accOnBreak = await h.games.respondDuel({ acct: acctB, duelId: dBreak.duel.duelId, action: 'accept', platform: 'site', guild: h.guild });
-    assert.equal(accOnBreak.ok, false);
-    assert.equal(accOnBreak.code, 'ON_BREAK');
-    await h.games.respondDuel({ acct: acctA, duelId: dBreak.duel.duelId, action: 'cancel', platform: 'site', guild: h.guild });
+    assert.equal(dLowBal.ok, true);
+    const bBal = h.economy.store.getAccount(acctB).balance;
+    await h.economy.adminAdjustBalance({
+      acct: acctB,
+      delta: -(bBal - 5n),
+      adminId: '9999',
+      reason: 'TEST_DRAIN_B',
+      idempotencyKey: 'duel_drain_b',
+    });
+    const accBankrupt = await h.games.respondDuel({ acct: acctB, duelId: dLowBal.duel.duelId, action: 'accept', platform: 'site', guild: h.guild });
+    assert.equal(accBankrupt.ok, false);
+    assert.equal(accBankrupt.code, 'BANKRUPT');
+    await h.economy.adminAdjustBalance({
+      acct: acctB,
+      delta: bBal - 5n,
+      adminId: '9999',
+      reason: 'TEST_RESTORE_B',
+      idempotencyKey: 'duel_restore_b',
+    });
+    await h.games.respondDuel({ acct: acctA, duelId: dLowBal.duel.duelId, action: 'cancel', platform: 'site', guild: h.guild });
 
     // E) TRANSFER BİLDİRİMİ: Discord alıcı -> komut kanalına mention'lı not + transfer.received SSE
     const beforeTrDiscord = h.sentMessages.length;

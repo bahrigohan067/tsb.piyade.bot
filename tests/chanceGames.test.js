@@ -3,14 +3,14 @@
  *
  * Doğrular:
  * 1. Math.random sıfır kod taraması + HMAC-SHA256 kanıtlanabilir adillik + hesap bağımsız eşit dağılım
- * 2. Yazı-Tura, Piyade Slot, Taç Çarkı ve Günlük Bedava Çark (günde 1, molada bile çalışır, limit dışı)
+ * 2. Yazı-Tura, Piyade Slot, Taç Çarkı ve Günlük Bedava Çark (günde 1, iflasta bile çalışır, faucet.wheel)
  * 3. Blackjack tüm kurallar (6:5, H17, 21-21 push, 17-18 kasa, ikiye katla) + zaman aşımı / yeniden başlatma kurtarma
  * 4. Taç Roketi sunucu saati (gecikme telafisi YOK!), otomatik çekme, gizli sızıntı yok + kurtarma
  * 5. Mayın 4x4 çarpan formülü, ilk açılış öncesi çekme engeli, yeniden başlatmada 0-kare iade / >=1-kare çekme
  * 6. Haftalık Piyango (20 bilet sınırı, kayıp limiti, rollover, 60/20/5 + %15 kasa, gizlilik Anonim, kanıt)
  * 7. Düello (iki platformdan kabul, tek sefer kilit, %5 komisyon, 10 dk iade, günlük/çift net sınırı, tekrar logu)
- * 8. Sorumlu oyun zorlaması (limit, mola, rol kapısı, yeni üye 100 Pi, %25 cüzdan, 6 sn bekleme, 45 dk hatırlatma,
- *    3 tekrar sınırı, platform bütünlüğü) + eco:verify 0 hata
+ * 8. İflas kuralı, bahis = cüzdan, isteğe bağlı kendi limiti, rol kapısı, 2 sn teknik bekleme, platform bütünlüğü
+ *    + eco:verify 0 hata
  * 9. /sans, /ekonomi durum, REST API, SSE (lottery/duel/game), capabilities (economy-games),
  *    TR/EN, sanal para altbilgisi ve Piyade AI yatırım tavsiyesi reddi
  */
@@ -64,7 +64,7 @@ function createGamesHarness({ startMs = Date.UTC(2026, 5, 3, 12, 0, 0), ecoOverr
   const customEcoCfg = {
     ...economyConfig,
     ...ecoOverrides,
-    RESPONSIBLE: { ...economyConfig.RESPONSIBLE, ...(ecoOverrides.RESPONSIBLE || {}) },
+    GAME_LIMITS: { ...economyConfig.GAME_LIMITS, ...(ecoOverrides.GAME_LIMITS || {}) },
   };
 
   const membersCache = new Collection();
@@ -305,10 +305,10 @@ test('1. Math.random sıfır kod taraması, HMAC-SHA256 kanıt doğrulama ve ki�
 });
 
 // =========================================================================
-// 2. YAZI-TURA, SLOT, ÇARK & GÜNLÜK BEDAVA ÇARK (MOLADA ÇALIŞIR, LİMİT DIŞI)
+// 2. YAZI-TURA, SLOT, ÇARK & GÜNLÜK BEDAVA ÇARK (İFLASTA BİLE ÇALIŞIR, LİMİT DIŞI)
 // =========================================================================
 
-test('2. Yazı-Tura, Piyade Slot, Taç Çarkı ve Günlük Bedava Çark (günde 1, molada bile çalışır, faucet.wheel)', async () => {
+test('2. Yazı-Tura, Piyade Slot, Taç Çarkı ve Günlük Bedava Çark (günde 1, iflasta bile çalışır, faucet.wheel)', async () => {
   const h = createGamesHarness();
   try {
     const m1 = h.addMember({ id: '30001', displayName: 'Efe' });
@@ -328,33 +328,39 @@ test('2. Yazı-Tura, Piyade Slot, Taç Çarkı ve Günlük Bedava Çark (günde 
     assert.equal(cf.ok, true);
     assert.equal(h.games.getRoundProof(cf.roundId).verification.valid, true);
 
-    // 6 sn bekleme süresi zorlaması
+    // 2 sn teknik bekleme süresi zorlaması
     const tooSoon = await h.games.startGame({ acct, gameId: 'slot', bet: 100, member: m1, guild: h.guild });
     assert.equal(tooSoon.ok, false);
     assert.equal(tooSoon.code, 'COOLDOWN');
 
-    h.advanceMs(7000);
+    h.advanceMs(3000);
     const sl = await h.games.startGame({ acct, gameId: 'slot', bet: 100, member: m1, guild: h.guild });
     assert.equal(sl.ok, true);
     assert.equal(h.games.getRoundProof(sl.roundId).verification.valid, true);
 
-    h.advanceMs(7000);
+    h.advanceMs(3000);
     const wh = await h.games.startGame({ acct, gameId: 'cark', bet: 100, member: m1, guild: h.guild });
     assert.equal(wh.ok, true);
     assert.equal(h.games.getRoundProof(wh.roundId).verification.valid, true);
 
-    // Kullanıcı 24 saat MOLA alıyor -> bahisli oyun ENGELLENİR ama GÜNLÜK BEDAVA ÇARK ÇALIŞIR!
-    const brk = await h.economy.takeBreak({ acct, hours: 24, member: m1, guild: h.guild });
-    assert.equal(brk.ok, true);
+    // Cüzdan 5 Pi'ye (iflas) düşürülür -> bahisli oyun BANKRUPT ile engellenir ama GÜNLÜK BEDAVA ÇARK ÇALIŞIR!
+    const curBal = h.economy.store.getAccount(acct).balance;
+    await h.economy.adminAdjustBalance({
+      acct,
+      delta: -(curBal - 5n),
+      adminId: '9999',
+      reason: 'TEST_BANKRUPT',
+      idempotencyKey: 't2_bankrupt',
+    });
 
-    h.advanceMs(7000);
-    const blockedPaid = await h.games.startGame({ acct, gameId: 'cark', bet: 100, member: m1, guild: h.guild });
+    h.advanceMs(3000);
+    const blockedPaid = await h.games.startGame({ acct, gameId: 'cark', bet: 10, member: m1, guild: h.guild });
     assert.equal(blockedPaid.ok, false);
-    assert.equal(blockedPaid.code, 'ON_BREAK');
+    assert.equal(blockedPaid.code, 'BANKRUPT');
 
     const lossBefore = h.economy.getLossStatus(acct).netLossToday;
     const free1 = await h.games.spinFreeWheel({ acct, member: m1, guild: h.guild });
-    assert.equal(free1.ok, true, 'Bedava günlük çark moladayken bile çalışmalı');
+    assert.equal(free1.ok, true, 'Bedava günlük çark iflas durumunda kurtarma olarak çalışmalı');
     const freeAmt = Number(free1.amount);
     assert.ok(freeAmt >= 50 && freeAmt <= 500, `Bedava ödül 50-500 arası olmalı (${freeAmt})`);
     assert.equal(h.games.getRoundProof(free1.roundId).verification.valid, true);
@@ -746,14 +752,14 @@ test('7. Düello: iki platformdan kabul, tek sefer kilit, %5 komisyon, 10 dk iad
 });
 
 // =========================================================================
-// 8. SORUMLU OYUN ZORLAMASI, 3 TEKRAR SINIRI, PLATFORM BÜTÜNLÜĞÜ & ECO:VERIFY
+// 8. ROL KAPISI, PARASI KADAR BAHİS, İSTEĞE BAĞLI LİMİT, PLATFORM BÜTÜNLÜĞÜ & ECO:VERIFY
 // =========================================================================
 
-test('8. Sorumlu oyun sınırları (limit, rol kapısı, yeni üye 100 Pi, %25 cüzdan, 45 dk hatırlatma, 3 tekrar sınırı, platform)', async () => {
+test('8. Rol kapısı, yeni üye parası kadar bahis, cüzdan tavanı (eski %25 yok), tekrar butonu kalıcı ve platform bütünlüğü', async () => {
   const h = createGamesHarness({
     ecoOverrides: {
-      RESPONSIBLE: {
-        ...economyConfig.RESPONSIBLE,
+      GAME_LIMITS: {
+        ...economyConfig.GAME_LIMITS,
         GAMES_REQUIRE_ROLE_ID: '999888777666555444',
       },
     },
@@ -771,60 +777,54 @@ test('8. Sorumlu oyun sınırları (limit, rol kapısı, yeni üye 100 Pi, %25 c
     assert.equal(roleBlocked.ok, false);
     assert.equal(roleBlocked.code, 'ROLE_REQUIRED');
 
-    // B) Yeni üye (1 saatlik) -> 100 Pi üstü bahis engelli!
+    // B) Yeni üye (1 saatlik) -> eski 100 Pi bahis sınırı KALDIRILDI; 150 Pi bahis geçer!
     const newUser = h.addMember({
       id: '30031',
       displayName: 'Yeni',
       extraRoles: ['999888777666555444'],
       approvedAt: h.getNow() - 3600 * 1000,
     });
-    const newHigh = await h.games.startGame({
+    const newBigBet = await h.games.startGame({
       acct: formatDiscordAcct(newUser.id),
       gameId: 'yazitura',
       bet: 150,
       member: newUser,
       guild: h.guild,
     });
-    assert.equal(newHigh.ok, false);
-    assert.equal(newHigh.code, 'NEW_MEMBER_MAX_BET');
+    assert.equal(newBigBet.ok, true);
 
-    // C) Normal üye: cüzdanın %25'i sınırı (5000 * 25% = 1250 -> 1300 red!), 3 tekrar sınırı, 45 dk hatırlatma & platform kilidi
+    // C) Normal üye: eski %25 cüzdan tavanı YOK (5000 cüzdandan 1300 Pi geçer!), yalnız bakiye aşımı INSUFFICIENT_FUNDS
     const player = h.addMember({ id: '30032', displayName: 'Kerem', extraRoles: ['999888777666555444'] });
     const acct = formatDiscordAcct(player.id);
 
-    const tooHigh = await h.games.startGame({ acct, gameId: 'yazitura', bet: 1300, member: player, guild: h.guild });
-    assert.equal(tooHigh.ok, false);
-    assert.equal(tooHigh.code, 'BET_TOO_HIGH');
+    const overBalance = await h.games.startGame({ acct, gameId: 'yazitura', bet: 9999, member: player, guild: h.guild });
+    assert.equal(overBalance.ok, false);
+    assert.equal(overBalance.code, 'INSUFFICIENT_FUNDS');
 
     const tooLow = await h.games.startGame({ acct, gameId: 'yazitura', bet: 5, member: player, guild: h.guild });
     assert.equal(tooLow.ok, false);
     assert.equal(tooLow.code, 'BET_TOO_LOW');
 
-    // 3 ardışık tur -> 3. turda replayAllowed === false ve Tekrar Oyna butonu KALKAR!
+    const bigAllowed = await h.games.startGame({ acct, gameId: 'yazitura', bet: 1300, member: player, guild: h.guild });
+    assert.equal(bigAllowed.ok, true);
+
+    // Ardışık turlarda Tekrar Oyna düğmesi kaldırılmaz (3 tekrar kısıtı yok) ve oturum hatırlatması yok
+    h.advanceMs(3000);
     const r1 = await h.games.startGame({ acct, gameId: 'yazitura', bet: 20, member: player, guild: h.guild });
-    assert.equal(r1.replay.replayAllowed, true);
-    h.advanceMs(7000);
+    assert.equal(r1.ok, true);
+    h.advanceMs(3000);
     const r2 = await h.games.startGame({ acct, gameId: 'yazitura', bet: 20, member: player, guild: h.guild });
-    assert.equal(r2.replay.replayAllowed, true);
-    h.advanceMs(7000);
+    assert.equal(r2.ok, true);
+    h.advanceMs(3000);
     const r3 = await h.games.startGame({ acct, gameId: 'yazitura', bet: 20, member: player, guild: h.guild });
-    assert.equal(r3.replay.replayAllowed, false, '3 ardışık turdan sonra Tekrar Oyna önerilmemeli');
+    assert.equal(r3.ok, true);
+    assert.equal(r3.sessionReminder, undefined);
 
     const card3 = buildInstantGameResultPayload({ userId: player.id, gameId: 'yazitura', res: r3, lang: 'tr' });
-    assert.equal(card3.components.length, 0, '3. ardışık turda Tekrar Oyna düğmesi kalkmalı');
-
-    // 45 dk kesintisiz oturum hatırlatması (aralarda < 10 dk boşlukla 46 dk ilerle)
-    for (let step = 0; step < 6; step += 1) {
-      h.advanceMs(8 * 60 * 1000);
-      const rs = await h.games.startGame({ acct, gameId: 'yazitura', bet: 10, member: player, guild: h.guild });
-      if (rs.sessionReminder) {
-        assert.ok(rs.sessionMinutes >= 45);
-        break;
-      }
-    }
+    assert.equal(card3.components.length, 1, 'Tekrar Oyna düğmesi 3+ ardışık turda da kalmalı');
 
     // Platform bütünlüğü: Discord'da Mayın aç -> Siteden hamle dene -> WRONG_PLATFORM!
-    h.advanceMs(7000);
+    h.advanceMs(3000);
     const mn = await h.games.startGame({ acct, gameId: 'mayin', bet: 50, platform: 'discord', member: player, guild: h.guild });
     assert.equal(mn.ok, true);
     const crossSite = await h.games.performSessionAction({
@@ -886,9 +886,10 @@ test('9. /sans, /ekonomi durum, REST API, SSE olayları, capabilities (economy-g
     });
     await sansCommand.execute(infoAny, { games: h.games, skipAnimations: true });
     assert.equal(infoAny.replies[0].payload.flags, MessageFlags.Ephemeral);
-    assert.match(infoAny.replies[0].payload.embeds[0].data.footer.text, /Sanal oyun parası; gerçek değeri yoktur\. 🔞 Sorumlu oyna\./);
+    assert.match(infoAny.replies[0].payload.embeds[0].data.footer.text, /Sanal oyun parasıdır; gerçek değeri yoktur\./);
+    assert.equal(infoAny.replies[0].payload.embeds[0].data.footer.text.includes('🔞'), false);
 
-    // "hepsi" anahtar sözcüğü cüzdanın %25'ine (1250 Pi) kırpılır ve çalışır!
+    // "hepsi" anahtar sözcüğü cüzdanın tamamını (5000 Pi) bahis yapar!
     const playAll = makeMockInteraction({
       user: usr.user,
       member: usr,
@@ -898,7 +899,8 @@ test('9. /sans, /ekonomi durum, REST API, SSE olayları, capabilities (economy-g
       options: { bahis: 'hepsi', taraf: 'yazi' },
     });
     await sansCommand.execute(playAll, { games: h.games, skipAnimations: true });
-    assert.match(playAll.replies[0].payload.embeds[0].data.footer.text, /Sanal oyun parası; gerçek değeri yoktur\. 🔞 Sorumlu oyna\./);
+    assert.match(playAll.replies[0].payload.embeds[0].data.footer.text, /Sanal oyun parasıdır; gerçek değeri yoktur\./);
+    assert.equal(playAll.replies[0].payload.embeds[0].data.footer.text.includes('🔞'), false);
 
     // EN dil kontrolü
     const infoEn = makeMockInteraction({
@@ -1000,25 +1002,25 @@ test('9. /sans, /ekonomi durum, REST API, SSE olayları, capabilities (economy-g
     });
     assert.equal(fwRes.status, 200);
 
-    // POST /api/economy/lottery/tickets (yeni hesap <24 sa: 2 bilet=200 Pi -> 403 NEW_MEMBER_MAX_BET, 1 bilet=100 Pi -> 201!)
-    const lotNewCap = await httpRequest(port, {
-      method: 'POST',
-      reqPath: '/api/economy/lottery/tickets',
-      headers: { ...siteHeaders, 'Idempotency-Key': 'api_lot_cap' },
-      body: { count: 2 },
-    });
-    assert.equal(lotNewCap.status, 403);
-    assert.equal(lotNewCap.json.code, 'NEW_MEMBER_MAX_BET');
-
+    // POST /api/economy/lottery/tickets (yeni hesap bahis kısıtı kalktı -> 2 bilet=200 Pi -> 201!)
     const lotRes = await httpRequest(port, {
       method: 'POST',
       reqPath: '/api/economy/lottery/tickets',
       headers: { ...siteHeaders, 'Idempotency-Key': 'api_lot_1' },
-      body: { count: 1 },
+      body: { count: 2 },
     });
     assert.equal(lotRes.status, 201);
 
-    // POST /api/economy/duels (site -> discord)
+    // POST /api/economy/duels (site -> discord; usr önceki hepsi turunda kaybetmiş olabilir -> bakiye garantile)
+    if (h.economy.store.getAccount(formatDiscordAcct(usr.id)).balance < 50n) {
+      await h.economy.adminAdjustBalance({
+        acct: formatDiscordAcct(usr.id),
+        delta: 1000,
+        adminId: dev.id,
+        reason: 'TEST_REFILL',
+        idempotencyKey: 't9_usr_refill',
+      });
+    }
     h.advanceMs(7000);
     const duelRes = await httpRequest(port, {
       method: 'POST',

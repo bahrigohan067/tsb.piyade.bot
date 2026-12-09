@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 
 const gamesConfig = require('../config/games.economy.config');
+const economyConfig = require('../config/economy.config');
 const rules = require('../src/economy/games/rules');
 
 const TWO_POW_52 = 4503599627370496;
@@ -514,6 +515,166 @@ function simulateScratch(rng, totalRounds = 3_000_000) {
   };
 }
 
+/**
+ * Ödeme tavanının (ECONOMY.MAX_PAYOUT_PER_ROUND = 5.000.000 Pi) normal ve büyük bahislerde
+ * RTP üzerindeki sapmasını ortak rastgele sayılarla (sıfır varyanslı fark) ölçer.
+ *
+ * Hedef: Normal bahislerde (100, 1.000, 5.000 Pi) tüm oyunlarda sapma TAM %0.000 olmalıdır.
+ */
+function simulatePayoutCapImpact(
+  rng,
+  {
+    rounds = 250_000,
+    payoutCap = economyConfig.MAX_PAYOUT_PER_ROUND || gamesConfig.GENERAL.MAX_PAYOUT_PER_ROUND || 5_000_000,
+    bets = [100, 1_000, 5_000, 25_000, 100_000, 500_000, 1_000_000, 3_000_000],
+  } = {}
+) {
+  const slotCfg = gamesConfig.GAMES.slot;
+  const slotStrip = [];
+  for (const sym of slotCfg.SYMBOLS) {
+    for (let k = 0; k < sym.weight; k += 1) slotStrip.push(sym);
+  }
+  const wheelCfg = gamesConfig.GAMES.cark;
+  const wheelStrip = [];
+  for (const sl of wheelCfg.SLICES) {
+    for (let k = 0; k < sl.weight; k += 1) wheelStrip.push(sl.mult);
+  }
+  const coinCfg = gamesConfig.GAMES.yazitura;
+  const coinThreshold = coinCfg.WIN_PCT / 100;
+  const rocketCfg = gamesConfig.GAMES.roket;
+  const rocketEdge = rocketCfg.HOUSE_EDGE_PCT / 100;
+  const minesCfg = gamesConfig.GAMES.mayin;
+  const minesMult56 = rules.computeMinesMultiplier(6, 5, minesCfg); // 5 mayın / 6 kare (~25.25x)
+
+  const initBucket = () => ({ uncappedSum: 0, cappedSum: 0, capHits: 0 });
+  const games = {
+    slot: new Map(bets.map((b) => [b, initBucket()])),
+    cark: new Map(bets.map((b) => [b, initBucket()])),
+    roket10x: new Map(bets.map((b) => [b, initBucket()])),
+    roket100x: new Map(bets.map((b) => [b, initBucket()])),
+    mayin5m6p: new Map(bets.map((b) => [b, initBucket()])),
+    yazitura: new Map(bets.map((b) => [b, initBucket()])),
+  };
+
+  for (let i = 0; i < rounds; i += 1) {
+    // 1. Slot (maks 250x)
+    const sa = slotStrip[rng.nextInt(slotStrip.length)];
+    const sb = slotStrip[rng.nextInt(slotStrip.length)];
+    const sc = slotStrip[rng.nextInt(slotStrip.length)];
+    let sMult = 0;
+    if (sa === sb && sb === sc) sMult = sa.tripleMult;
+    else if (sa === sb || sa === sc) sMult = sa.pairMult;
+    else if (sb === sc) sMult = sb.pairMult;
+
+    // 2. Çark (maks 25x)
+    const wMult = wheelStrip[rng.nextInt(wheelStrip.length)];
+
+    // 3. Roket (hedef 10x ve 100x — sunucu efektif tavan kırpmasıyla)
+    const rRoll = rng.nextFloat01();
+    const rRaw = Math.floor((100 * (1 - rocketEdge)) / Math.max(1e-12, 1 - rRoll)) / 100;
+    const crash = Math.min(rocketCfg.MAX_MULT, Math.max(1.0, rRaw));
+
+    // 4. Mayın (5 mayın / 6 güvenli kare hedefi)
+    let mSurvived = true;
+    let mRemTotal = minesCfg.GRID_SIZE;
+    const mRemMines = 5;
+    for (let k = 0; k < 6; k += 1) {
+      if (rng.nextInt(mRemTotal) < mRemMines) {
+        mSurvived = false;
+        break;
+      }
+      mRemTotal -= 1;
+    }
+
+    // 5. Yazı-Tura (2x)
+    const cWin = rng.nextFloat01() < coinThreshold;
+
+    for (const bet of bets) {
+      // Slot
+      const sbkt = games.slot.get(bet);
+      const sRaw = Math.floor(bet * sMult);
+      const sCap = sRaw > payoutCap ? payoutCap : sRaw;
+      sbkt.uncappedSum += sRaw;
+      sbkt.cappedSum += sCap;
+      if (sRaw > payoutCap) sbkt.capHits += 1;
+
+      // Çark
+      const wbkt = games.cark.get(bet);
+      const wRaw = Math.floor(bet * wMult);
+      const wCap = wRaw > payoutCap ? payoutCap : wRaw;
+      wbkt.uncappedSum += wRaw;
+      wbkt.cappedSum += wCap;
+      if (wRaw > payoutCap) wbkt.capHits += 1;
+
+      // Roket 10x ve 100x (hedef çarpan sunucu tarafından efektif tavana kırpılır)
+      const capMult = Math.floor((payoutCap / bet) * 100) / 100;
+      for (const [key, target] of [
+        ['roket10x', 10.0],
+        ['roket100x', 100.0],
+      ]) {
+        const rbkt = games[key].get(bet);
+        const uPay = crash >= target ? Math.floor(bet * target) : 0;
+        const effTarget = Math.min(target, capMult);
+        let cPay = 0;
+        if (effTarget >= 1.0 && crash >= effTarget) {
+          cPay = Math.min(payoutCap, Math.floor(bet * effTarget));
+        }
+        rbkt.uncappedSum += uPay;
+        rbkt.cappedSum += cPay;
+        if (effTarget < target && uPay > 0) rbkt.capHits += 1;
+      }
+
+      // Mayın 5m/6p
+      const mbkt = games.mayin5m6p.get(bet);
+      const mRaw = mSurvived ? Math.floor(bet * minesMult56) : 0;
+      const mCap = mRaw > payoutCap ? payoutCap : mRaw;
+      mbkt.uncappedSum += mRaw;
+      mbkt.cappedSum += mCap;
+      if (mRaw > payoutCap) mbkt.capHits += 1;
+
+      // Yazı-Tura
+      const cbkt = games.yazitura.get(bet);
+      const cRaw = cWin ? Math.floor(bet * coinCfg.PAYOUT) : 0;
+      const cCap = cRaw > payoutCap ? payoutCap : cRaw;
+      cbkt.uncappedSum += cRaw;
+      cbkt.cappedSum += cCap;
+      if (cRaw > payoutCap) cbkt.capHits += 1;
+    }
+  }
+
+  const rows = {};
+  for (const [gameKey, map] of Object.entries(games)) {
+    rows[gameKey] = bets.map((bet) => {
+      const b = map.get(bet);
+      const staked = bet * rounds;
+      const uncappedRtpPct = Number(((b.uncappedSum / staked) * 100).toFixed(3));
+      const cappedRtpPct = Number(((b.cappedSum / staked) * 100).toFixed(3));
+      const deltaPct = Number((cappedRtpPct - uncappedRtpPct).toFixed(3));
+      return {
+        bet,
+        uncappedRtpPct,
+        cappedRtpPct,
+        deltaPct,
+        capHits: b.capHits,
+      };
+    });
+  }
+
+  // Normal bahislerde (<= 5.000 Pi) hiçbir oyunda tavan sapması OLMAMALI!
+  const normalBetsZeroImpact = Object.values(rows).every((list) =>
+    list.filter((r) => r.bet <= 5_000).every((r) => r.deltaPct === 0 && r.capHits === 0)
+  );
+
+  return {
+    payoutCap,
+    rounds,
+    bets,
+    rows,
+    normalBetsZeroImpact,
+    ok: normalBetsZeroImpact,
+  };
+}
+
 function runAllGamesMonteCarlo({
   verbose = true,
   scale = 1,
@@ -527,8 +688,9 @@ function runAllGamesMonteCarlo({
   const mayin = simulateMines(rng, Math.round(500_000 * scale), 3, 3);
   const cark = simulateWheel(rng, Math.round(1_000_000 * scale));
   const kazikazan = simulateScratch(rng, Math.round(3_000_000 * scale));
+  const payoutCapImpact = simulatePayoutCapImpact(rng, { rounds: Math.round(250_000 * scale) });
 
-  const results = { yazitura, slot, blackjack, roket2x, roket5x, mayin, cark, kazikazan };
+  const results = { yazitura, slot, blackjack, roket2x, roket5x, mayin, cark, kazikazan, payoutCapImpact };
   const ok = Object.values(results).every((r) => r.ok);
 
   if (verbose) {
@@ -543,6 +705,12 @@ function runAllGamesMonteCarlo({
     console.log(`• Kazı Kazan  (${kazikazan.rounds.toLocaleString('tr-TR')} bilet): Analitik RTP=%${kazikazan.exactRtpPct} (hedef %91±0.3) | MC RTP=%${kazikazan.rtpPct} (SE=±%${kazikazan.sePct}) | <=50x fark=%${kazikazan.nonJpDiffPct} | Ödeme=%${kazikazan.anyWinPct} | >=Fiyat=%${kazikazan.gtePricePct} | Kâr=%${kazikazan.profitPct} | 1000x=${kazikazan.jackpotHits} ${kazikazan.ok ? '✅' : '❌'}`);
     for (const pp of kazikazan.perPrice) {
       console.log(`    ↳ ${String(pp.price).padStart(3)} Pi (${pp.rounds.toLocaleString('tr-TR')} bilet): Analitik=%${pp.exactRtpPct} | MC=%${pp.rtpPct} | Ödeme=%${pp.anyWinPct} | >=Fiyat=%${pp.gtePricePct} | Kâr=%${pp.profitPct} | Tavan=${pp.capHits}`);
+    }
+    console.log('-------------------------------------------------------------------');
+    console.log(`🛡️ Ödeme Tavanı (${payoutCapImpact.payoutCap.toLocaleString('tr-TR')} Pi) RTP Sapması (${payoutCapImpact.rounds.toLocaleString('tr-TR')} tur, normal bahis etkisi 0: ${payoutCapImpact.normalBetsZeroImpact ? '✅' : '❌'}):`);
+    for (const [gKey, list] of Object.entries(payoutCapImpact.rows)) {
+      const cells = list.map((r) => `${r.bet.toLocaleString('tr-TR')}:${r.deltaPct >= 0 ? '+' : ''}${r.deltaPct}%`).join(' | ');
+      console.log(`  • ${gKey.padEnd(10)}: ${cells}`);
     }
     console.log('===================================================================');
   }
@@ -564,4 +732,5 @@ module.exports = {
   simulateMines,
   simulateWheel,
   simulateScratch,
+  simulatePayoutCapImpact,
 };
