@@ -97,17 +97,22 @@ module.exports = {
   NOTICE_CHANNEL_ID: (process.env.ECONOMY_NOTICE_CHANNEL_ID || '1559316204030533722').trim(),
   TRANSFER_CHANNEL_NOTICE: true,
 
-  // Sorumlu oyun altyapısı (3. parça şans oyunları bu sınırları doğrudan zorlar)
-  RESPONSIBLE: {
-    DEFAULT_DAILY_LOSS_LIMIT: 10000,    // Varsayılan günlük oyun net kayıp sınırı
-    MIN_DAILY_LOSS_LIMIT: 100,          // Üyenin koyabileceği en düşük günlük kayıp sınırı
-    MAX_DAILY_LOSS_LIMIT: 1_000_000,    // Üyenin koyabileceği en yüksek günlük kayıp sınırı
-    LIMIT_INCREASE_DELAY_HOURS: 24,     // Limit artırmada zorunlu bekleme (azaltma anında geçerlidir)
-    BREAK_OPTIONS_HOURS: [1, 24, 168, 720], // Mola seçenekleri: 1 sa, 24 sa, 7 gün, 30 gün
-    SESSION_REMINDER_MIN: 45,           // Kesintisiz oyun oturumunda nazik hatırlatma süresi (dk)
-    SESSION_GAP_MIN: 10,                // İki oyun arası bu süreden kısaysa aynı oturum sayılır (dk)
+  // Ekonomiyi koruyan tur başı en yüksek ödeme tavanı (oyun kısıtı değil, arz koruması)
+  MAX_PAYOUT_PER_ROUND: Math.max(
+    100_000,
+    Math.floor(Number(process.env.ECONOMY_MAX_PAYOUT_PER_ROUND) || 5_000_000)
+  ),
+
+  // İsteğe bağlı kullanıcı kendi limiti (varsayılan KAPALI / null; üye isterse /pi limit ile koyar ve anında kaldırır)
+  SELF_LIMIT_ENABLED: process.env.ECONOMY_SELF_LIMIT_ENABLED !== 'false',
+
+  // Oyun uygunluğu ve isteğe bağlı kullanıcı limiti ayarları
+  GAME_LIMITS: {
+    GENERAL_MIN_BET: 10,                // Genel iflas eşiği (cüzdan < 10 Pi ise genel iflas)
+    MIN_SELF_LIMIT: 100,                // Üyenin isteğe bağlı koyabileceği en düşük günlük kayıp limiti
+    MAX_SELF_LIMIT: 100_000_000,        // Üyenin isteğe bağlı koyabileceği en yüksek günlük kayıp limiti
+    LIMIT_INCREASE_DELAY_HOURS: 0,      // Gecikme yok: koyma, değiştirme ve kaldırma anında geçerlidir
     GAMES_REQUIRE_ROLE_ID: (process.env.ECONOMY_GAMES_REQUIRE_ROLE_ID || '').trim() || null, // Doluysa şans oyunları yalnızca bu role açıktır
-    NEW_MEMBER_MAX_BET: 100,            // Yeni üyeler için oyun başına en yüksek bahis
   },
 
   // Liderlik tablosu ayarları (yalnızca net servet; kumar kazancı sıralaması YOK)
