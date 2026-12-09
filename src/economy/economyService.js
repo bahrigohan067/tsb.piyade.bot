@@ -8,9 +8,9 @@
  * - Yardım paketi (net servet < 200 -> 500 Pi, 24 sa bekleme)
  * - Transfer (alt/üst/günlük/çift net sınırı, %5 / min 1 Pi aşağı yuvarlanan ücret, şüpheli izleme)
  * - Kâr/zarar muhasebesi (Bugün / 7 Gün / Toplam; transferler hariç)
- * - Sorumlu oyun arayüzü (canPlayGames, recordGameResult, getLossStatus, limit, mola)
+ * - Oyun uygunluk ve iflas kapısı (canPlayGames, recordGameResult, getLossStatus, isteğe bağlı kendi limiti)
  * - Liderlik tablosu (yalnızca net servet, haftalık/aylık, gizlilik, yetkili ödül hariçliği)
- * - Yönetici (Developer) işlemleri (dondur/aç, ±1M düzeltme, mola sıfırlama, yedek, durum, rapor)
+ * - Yönetici (Developer) işlemleri (dondur/aç, ±1M düzeltme, yedek, durum, rapor)
  * - Hesap silme (bakiye yakımı + kişisel veri silimi + defter anonimleştirme)
  *
  * KONSOL GİZLİLİĞİ: Konsola hiçbir kullanıcı kimliği veya tutar yazılmaz; yalnızca kimliksiz sayaçlar.
@@ -39,12 +39,11 @@ const {
 } = require('./time');
 const { getAccountPnlReport, serializePnlWindow } = require('./pnl');
 const {
+  formatBankruptMessage,
   getLossStatus,
-  updateDailyLossLimit,
-  startResponsibleBreak,
+  updateSelfLimit,
   evaluateCanPlayGames,
-  trackGameSession,
-  serializeResponsibleStatus,
+  serializeSelfLimitStatus,
 } = require('./responsible');
 const { getRandomFact, getFactsCount } = require('./facts');
 
@@ -286,6 +285,12 @@ class EconomyService {
         `⚠️ **Pi_COİN Ekonomi Yazma Kilidi Etkin:** Açılışta defter değişmez tutarsızlığı tespit edildi (\`${boot.writeLockReason || 'UNKNOWN'}\`). Okuma uçları çalışmaya devam ediyor; yazma işlemleri koruma için durduruldu.`
       );
     } else {
+      if (boot.migration?.ran) {
+        await this._sendStaffLog(
+          guild,
+          `🔄 **Pi_COİN Veri Geçişi (v3):** ${boot.migration.migratedAccounts} hesap temizlendi (açılan eski kilit: ${boot.migration.unlockedActiveCount}, silinen varsayılan limit: ${boot.migration.clearedDefaultLimits}, korunan kişisel limit: ${boot.migration.preservedCustomLimits}, yedek: \`${boot.migration.backupFile}\`).`
+        );
+      }
       // Açılışta günlük yedek ve 12 aylık sıkıştırma denetimi
       try {
         this.store.createDailyBackup({ force: false });
@@ -1055,7 +1060,7 @@ class EconomyService {
   }
 
   /**
-   * Salt okunur bakiye, net servet, kâr/zarar, seri, limit/mola ve gizlilik özeti.
+   * Salt okunur bakiye, net servet, kâr/zarar, seri, iflas durumu, isteğe bağlı kendi limiti ve gizlilik özeti.
    * Uygun olmayan veya dondurulmuş hesaplar bile kendi bakiyesini okuyabilir.
    */
   async getBalanceSummary({ acct, member = null, guild = null, autoOpenIfEligible = true, now = this.now() }) {
@@ -1141,7 +1146,9 @@ class EconomyService {
 
     const claimedToday = account?.daily?.lastClaimDay === today;
     const nextDailyAt = claimedToday ? getNextIstanbulMidnightMs(now, this.config.TIMEZONE) : now;
-    const responsible = serializeResponsibleStatus(account, { now, config: this.config });
+    const generalMinBet = BigInt(this.config.GAME_LIMITS?.GENERAL_MIN_BET || 10);
+    const bankrupt = wallet < generalMinBet;
+    const selfLimit = serializeSelfLimitStatus(account, { now, config: this.config });
     const serializedWeek = serializePnlWindow(pnlReport.week7);
 
     return {
@@ -1155,6 +1162,9 @@ class EconomyService {
       netWorth: toAmountString(netWorth),
       equityStartOfDay: toAmountString(equityStartOfDay),
       equityNow: toAmountString(netWorth),
+      bankrupt,
+      minBet: toAmountString(generalMinBet),
+      selfLimit,
       pnl: {
         day: pnlReport.day,
         today: serializePnlWindow(pnlReport.today),
@@ -1170,15 +1180,17 @@ class EconomyService {
         lastClaimDay: account?.daily?.lastClaimDay || null,
         nextDailyAt,
       },
-      responsible,
       privacyHidden: account ? Boolean(account.privacyHidden) : Boolean(this.config.LEADERBOARD.OPT_OUT_DEFAULT),
     };
   }
 
   /**
-   * 3. parça oyunlarının doğrudan çağıracağı uygunluk/limit/mola kapısı.
+   * Şans oyunlarının doğrudan çağıracağı uygunluk / iflas / isteğe bağlı kendi limiti kapısı.
    */
-  async canPlayGames(acct, { member = null, guild = null, betAmount = null, now = this.now() } = {}) {
+  async canPlayGames(
+    acct,
+    { member = null, guild = null, betAmount = null, minBet = null, now = this.now() } = {}
+  ) {
     this.init();
     const elig = await this.checkEligibility(acct, { member, guild });
     if (!elig.eligible) {
@@ -1193,13 +1205,12 @@ class EconomyService {
       });
     }
 
-    const isNew = this.isNewMemberAccount(elig.parsed.acct, { member: elig.member, now });
     return evaluateCanPlayGames({
       account,
       eligibility: elig,
       member: elig.member,
       betAmount,
-      isNewMember: isNew,
+      minBet,
       writeLocked: this.store.writeLocked,
       now,
       config: this.config,
@@ -1207,14 +1218,15 @@ class EconomyService {
   }
 
   /**
-   * 3. parça oyunlarının çağıracağı oyun sonucu kayıt fonksiyonu:
-   * Bahsi düşer, varsa kazancı yazar, günlük net kayıp sayacını ve oturum hatırlatmasını günceller.
+   * Şans oyunlarının çağıracağı oyun sonucu kayıt fonksiyonu:
+   * Bahsi düşer, varsa kazancı yazar (MAX_PAYOUT_PER_ROUND tavanıyla) ve günlük net kayıp sayacını günceller.
    */
   async recordGameResult(
     acct,
     {
       betAmount,
       winAmount = 0n,
+      minBet = null,
       gameCode = 'GAME',
       member = null,
       guild = null,
@@ -1233,14 +1245,23 @@ class EconomyService {
     }
 
     const parsedBet = parseAmount(betAmount, { allowZero: false, allowNegative: false });
-    const parsedWin = parseAmount(winAmount, { allowZero: true, allowNegative: false });
-    if (parsedBet === null || parsedWin === null) {
+    const parsedWinRaw = parseAmount(winAmount, { allowZero: true, allowNegative: false });
+    if (parsedBet === null || parsedWinRaw === null) {
       return { ok: false, code: 'INVALID_AMOUNT', error: 'Geçersiz bahis veya kazanç tutarı.' };
     }
 
-    const gate = await this.canPlayGames(acct, { member, guild, betAmount: parsedBet, now });
+    const payoutCap = BigInt(this.config.MAX_PAYOUT_PER_ROUND || 5_000_000);
+    const parsedWin = parsedWinRaw > payoutCap ? payoutCap : parsedWinRaw;
+
+    const gate = await this.canPlayGames(acct, { member, guild, betAmount: parsedBet, minBet, now });
     if (!gate.ok) {
-      return { ok: false, code: gate.reason, error: 'Şans oyunu şu an oynanamıyor.', detail: gate };
+      const errMsg =
+        gate.reason === 'BANKRUPT'
+          ? formatBankruptMessage(gate.minBet || this.config.GAME_LIMITS?.GENERAL_MIN_BET || 10, 'tr')
+          : gate.reason === 'SELF_LIMIT_REACHED'
+            ? 'Kendi koyduğun günlük kayıp limitin doldu.'
+            : 'Şans oyunu şu an oynanamıyor.';
+      return { ok: false, code: gate.reason, error: errMsg, detail: gate };
     }
 
     const parsed = parseAcct(acct);
@@ -1251,14 +1272,36 @@ class EconomyService {
       }
 
       const account = this.store.getAccount(parsed.acct);
-      if (!account || account.balance < parsedBet) {
-        return { ok: false, code: 'INSUFFICIENT_FUNDS', error: 'Yetersiz bakiye.' };
+      const effectiveMin =
+        minBet !== null && minBet !== undefined
+          ? BigInt(minBet)
+          : BigInt(this.config.GAME_LIMITS?.GENERAL_MIN_BET || 10);
+      if (!account || account.balance < effectiveMin) {
+        return {
+          ok: false,
+          code: 'BANKRUPT',
+          error: formatBankruptMessage(effectiveMin, 'tr'),
+          minBet: toAmountString(effectiveMin),
+          balance: toAmountString(account?.balance || 0n),
+        };
+      }
+      if (account.balance < parsedBet) {
+        return {
+          ok: false,
+          code: 'INSUFFICIENT_FUNDS',
+          error: 'Yetersiz bakiye.',
+          balance: toAmountString(account.balance),
+        };
       }
 
-      // Yeniden kapı kontrolü (kilit içinde yarışa karşı)
+      // Yeniden kendi limit kontrolü (kilit içinde yarışa karşı)
       const lossBefore = getLossStatus(account, { now, config: this.config });
       if (lossBefore.limitReached) {
-        return { ok: false, code: 'LOSS_LIMIT_REACHED', error: 'Günlük oyun kayıp limitine ulaşıldı.' };
+        return {
+          ok: false,
+          code: 'SELF_LIMIT_REACHED',
+          error: 'Kendi koyduğun günlük kayıp limitin doldu.',
+        };
       }
 
       const txId = `gm_${crypto.randomBytes(8).toString('hex')}`;
@@ -1292,7 +1335,6 @@ class EconomyService {
 
       await this.store.appendLedger(batch);
 
-      const sessionInfo = trackGameSession(account, { now, config: this.config });
       const lossAfter = getLossStatus(account, { now, config: this.config });
       this.store.markDirty();
 
@@ -1301,14 +1343,15 @@ class EconomyService {
         txId,
         betAmount: toAmountString(parsedBet),
         winAmount: toAmountString(parsedWin),
+        payoutCapApplied: parsedWinRaw > payoutCap,
         netDelta: toAmountString(parsedWin - parsedBet),
         balance: toAmountString(account.balance),
-        sessionReminder: sessionInfo.sessionReminder,
-        sessionMinutes: sessionInfo.sessionMinutes,
         lossStatus: {
-          dailyLossLimit: toAmountString(lossAfter.dailyLossLimit),
+          selfLimitAmount:
+            lossAfter.selfLimitAmount !== null ? toAmountString(lossAfter.selfLimitAmount) : null,
           netLossToday: toAmountString(lossAfter.netLossToday),
-          remainingLossBudget: toAmountString(lossAfter.remainingLossBudget),
+          remainingLossBudget:
+            lossAfter.remainingLossBudget !== null ? toAmountString(lossAfter.remainingLossBudget) : null,
           limitReached: lossAfter.limitReached,
         },
       };
@@ -1332,10 +1375,12 @@ class EconomyService {
 
   /**
    * Ayar güncelleme (/pi limit, /pi gizlilik ve POST /api/economy/settings).
+   * İsteğe bağlı kendi limiti koyma/kaldırma gecikmesiz (anında) çalışır.
    */
   async updateSettings({
     acct,
     limit = undefined,
+    removeLimit = false,
     resetLimit = false,
     privacyHidden = undefined,
     member = null,
@@ -1366,11 +1411,12 @@ class EconomyService {
 
       const { account } = await this._ensureAccountLocked(elig.parsed, { member: elig.member, now });
       let limitOutcome = null;
+      const shouldRemove = Boolean(removeLimit || resetLimit || limit === null);
 
-      if (resetLimit || (limit !== undefined && limit !== null)) {
-        limitOutcome = updateDailyLossLimit(account, {
+      if (shouldRemove || limit !== undefined) {
+        limitOutcome = updateSelfLimit(account, {
           rawLimit: limit,
-          resetToDefault: Boolean(resetLimit),
+          removeLimit: shouldRemove,
           now,
           config: this.config,
         });
@@ -1388,52 +1434,7 @@ class EconomyService {
         acct: elig.parsed.acct,
         privacyHidden: Boolean(account.privacyHidden),
         limitMode: limitOutcome?.mode || null,
-        responsible: serializeResponsibleStatus(account, { now, config: this.config }),
-      };
-
-      if (idempotencyKey) {
-        this.store.saveIdempotentResult(idempotencyKey, result);
-      }
-
-      return result;
-    });
-  }
-
-  /**
-   * Geri alınamaz şans oyunları molası (/pi mola ve POST /api/economy/break).
-   */
-  async takeBreak({ acct, hours, member = null, guild = null, idempotencyKey = null, now = this.now() }) {
-    this.init();
-    if (this.store.writeLocked) {
-      return { ok: false, code: 'ECONOMY_WRITE_LOCKED', error: 'Ekonomi geçici olarak yalnızca okuma kipindedir.' };
-    }
-
-    if (idempotencyKey) {
-      const cached = this.store.getIdempotentResult(idempotencyKey);
-      if (cached) return { ...cached, idempotent: true };
-    }
-
-    const elig = await this.checkEligibility(acct, { member, guild });
-    if (!elig.eligible) {
-      return { ok: false, code: elig.code, error: 'Hesap mola için uygun değil.', reason: elig.reason };
-    }
-
-    return this.store.withAccountLock(elig.parsed.acct, async () => {
-      if (idempotencyKey) {
-        const cached = this.store.getIdempotentResult(idempotencyKey);
-        if (cached) return { ...cached, idempotent: true };
-      }
-
-      const { account } = await this._ensureAccountLocked(elig.parsed, { member: elig.member, now });
-      const res = startResponsibleBreak(account, { hours, now, config: this.config });
-      if (!res.ok) return res;
-
-      this.store.markDirty();
-      const result = {
-        ok: true,
-        acct: elig.parsed.acct,
-        hours: res.hours,
-        breakUntil: res.breakUntil,
+        selfLimit: serializeSelfLimitStatus(account, { now, config: this.config }),
       };
 
       if (idempotencyKey) {
@@ -1847,58 +1848,6 @@ class EconomyService {
   }
 
   /**
-   * Acil/hata durumunda Developer tarafından mola sıfırlama (deftere 'admin.break.reset' + audit yazar).
-   */
-  async adminResetBreak({ acct, adminId, reason, guild = null, now = this.now() }) {
-    this.init();
-    if (this.store.writeLocked) {
-      return { ok: false, code: 'ECONOMY_WRITE_LOCKED', error: 'Ekonomi geçici olarak yalnızca okuma kipindedir.' };
-    }
-
-    const parsed = parseAcct(acct);
-    if (!parsed) {
-      return { ok: false, code: 'VALIDATION_ERROR', error: 'Geçersiz hesap kimliği.' };
-    }
-
-    return this.store.withAccountLock(parsed.acct, async () => {
-      const account = this.store.getAccount(parsed.acct);
-      if (!account) {
-        return { ok: false, code: 'VALIDATION_ERROR', error: 'Hesap bulunamadı.' };
-      }
-
-      const [entry] = await this.store.appendLedger({
-        ts: now,
-        type: 'admin.break.reset',
-        from: parsed.acct,
-        to: parsed.acct,
-        amount: 0n,
-        meta: { reasonCode: 'ADMIN_BREAK_RESET' },
-      });
-
-      account.responsible.breakUntil = null;
-      account.updatedAt = now;
-      this.store.markDirty();
-      this.store.snapshot(true);
-
-      this.store.appendAudit({
-        actorId: adminId,
-        action: 'admin.break.reset',
-        targetAcct: parsed.acct,
-        amount: 0n,
-        reasonCode: String(reason || 'ERROR_RECOVERY').slice(0, 64),
-        ts: now,
-      });
-
-      await this._sendStaffLog(
-        guild,
-        `🔓 **Pi_COİN Mola Sıfırlama (Acil/Hata):** Hesap \`${parsed.acct}\` | Developer: \`${adminId}\` | Defter #\`${entry.seq}\``
-      );
-
-      return { ok: true, seq: entry.seq, acct: parsed.acct };
-    });
-  }
-
-  /**
    * /ekonomi durum için kimliksiz sistem sağlık ve arz özetini döndürür.
    */
   getAdminStatus({ now = this.now() } = {}) {
@@ -1958,6 +1907,8 @@ class EconomyService {
       warnings,
       lastVerifyResult: this.store.lastVerifyResult,
       factsCount: getFactsCount(),
+      selfLimitEnabled: this.config.SELF_LIMIT_ENABLED !== false,
+      maxPayoutPerRound: toAmountString(this.config.MAX_PAYOUT_PER_ROUND || 5_000_000),
     };
   }
 

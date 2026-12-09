@@ -113,8 +113,8 @@ function mapLedgerEntryToHistoryMeta(entry, targetAcct, signedAmount = 0n) {
     type = 'admin_adjust';
     category = signedAmount >= 0n ? 'odul' : 'ucret';
     refKind = 'none';
-  } else if (rawType === 'admin.break.reset') {
-    type = 'admin_break_reset';
+  } else if (rawType.startsWith('admin.')) {
+    type = 'admin_event';
     category = 'odul';
   } else if (rawType === 'account.delete.burn') {
     type = 'account_delete';

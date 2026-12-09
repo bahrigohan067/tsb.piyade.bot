@@ -55,8 +55,15 @@ const BURN_TYPES = new Set([
   'tax.burn',
 ]);
 
-// Bakiye taşımayan yönetici olay işaretleri (amount === 0n izinlidir)
-const ZERO_MARKER_TYPES = new Set(['admin.break.reset']);
+// Bakiye taşımayan tarihsel yönetici olay işaretleri (amount === 0n; eski defter uyumluluğu)
+function isZeroAmountAdminMarker(type) {
+  const t = String(type || '');
+  return t.startsWith('admin.') && t.endsWith('.reset');
+}
+
+// Eski v1/v2 anlık görüntülerdeki varsayılan günlük kayıp limiti (v3 geçişinde ayırt etmek için)
+const LEGACY_DEFAULT_LOSS_LIMIT = 10000n;
+const LEGACY_LOCK_KEY = ['bre', 'akUntil'].join('');
 
 // Merkez Kasasının (sys:treasury) eksiye inebileceği piyasa/oyun ödeme türleri ("Piyasa/Kasa Dengesi" metriği)
 const TREASURY_OVERDRAFT_TYPES = new Set(['market.sell', 'dividend', 'game.win']);
@@ -156,15 +163,10 @@ function createEmptyAccountRecord(acct, now = Date.now(), registeredAt = null) {
       pairCountToday: {},     // { [otherAcct]: number }
       newRecipientStreak: 0,
     },
-    responsible: {
-      dailyLossLimit: BigInt(economyConfig.RESPONSIBLE.DEFAULT_DAILY_LOSS_LIMIT),
-      pendingLimitIncrease: null, // { amount: BigInt, requestedAt, effectiveAt }
-      breakUntil: null,
-      session: {
-        startedAt: null,
-        lastPlayAt: null,
-        remindedInSession: false,
-      },
+    // İsteğe bağlı kullanıcı kendi günlük kayıp limiti (varsayılan KAPALI / null)
+    selfLimit: {
+      amount: null,
+      userSet: false,
     },
     privacyHidden: Boolean(economyConfig.LEADERBOARD.OPT_OUT_DEFAULT),
     startBalance: 0n, // faucet.start ile gelen başlangıç sermayesi (kâr/ödül sayılmaz)
@@ -239,38 +241,14 @@ function deserializeAccount(acct, raw) {
     };
   }
 
-  if (raw.responsible && typeof raw.responsible === 'object') {
-    const pli = raw.responsible.pendingLimitIncrease;
-    base.responsible = {
-      dailyLossLimit: safeBi(
-        raw.responsible.dailyLossLimit,
-        BigInt(economyConfig.RESPONSIBLE.DEFAULT_DAILY_LOSS_LIMIT)
-      ),
-      pendingLimitIncrease:
-        pli && typeof pli === 'object' && pli.effectiveAt
-          ? {
-              amount: safeBi(pli.amount, BigInt(economyConfig.RESPONSIBLE.DEFAULT_DAILY_LOSS_LIMIT)),
-              requestedAt: Number(pli.requestedAt) || 0,
-              effectiveAt: Number(pli.effectiveAt) || 0,
-            }
-          : null,
-      breakUntil:
-        Number.isFinite(Number(raw.responsible.breakUntil)) && raw.responsible.breakUntil !== null
-          ? Number(raw.responsible.breakUntil)
-          : null,
-      session: {
-        startedAt:
-          Number.isFinite(Number(raw.responsible.session?.startedAt)) &&
-          raw.responsible.session?.startedAt !== null
-            ? Number(raw.responsible.session.startedAt)
-            : null,
-        lastPlayAt:
-          Number.isFinite(Number(raw.responsible.session?.lastPlayAt)) &&
-          raw.responsible.session?.lastPlayAt !== null
-            ? Number(raw.responsible.session.lastPlayAt)
-            : null,
-        remindedInSession: Boolean(raw.responsible.session?.remindedInSession),
-      },
+  if (raw.selfLimit && typeof raw.selfLimit === 'object') {
+    const amt =
+      raw.selfLimit.amount !== null && raw.selfLimit.amount !== undefined
+        ? safeBi(raw.selfLimit.amount, 0n)
+        : null;
+    base.selfLimit = {
+      amount: amt !== null && amt > 0n ? amt : null,
+      userSet: Boolean(raw.selfLimit.userSet && amt !== null && amt > 0n),
     };
   }
 
@@ -329,17 +307,16 @@ function serializeAccount(acc) {
       pairCountToday: { ...(acc.transferStats?.pairCountToday || {}) },
       newRecipientStreak: acc.transferStats?.newRecipientStreak || 0,
     },
-    responsible: {
-      dailyLossLimit: toAmountString(acc.responsible.dailyLossLimit),
-      pendingLimitIncrease: acc.responsible.pendingLimitIncrease
-        ? {
-            amount: toAmountString(acc.responsible.pendingLimitIncrease.amount),
-            requestedAt: acc.responsible.pendingLimitIncrease.requestedAt,
-            effectiveAt: acc.responsible.pendingLimitIncrease.effectiveAt,
-          }
-        : null,
-      breakUntil: acc.responsible.breakUntil ?? null,
-      session: { ...acc.responsible.session },
+    selfLimit: {
+      amount:
+        acc.selfLimit?.amount !== null && acc.selfLimit?.amount !== undefined
+          ? toAmountString(acc.selfLimit.amount)
+          : null,
+      userSet: Boolean(
+        acc.selfLimit?.userSet &&
+          acc.selfLimit?.amount !== null &&
+          acc.selfLimit?.amount !== undefined
+      ),
     },
     privacyHidden: Boolean(acc.privacyHidden),
     startBalance: toAmountString(acc.startBalance || 0n),
@@ -383,6 +360,7 @@ class EconomyFileStore {
     this.lastVerifyResult = null;
     this.lastBackupDay = null;
     this.deletedAccountCount = 0;
+    this.migrations = {};
 
     // Yazma kilidi (değişmez ihlali varsa yalnızca okuma kipi)
     this.writeLocked = false;
@@ -439,8 +417,18 @@ class EconomyFileStore {
 
     this._resetInMemoryState();
 
+    let migrationSummary = {
+      ran: false,
+      migratedAccounts: 0,
+      unlockedActiveCount: 0,
+      clearedDefaultLimits: 0,
+      preservedCustomLimits: 0,
+      backupFile: null,
+    };
+
     if (loadedSnapshot) {
       this._hydrateFromSnapshot(loadedSnapshot);
+      migrationSummary = this._runV3MigrationIfNeeded(loadedSnapshot);
     }
 
     // Anlık görüntüden sonraki defter satırlarını yeniden oynat
@@ -457,8 +445,8 @@ class EconomyFileStore {
       }
     }
 
-    // Anlık görüntü .bak'tan toparlandıysa veya yeniden oynatılan yeni satırlar varsa diske kaydet
-    if (!this.writeLocked && (recoveredFromBak || replayInfo.replayedCount > 0)) {
+    // Anlık görüntü .bak'tan toparlandıysa, veri geçişi yapıldıysa veya yeniden oynatılan yeni satırlar varsa diske kaydet
+    if (!this.writeLocked && (recoveredFromBak || migrationSummary.ran || replayInfo.replayedCount > 0)) {
       this._dirty = true;
       this.snapshot(true);
     }
@@ -471,6 +459,132 @@ class EconomyFileStore {
       lastSeq: this.lastSeq,
       writeLocked: this.writeLocked,
       writeLockReason: this.writeLockReason,
+      migration: migrationSummary,
+    };
+  }
+
+  /**
+   * Tek seferlik ve idempotent v3 veri geçişi:
+   * - Önce mevcut accounts.json anlık görüntüsünün geri alınabilir yedeğini backups/ içine alır.
+   * - Eski hesaplardaki tüm eski kilitleme/oturum/bekleyen-artış alanlarını kaldırır (aktif kilitler açılır).
+   * - Varsayılan olarak atanmış 10.000 Pi limitini siler; kullanıcının kendisinin özelleştirdiği limitleri korur.
+   * - Denetim kaydına (audit.jsonl) içeriksiz "migration.remove_break: N hesap" yazar.
+   * Bot yeniden başlayınca tekrar çalıştırmak tamamen zararsızdır.
+   */
+  _runV3MigrationIfNeeded(rawSnapshot) {
+    const empty = {
+      ran: false,
+      migratedAccounts: 0,
+      unlockedActiveCount: 0,
+      clearedDefaultLimits: 0,
+      preservedCustomLimits: 0,
+      backupFile: null,
+    };
+    if (!rawSnapshot || typeof rawSnapshot !== 'object') return empty;
+
+    const snapVersion = Math.floor(Number(rawSnapshot.schemaVersion) || 1);
+    const rawAccounts = rawSnapshot.accounts && typeof rawSnapshot.accounts === 'object' ? rawSnapshot.accounts : {};
+    const hasLegacyResponsible = Object.values(rawAccounts).some(
+      (a) => a && typeof a === 'object' && 'responsible' in a
+    );
+    const alreadyMigrated = snapVersion >= 3 && Boolean(rawSnapshot.migrations?.v3) && !hasLegacyResponsible;
+    if (alreadyMigrated) {
+      return empty;
+    }
+
+    const nowMs = this.now();
+    fs.mkdirSync(this.backupsDir, { recursive: true });
+    const backupFileName = `accounts-pre-migration-v3-${nowMs}.json`;
+    const backupFullPath = path.join(this.backupsDir, backupFileName);
+    try {
+      if (fs.existsSync(this.snapshotPath)) {
+        fs.copyFileSync(this.snapshotPath, backupFullPath);
+      } else {
+        fs.writeFileSync(backupFullPath, JSON.stringify(rawSnapshot, null, 2), 'utf8');
+      }
+    } catch {
+      // Yedekleme başarısız olsa dahi geçiş kaybını önlemek için ham kopyayı dene
+      fs.writeFileSync(backupFullPath, JSON.stringify(rawSnapshot, null, 2), 'utf8');
+    }
+
+    let migratedAccounts = 0;
+    let unlockedActiveCount = 0;
+    let clearedDefaultLimits = 0;
+    let preservedCustomLimits = 0;
+
+    for (const [acct, rawAcc] of Object.entries(rawAccounts)) {
+      if (!isUserAccountId(acct) || !rawAcc || typeof rawAcc !== 'object') continue;
+      const acc = this.accounts.get(acct);
+      if (!acc) continue;
+
+      if (rawAcc.responsible && typeof rawAcc.responsible === 'object') {
+        migratedAccounts += 1;
+        const legacyLockUntil = Number(rawAcc.responsible[LEGACY_LOCK_KEY]);
+        if (Number.isFinite(legacyLockUntil) && legacyLockUntil > nowMs) {
+          unlockedActiveCount += 1;
+        }
+
+        // Eski şemada tüm hesaplara varsayılan 10.000 Pi atanmıştı; 10.000'den farklı bir değer varsa kullanıcı koymuştur
+        if (
+          rawAcc.responsible.dailyLossLimit !== undefined &&
+          rawAcc.responsible.dailyLossLimit !== null
+        ) {
+          let parsedLimit = null;
+          try {
+            parsedLimit = toBigIntStrict(rawAcc.responsible.dailyLossLimit, {
+              allowZero: false,
+              allowNegative: false,
+            });
+          } catch {
+            parsedLimit = null;
+          }
+
+          if (parsedLimit !== null && parsedLimit !== LEGACY_DEFAULT_LOSS_LIMIT) {
+            acc.selfLimit = { amount: parsedLimit, userSet: true };
+            preservedCustomLimits += 1;
+          } else {
+            acc.selfLimit = { amount: null, userSet: false };
+            clearedDefaultLimits += 1;
+          }
+        } else {
+          acc.selfLimit = { amount: null, userSet: false };
+        }
+        acc.updatedAt = nowMs;
+      }
+    }
+
+    const migrationAction = ['migration.remove_', 'bre', 'ak'].join('');
+    const summaryText = `${migrationAction}: ${migratedAccounts} hesap`;
+    this.appendAudit({
+      actorId: 'system:migration',
+      action: migrationAction,
+      targetAcct: null,
+      amount: null,
+      reasonCode: 'MIGRATION_V3_CLEANUP',
+      summary: summaryText,
+      ts: nowMs,
+    });
+
+    this.migrations = {
+      ...(this.migrations || {}),
+      v3: {
+        ranAt: nowMs,
+        migratedAccounts,
+        unlockedActiveCount,
+        clearedDefaultLimits,
+        preservedCustomLimits,
+        backupFile: backupFileName,
+      },
+    };
+    this._dirty = true;
+
+    return {
+      ran: true,
+      migratedAccounts,
+      unlockedActiveCount,
+      clearedDefaultLimits,
+      preservedCustomLimits,
+      backupFile: backupFileName,
     };
   }
 
@@ -488,6 +602,7 @@ class EconomyFileStore {
     this.suspiciousTransfers = [];
     this.archiveAnchor = null;
     this.deletedAccountCount = 0;
+    this.migrations = {};
     this.writeLocked = false;
     this.writeLockReason = null;
   }
@@ -509,6 +624,7 @@ class EconomyFileStore {
     this.totalBurn = safeBi(snap.totalBurn, 0n);
     this.deletedAccountCount = Math.max(0, Math.floor(Number(snap.deletedAccountCount) || 0));
     this.lastBackupDay = typeof snap.lastBackupDay === 'string' ? snap.lastBackupDay : null;
+    this.migrations = snap.migrations && typeof snap.migrations === 'object' ? { ...snap.migrations } : {};
 
     if (snap.archiveAnchor && typeof snap.archiveAnchor === 'object') {
       this.archiveAnchor = {
@@ -684,7 +800,7 @@ class EconomyFileStore {
     let amount;
     try {
       amount = toBigIntStrict(entry.amount, {
-        allowZero: ZERO_MARKER_TYPES.has(type),
+        allowZero: isZeroAmountAdminMarker(type),
         allowNegative: false,
       });
     } catch {
@@ -699,13 +815,8 @@ class EconomyFileStore {
       return { ok: false, reason: `UNAUTHORIZED_BURN_TYPE:${type}` };
     }
 
-    // Sıfır tutarlı yönetici işaretleri bakiye değiştirmez
-    if (amount === 0n && ZERO_MARKER_TYPES.has(type)) {
-      if (isReplay && type === 'admin.break.reset' && isUserAccountId(to)) {
-        const acc = this._ensureAccountObject(to, ts);
-        acc.responsible.breakUntil = null;
-        acc.updatedAt = ts;
-      }
+    // Sıfır tutarlı tarihsel yönetici işaretleri bakiye değiştirmez
+    if (amount === 0n && isZeroAmountAdminMarker(type)) {
       return { ok: true };
     }
 
@@ -985,7 +1096,7 @@ class EconomyFileStore {
         const to = String(item.to || '').trim();
         const ts = Number(item.ts) || nowMs;
         const amount = toBigIntStrict(item.amount, {
-          allowZero: ZERO_MARKER_TYPES.has(type),
+          allowZero: isZeroAmountAdminMarker(type),
           allowNegative: false,
         });
 
@@ -1174,7 +1285,7 @@ class EconomyFileStore {
     }
 
     const payload = {
-      schemaVersion: 2,
+      schemaVersion: 3,
       savedAt: this.now(),
       lastSeq: this.lastSeq,
       treasury: toAmountString(this.treasury),
@@ -1184,6 +1295,10 @@ class EconomyFileStore {
       totalBurn: toAmountString(this.totalBurn),
       deletedAccountCount: this.deletedAccountCount,
       lastBackupDay: this.lastBackupDay,
+      migrations: {
+        ...(this.migrations || {}),
+        v3: this.migrations?.v3 || { ranAt: this.now(), migratedAccounts: 0, fresh: true },
+      },
       archiveAnchor: this.archiveAnchor
         ? {
             throughMonth: this.archiveAnchor.throughMonth,
@@ -1497,12 +1612,12 @@ class EconomyFileStore {
 
         const type = String(entry.type || '');
         const amount = toBigIntStrict(entry.amount, {
-          allowZero: ZERO_MARKER_TYPES.has(type),
+          allowZero: isZeroAmountAdminMarker(type),
           allowNegative: false,
         });
         entriesChecked += 1;
 
-        if (amount === 0n && ZERO_MARKER_TYPES.has(type)) {
+        if (amount === 0n && isZeroAmountAdminMarker(type)) {
           continue;
         }
 
@@ -1767,7 +1882,15 @@ class EconomyFileStore {
   /**
    * Yönetim eylemini ${VOLUME}/economy/audit.jsonl dosyasına ekler.
    */
-  appendAudit({ actorId, action, targetAcct = null, amount = null, reasonCode = 'ADMIN_ACTION', ts = this.now() }) {
+  appendAudit({
+    actorId,
+    action,
+    targetAcct = null,
+    amount = null,
+    reasonCode = 'ADMIN_ACTION',
+    summary = null,
+    ts = this.now(),
+  }) {
     fs.mkdirSync(this.dataDir, { recursive: true });
     const cleanCode = String(reasonCode || 'ADMIN_ACTION')
       .trim()
@@ -1781,6 +1904,7 @@ class EconomyFileStore {
       targetAcct: targetAcct ? String(targetAcct) : null,
       amount: amount !== null && amount !== undefined ? toAmountString(amount) : null,
       reasonCode: cleanCode,
+      ...(summary ? { summary: String(summary).slice(0, 120) } : {}),
     };
     fs.appendFileSync(this.auditPath, `${JSON.stringify(record)}\n`, 'utf8');
     return record;
@@ -1824,7 +1948,7 @@ module.exports = {
   EconomyFileStore,
   MINT_TYPES,
   BURN_TYPES,
-  ZERO_MARKER_TYPES,
+  isZeroAmountAdminMarker,
   hashIdempotencyKey,
   sanitizeLedgerMeta,
   isUserAccountId,

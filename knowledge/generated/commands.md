@@ -3,7 +3,7 @@ title: Discord Slash Komutları
 tags: komut, slash, profilim, aktivitem, oyun, dil, kayit, temizle, commands, profile, activity, game, language
 lang: tr,en
 audience: public
-updated: 2026-12-08
+updated: 2026-12-09
 ---
 ## Discord Slash Komutları (TR)
 Sunucuda aktif olan slash komutları şunlardır:
@@ -18,7 +18,7 @@ Sunucuda aktif olan slash komutları şunlardır:
 - `/kayit-paneli` *(Yetki: Yönetici)*: Kayıt kanalında mevcut kayıt panelini günceller veya yoksa yeni panel gönderir. — Seçenekler: `kanal`
 - `/kayit-sifirla` *(Yetki: Developer ve Community Official)*: Seçilen kişinin kaydını ve rollerini sıfırlar, Roblox hesabını bot hafızasından siler. — Seçenekler: `kisi`
 - `/oyun` *(Yetki: Herkes (özellikle mobil oyuncular))*: Mobilde oynuyorsan oyun aktiflik rolünü al 📱🎮
-- `/pi` *(Yetki: Kayıtlı üyeler)*: Pi_COİN sanal ekonomi cüzdanı ve komutları — Seçenekler: `bakiye`, `gunluk`, `yardim`, `gonder`, `siralama`, `gecmis`, `limit`, `mola`, `gizlilik`, `bilgi`, `yardim-menu`
+- `/pi` *(Yetki: Kayıtlı üyeler)*: Pi_COİN sanal ekonomi cüzdanı ve komutları — Seçenekler: `bakiye`, `gunluk`, `yardim`, `gonder`, `siralama`, `gecmis`, `gizlilik`, `bilgi`, `yardim-menu`, `limit`
 - `/profilim` *(Yetki: Kayıtlı herkes)*: Oynadığın oyunları ve kullanıcı adlarını herkese göster 🎮
 - `/renk_paneli_kur` *(Yetki: Yönetici)*: İsim Rengi Seçim panelini belirlenen kanala kurar. — Seçenekler: `kanal`
 - `/rols` *(Yetki: Kurucu ve Developer)*: Tüm rolleri hiyerarşik sırayla etiketler ve listeler. (Kurucu & Developer)
@@ -42,7 +42,7 @@ Active slash commands on the server:
 - `/kayit-paneli` *(Permission: Administrator)*: Kayıt kanalında mevcut kayıt panelini günceller veya yoksa yeni panel gönderir. — Options: `kanal`
 - `/kayit-sifirla` *(Permission: Developer & Community Official)*: Resets user registration, wipes Roblox data, removes roles, and grants unregistered role. — Options: `kisi`
 - `/game` *(Permission: Everyone (especially mobile players))*: Playing on mobile? Get your game activity role 📱🎮
-- `/pi` *(Permission: Registered members)*: Pi_COİN virtual economy wallet and commands — Options: `balance`, `daily`, `help-package`, `send`, `leaderboard`, `history`, `limit`, `break`, `privacy`, `info`, `help`
+- `/pi` *(Permission: Registered members)*: Pi_COİN virtual economy wallet and commands — Options: `balance`, `daily`, `help-package`, `send`, `leaderboard`, `history`, `privacy`, `info`, `help`, `limit`
 - `/profile` *(Permission: Registered members)*: Show the games you play and your usernames to everyone 🎮
 - `/renk_paneli_kur` *(Permission: Administrator)*: İsim Rengi Seçim panelini belirlenen kanala kurar. — Options: `kanal`
 - `/rols` *(Permission: Founder & Developer)*: Tüm rolleri hiyerarşik sırayla etiketler ve listeler. (Kurucu & Developer)

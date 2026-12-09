@@ -1,13 +1,12 @@
 /**
- * Pi_COİN 8 Şans Oyunu Discord Arayüz ve Buton Yöneticisi (src/economy/games/ui.js)
+ * Pi_COİN 9 Şans Oyunu Discord Arayüz ve Buton Yöneticisi (src/economy/games/ui.js)
  *
- * - Her oyun mesajının altbilgisi ZORUNLU olarak kapalı devre sanal para + sorumlu oyun uyarısı taşır:
- *   TR: "Sanal oyun parası; gerçek değeri yoktur. 🔞 Sorumlu oyna."
- *   EN: "Virtual game currency; no real-world value. 🔞 Play responsibly."
+ * - Her oyun mesajının altbilgisi ZORUNLU olarak kapalı devre sanal para uyarısı taşır:
+ *   TR: "Sanal oyun parasıdır; gerçek değeri yoktur."
+ *   EN: "Virtual game currency; no real-world value."
  * - "Kayıp telafi", "son şans", "hepsini yatır" gibi teşvik dili KESİNLİKLE YOKTUR.
- * - "Tekrar Oyna" düğmesi aynı oyunda en fazla 3 ardışık turda gösterilir; sonrasında kalkar ve nazik hatırlatma çıkar.
  * - Herkese açık oyun mesajları 15 dk sonra otomatik temizlenir; varsayılan allowedMentions: { parse: [] }.
- * - Tüm customId'ler <= 100 karakter ve 'gam_' önekli (gam_bj:, gam_mn:, gam_rk:, gam_du:, gam_re:, gam_brk:, gam_rslv:).
+ * - Tüm customId'ler <= 100 karakter ve 'gam_' önekli (gam_bj:, gam_mn:, gam_rk:, gam_kk:, gam_du:, gam_re:).
  */
 
 const {
@@ -23,6 +22,7 @@ const gamesConfig = require('../../../config/games.economy.config');
 const { resolveLang } = require('../../utils/i18n');
 const { escapeEmbedText } = require('../../utils/inputSanitizer');
 const { formatPi, formatSignedPi, toBigIntStrict } = require('../money');
+const { formatBankruptMessage } = require('../responsible');
 const { formatDiscordAcct } = require('../index');
 const { COLOR_GREEN, COLOR_RED, COLOR_BLUE, COLOR_AMBER, COLOR_PURPLE } = require('../ui');
 const { gamesService: defaultGamesService } = require('./gamesService');
@@ -93,7 +93,7 @@ function shutdownGamesUiTimers() {
 }
 
 /**
- * Şans oyunu hata kodlarını sade, sorumlu oyun odaklı TR/EN metne çevirir.
+ * Şans oyunu hata kodlarını sade TR/EN metne çevirir.
  */
 function formatGameErrorMessage(res, lang = 'tr') {
   const isEn = lang === 'en';
@@ -101,48 +101,32 @@ function formatGameErrorMessage(res, lang = 'tr') {
   const footer = `\n*${getGameDisclaimer(lang)}*`;
 
   switch (code) {
-    case 'LOSS_LIMIT_REACHED':
+    case 'BANKRUPT':
+      return formatBankruptMessage(res?.minBet || gamesConfig.GENERAL.MIN_BET || 10, lang) + footer;
+    case 'SELF_LIMIT_REACHED':
       return (
         (isEn
-          ? '🛡️ You have reached your daily loss limit. Please try again tomorrow (or review settings via `/pi limit`).'
-          : '🛡️ Bugünlük limitine ulaştın. Yarın tekrar (veya `/pi limit` ile ayarla).') + footer
+          ? '🛡️ Your own daily loss limit has been reached. It resets at 00:00 (Europe/Istanbul) or you can remove it instantly with `/pi limit remove:true`.'
+          : '🛡️ Kendi koyduğun limit doldu. Yarın 00:00 (Europe/Istanbul) itibarıyla sıfırlanır veya `/pi limit kaldir:true` ile anında kaldırabilirsin.') +
+        footer
       );
-    case 'ON_BREAK': {
-      const until = Number(res?.detail?.breakUntil || res?.breakUntil || 0);
-      const tsPart = until > 0 ? ` (<t:${Math.floor(until / 1000)}:R>)` : '';
-      return (
-        (isEn
-          ? `⏸️ Your responsible gaming break is active${tsPart}. Chance games are locked until it ends.`
-          : `⏸️ Sorumlu oyun molan aktif${tsPart}. Süre dolana kadar şans oyunları kapalıdır.`) + footer
-      );
-    }
     case 'ROLE_REQUIRED':
-    case 'GAMES_ROLE_REQUIRED':
       return (
         (isEn
           ? '🔒 Chance games currently require a specific server role.'
           : '🔒 Şans oyunları şu an belirli bir sunucu rolü gerektiriyor.') + footer
       );
-    case 'NEW_MEMBER_MAX_BET':
+    case 'ACCOUNT_FROZEN':
       return (
         (isEn
-          ? `🕒 New members can bet up to \`${res?.maxBet || economyConfig.RESPONSIBLE.NEW_MEMBER_MAX_BET} Pi\` during their first ${economyConfig.NEW_MEMBER_HOURS} hours.`
-          : `🕒 Yeni üyeler ilk ${economyConfig.NEW_MEMBER_HOURS} saat boyunca en fazla \`${res?.maxBet || economyConfig.RESPONSIBLE.NEW_MEMBER_MAX_BET} Pi\` bahis yapabilir.`) +
-        footer
-      );
-    case 'BET_TOO_HIGH':
-      return (
-        (isEn
-          ? `⚠️ Bet exceeds the allowed cap (\`${res?.maxBet || '?'} Pi\` — min of game cap and 25% of your wallet).`
-          : `⚠️ Bahis üst sınırını aşıyor (\`${res?.maxBet || '?'} Pi\` — oyun sınırı ile cüzdanının %25'inden küçük olanı).`) +
-        footer
+          ? '🧊 Your Pi_COİN account is currently frozen (read-only mode).'
+          : '🧊 Pi_COİN hesabın şu an dondurulmuş durumda (yalnızca okuma açık).') + footer
       );
     case 'BET_TOO_LOW':
       return (
         (isEn
-          ? `⚠️ Bet is below the minimum (\`${res?.minBet || 10} Pi\`) or your 25% wallet cap is below 10 Pi.`
-          : `⚠️ Bahis alt sınırın (\`${res?.minBet || 10} Pi\`) altında veya cüzdanının %25'i 10 Pi'den küçük.`) +
-        footer
+          ? `⚠️ Bet is below the minimum (\`${res?.minBet || 10} Pi\`).`
+          : `⚠️ Bahis alt sınırın (\`${res?.minBet || 10} Pi\`) altında.`) + footer
       );
     case 'INSUFFICIENT_FUNDS':
       return (
@@ -187,7 +171,16 @@ function formatGameErrorMessage(res, lang = 'tr') {
 }
 
 /**
- * Sonuç kartında renkli net kazanç/kayıp satırı + bakiye + kanıt bilgisi + isteğe bağlı tekrar/mola satırı üretir.
+ * Ödeme tavanı uyarısını varsa tek satır olarak döndürür.
+ */
+function formatPayoutCapNoticeLine(notice, lang = 'tr') {
+  if (!notice) return '';
+  const text = typeof notice === 'string' ? notice : lang === 'en' ? notice.en : notice.tr;
+  return text ? `\nℹ️ *${text}*` : '';
+}
+
+/**
+ * Sonuç kartında renkli net kazanç/kayıp satırı + bakiye üretir.
  */
 function buildNetResultHeader(netDeltaStr, balanceStr, lang = 'tr') {
   const isEn = lang === 'en';
@@ -199,62 +192,28 @@ function buildNetResultHeader(netDeltaStr, balanceStr, lang = 'tr') {
 }
 
 /**
- * Tekrar Oyna (en çok 3 ardışık tur!) + 45 dk oturum hatırlatması (Mola Al düğmeli) kontrol satırı üretir.
+ * Tur sonrası Tekrar Oyna düğmesini üretir.
  */
 function buildPostRoundActionRows({
   userId,
   gameId,
   betAmount,
   extraTag = '',
-  replay = null,
-  sessionReminder = false,
   lang = 'tr',
 }) {
   const isEn = lang === 'en';
   const rows = [];
-  const row = new ActionRowBuilder();
-
-  if (replay && replay.replayAllowed && ['yazitura', 'slot', 'cark', 'blackjack', 'roket', 'mayin', 'kazikazan'].includes(gameId)) {
+  if (['yazitura', 'slot', 'cark', 'blackjack', 'roket', 'mayin', 'kazikazan'].includes(gameId)) {
     const cid = `gam_re:${userId}:${gameId}:${betAmount}:${extraTag}`.slice(0, 100);
-    row.addComponents(
+    const row = new ActionRowBuilder().addComponents(
       new ButtonBuilder()
         .setCustomId(cid)
         .setLabel(isEn ? `Play Again (${betAmount} Pi)` : `Tekrar Oyna (${betAmount} Pi)`)
         .setStyle(ButtonStyle.Secondary)
     );
+    rows.push(row);
   }
-
-  if (sessionReminder) {
-    row.addComponents(
-      new ButtonBuilder()
-        .setCustomId(`gam_brk:${userId}:1`)
-        .setLabel(isEn ? '⏸️ Take a 1h Break' : '⏸️ 1 Saat Mola Al')
-        .setStyle(ButtonStyle.Primary)
-    );
-  }
-
-  if (row.components.length > 0) rows.push(row);
   return rows;
-}
-
-function buildReminderNoticeText({ replay, sessionReminder, sessionMinutes, lang = 'tr' }) {
-  const isEn = lang === 'en';
-  const notes = [];
-  if (replay && !replay.replayAllowed) {
-    notes.push(
-      isEn
-        ? 'ℹ️ *You played 3 consecutive rounds in a row. Take a short pause before starting a new command.*'
-        : 'ℹ️ *Art arda 3 tur oynadın. Kısa bir ara verip istersen yeni komutla devam edebilirsin.*'
-    );
-  }
-  if (sessionReminder) {
-    notes.push(
-      isEn
-        ? `⏰ *Session reminder: You have been playing for ${sessionMinutes || 45} minutes. You can take a break anytime with \`/pi break\`.*`
-        : `⏰ *Oturum hatırlatması: Yaklaşık ${sessionMinutes || 45} dakikadır oynuyorsun. İstersen aşağıdaki düğmeyle veya \`/pi mola\` ile ara verebilirsin.*`
-    );
-  }
-  return notes.length > 0 ? `\n${notes.join('\n')}` : '';
 }
 
 // =========================================================================
@@ -263,6 +222,7 @@ function buildReminderNoticeText({ replay, sessionReminder, sessionMinutes, lang
 
 function buildBlackjackActivePayload({ userId, publicState, lang = 'tr' }) {
   const isEn = lang === 'en';
+  const capLine = formatPayoutCapNoticeLine(publicState.payoutCapNotice, lang);
   const embed = new EmbedBuilder()
     .setTitle(isEn ? '🃏 Blackjack — Your Turn' : '🃏 Blackjack — Sıra Sende')
     .setColor(COLOR_BLUE)
@@ -271,7 +231,7 @@ function buildBlackjackActivePayload({ userId, publicState, lang = 'tr' }) {
         `• **${isEn ? 'Your Hand' : 'Elin'}:** ${formatHand(publicState.playerHand)} (**${publicState.playerTotal}**${publicState.playerIsSoft ? (isEn ? ' soft' : ' yumuşak') : ''})`,
         `• **${isEn ? 'Dealer Shows' : 'Kasa Açık Kartı'}:** \`${publicState.dealerUpCard.r}${publicState.dealerUpCard.s}\` \`🂠\``,
         `• **${isEn ? 'Bet' : 'Bahis'}:** \`${formatPi(publicState.betAmount, lang)}\``,
-        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\``,
+        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\`` + capLine,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -315,12 +275,7 @@ function buildBlackjackResultPayload({ userId, res, lang = 'tr' }) {
 
   const o = res.outcome;
   const autoNote = o.autoReason ? `\n*(${isEn ? 'Auto-settled' : 'Otomatik çözüm'}: \`${o.autoReason}\`)*` : '';
-  const extraNote = buildReminderNoticeText({
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
-    sessionMinutes: res.sessionMinutes,
-    lang,
-  });
+  const capNote = formatPayoutCapNoticeLine(res.payoutCapNotice, lang);
 
   const embed = new EmbedBuilder()
     .setTitle(`🃏 Blackjack — ${outcomeLabels[o.result] || o.result}`)
@@ -330,7 +285,7 @@ function buildBlackjackResultPayload({ userId, res, lang = 'tr' }) {
         buildNetResultHeader(res.netDelta, res.balance, lang),
         `• **${isEn ? 'Your Hand' : 'Elin'}:** ${formatHand(o.playerHand)} (**${o.playerTotal}**)`,
         `• **${isEn ? 'Dealer' : 'Kasa'}:** ${formatHand(o.dealerHand)} (**${o.dealerTotal}**)`,
-        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + autoNote + extraNote,
+        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + autoNote + capNote,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -340,8 +295,6 @@ function buildBlackjackResultPayload({ userId, res, lang = 'tr' }) {
     userId,
     gameId: 'blackjack',
     betAmount: origBet,
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
     lang,
   });
 
@@ -351,6 +304,7 @@ function buildBlackjackResultPayload({ userId, res, lang = 'tr' }) {
 function buildMinesActivePayload({ userId, publicState, lang = 'tr' }) {
   const isEn = lang === 'en';
   const revealedSet = new Set(publicState.revealed || []);
+  const capLine = formatPayoutCapNoticeLine(publicState.payoutCapNotice, lang);
 
   const embed = new EmbedBuilder()
     .setTitle(isEn ? `💎 Mines (${publicState.mineCount} mines)` : `💎 Mayın (${publicState.mineCount} mayın)`)
@@ -359,7 +313,7 @@ function buildMinesActivePayload({ userId, publicState, lang = 'tr' }) {
       [
         `• **${isEn ? 'Bet' : 'Bahis'}:** \`${formatPi(publicState.betAmount, lang)}\` | **${isEn ? 'Safe Opened' : 'Açılan Güvenli'}:** \`${revealedSet.size}\``,
         `• **${isEn ? 'Current Multiplier' : 'Mevcut Çarpan'}:** \`${publicState.currentMultiplier.toFixed(2)}x\` (${isEn ? 'Next' : 'Sonraki'}: \`${publicState.nextMultiplier.toFixed(2)}x\`)`,
-        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\``,
+        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\`` + capLine,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -422,12 +376,7 @@ function buildMinesResultPayload({ userId, res, lang = 'tr' }) {
     gridLines.push(cells.join(' '));
   }
 
-  const extraNote = buildReminderNoticeText({
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
-    sessionMinutes: res.sessionMinutes,
-    lang,
-  });
+  const capNote = formatPayoutCapNoticeLine(res.payoutCapNotice, lang);
 
   const embed = new EmbedBuilder()
     .setTitle(
@@ -446,7 +395,7 @@ function buildMinesResultPayload({ userId, res, lang = 'tr' }) {
         '',
         gridLines.join('\n'),
         '',
-        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + extraNote,
+        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + capNote,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -456,8 +405,6 @@ function buildMinesResultPayload({ userId, res, lang = 'tr' }) {
     gameId: 'mayin',
     betAmount: res.betAmount,
     extraTag: String(o.mineCount || 3),
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
     lang,
   });
 
@@ -470,6 +417,7 @@ function buildRocketActivePayload({ userId, publicState, lang = 'tr' }) {
   const autoLine = publicState.autoCashout
     ? ` • ${isEn ? 'Auto-Cashout' : 'Oto-Çek'}: \`${publicState.autoCashout}x\``
     : '';
+  const capLine = formatPayoutCapNoticeLine(publicState.payoutCapNotice, lang);
 
   const embed = new EmbedBuilder()
     .setTitle(isEn ? `🚀 Crown Rocket — Flying! (${multStr})` : `🚀 Taç Roketi — Uçuşta! (${multStr})`)
@@ -478,7 +426,7 @@ function buildRocketActivePayload({ userId, publicState, lang = 'tr' }) {
       [
         `**${isEn ? 'Multiplier' : 'Çarpan'}:** \`${multStr}\`${autoLine}`,
         `• **${isEn ? 'Bet' : 'Bahis'}:** \`${formatPi(publicState.betAmount, lang)}\``,
-        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\``,
+        `🔐 \`${publicState.roundId}\` • SHA-256: \`${publicState.commitHash.slice(0, 16)}…\`` + capLine,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -496,12 +444,7 @@ function buildRocketActivePayload({ userId, publicState, lang = 'tr' }) {
 function buildRocketResultPayload({ userId, res, lang = 'tr' }) {
   const isEn = lang === 'en';
   const o = res.outcome;
-  const extraNote = buildReminderNoticeText({
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
-    sessionMinutes: res.sessionMinutes,
-    lang,
-  });
+  const capNote = formatPayoutCapNoticeLine(res.payoutCapNotice, lang);
 
   const embed = new EmbedBuilder()
     .setTitle(
@@ -518,7 +461,7 @@ function buildRocketResultPayload({ userId, res, lang = 'tr' }) {
       [
         buildNetResultHeader(res.netDelta, res.balance, lang),
         `• **${isEn ? 'Crash Point' : 'Patlama Noktası'}:** \`${o.crashPoint.toFixed(2)}x\`${o.autoTriggered ? (isEn ? ' *(Auto-Cashout)*' : ' *(Oto-Çek)*') : ''}`,
-        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + extraNote,
+        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + capNote,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -528,8 +471,6 @@ function buildRocketResultPayload({ userId, res, lang = 'tr' }) {
     gameId: 'roket',
     betAmount: res.betAmount,
     extraTag: o.autoCashout ? String(o.autoCashout) : '',
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
     lang,
   });
 
@@ -580,12 +521,13 @@ function startRocketDiscordLoop({ sessionId, acct, userId, target, games = defau
   if (typeof loopState.timer.unref === 'function') loopState.timer.unref();
 }
 
-function buildDuelOfferPayload({ duel, challengerName, opponentDiscordId, opponentName, lang = 'tr' }) {
+function buildDuelOfferPayload({ duel, challengerName, opponentDiscordId, opponentName, payoutCapNotice = null, lang = 'tr' }) {
   const isEn = lang === 'en';
   const expUnix = Math.floor(duel.expiresAt / 1000);
   const safeChallenger = escapeEmbedText(challengerName, 40);
   const safeOpponent = escapeEmbedText(opponentName, 40);
   const betFmt = formatPi(duel.betAmount, lang);
+  const capLine = formatPayoutCapNoticeLine(payoutCapNotice, lang);
 
   const headline = isEn
     ? `⚔️ **${safeChallenger}** challenged you to a \`${betFmt}\` duel. Expires: <t:${expUnix}:R>`
@@ -600,7 +542,7 @@ function buildDuelOfferPayload({ duel, challengerName, opponentDiscordId, oppone
           ? `**${safeChallenger}** challenged **${safeOpponent}**!`
           : `⚔️ **${safeChallenger}** sana \`${betFmt}\` düello teklif etti. Süre: <t:${expUnix}:R>`,
         `• **${isEn ? 'Bet' : 'Bahis'}:** \`${betFmt}\` (${isEn ? '50/50 fair draw' : '%50/%50 güvenli rastgele'}, %${duel.feePct} ${isEn ? 'pool fee' : 'havuz komisyonu'})`,
-        `🔐 \`${duel.duelId}\` • SHA-256: \`${duel.commitHash.slice(0, 16)}…\``,
+        `🔐 \`${duel.duelId}\` • SHA-256: \`${duel.commitHash.slice(0, 16)}…\`` + capLine,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -694,7 +636,7 @@ function buildScratchActivePayload({ userId, publicState, lang = 'tr' }) {
 }
 
 /**
- * Piyade Kazı Kazan sonuç kartı (3×3 açık sembol ızgarası + çarpan + net 🟢/🔴 + 3 tekrar sınırı).
+ * Piyade Kazı Kazan sonuç kartı (3×3 açık sembol ızgarası + çarpan + net 🟢/🔴).
  */
 function buildScratchResultPayload({ userId, res, lang = 'tr' }) {
   const isEn = lang === 'en';
@@ -718,12 +660,7 @@ function buildScratchResultPayload({ userId, res, lang = 'tr' }) {
       : `• **3'lü eşleşme yok** • **Çarpan:** \`${o.multiplier}x\` • **Ödeme:** \`0 Pi\``;
 
   const autoNote = o.autoReason ? `\n*(${isEn ? 'Auto-revealed' : 'Otomatik tamamlandı'}: \`${o.autoReason}\`)*` : '';
-  const extraNote = buildReminderNoticeText({
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
-    sessionMinutes: res.sessionMinutes,
-    lang,
-  });
+  const capNote = formatPayoutCapNoticeLine(res.payoutCapNotice, lang);
 
   const embed = new EmbedBuilder()
     .setTitle(
@@ -743,7 +680,7 @@ function buildScratchResultPayload({ userId, res, lang = 'tr' }) {
         ...gridLines,
         '',
         winText,
-        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + autoNote + extraNote,
+        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + autoNote + capNote,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -752,8 +689,6 @@ function buildScratchResultPayload({ userId, res, lang = 'tr' }) {
     userId,
     gameId: 'kazikazan',
     betAmount: res.price || res.betAmount,
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
     lang,
   });
 
@@ -770,26 +705,27 @@ function buildGameInfoEmbed(gameId = null, lang = 'tr') {
   const gCfg = clean ? gamesConfig.GAMES[clean] : null;
   const slotTheo = computeSlotTheoreticalStats();
   const wheelTheo = computeWheelTheoreticalStats();
+  const payoutCapFmt = formatPi(economyConfig.MAX_PAYOUT_PER_ROUND || 5_000_000, lang);
 
   if (!gCfg) {
     const lines = [
       isEn
-        ? '**General Rules:** Min bet `10 Pi`, max bet `min(game cap, 25% of wallet)`, `6s` cooldown between games, max `1` active round per game (`2` total), provably fair HMAC-SHA256 (`/games verify <round>`).'
-        : '**Genel Kurallar:** Alt sınır `10 Pi`, üst sınır `min(oyun sınırı, cüzdanın %25\'i)`, oyunlar arası `6 sn` bekleme, oyun başı `1` (toplam `2`) aktif tur, kanıtlanabilir adil HMAC-SHA256 (`/sans dogrula <tur>`).',
+        ? `**General Rules:** Min bet \`10 Pi\`, max bet = **your wallet balance** (\`all\`, \`half\`, \`%25\`, \`%50\`), \`2s\` cooldown, max \`1\` active round per game (\`2\` total), payout cap per round \`${payoutCapFmt}\`, provably fair HMAC-SHA256 (\`/games verify <round>\`).`
+        : `**Genel Kurallar:** Alt sınır \`10 Pi\`, üst sınır = **cüzdan bakiyen** (\`hepsi\`, \`yarisi\`, \`%25\`, \`%50\`), oyunlar arası \`2 sn\` teknik bekleme, oyun başı \`1\` (toplam \`2\`) aktif tur, tur başına ödeme tavanı \`${payoutCapFmt}\`, kanıtlanabilir adil HMAC-SHA256 (\`/sans dogrula <tur>\`).`,
       '',
-      `• 🪙 **${isEn ? 'Coin Flip' : 'Yazı-Tura'}** — Max \`25.000 Pi\` • %47.5 / 2.0x • RTP \`%95\``,
-      `• 🎰 **${isEn ? 'Piyade Slots' : 'Piyade Slot'}** — Max \`10.000 Pi\` • 3 makara, 250x max • RTP \`%${slotTheo.rtpPct}\``,
-      `• 🃏 **Blackjack** — Max \`25.000 Pi\` • 6 deste, H17, 6:5, 17–18 berabere kasa • RTP \`%94–96\``,
-      `• 🚀 **${isEn ? 'Crown Rocket' : 'Taç Roketi'}** — Max \`25.000 Pi\` • 1000x max, sunucu saati • RTP \`%95\``,
-      `• 💎 **${isEn ? 'Mines' : 'Mayın'}** — Max \`15.000 Pi\` • 4×4, 2–8 mayın • RTP \`%95\``,
-      `• 🎡 **${isEn ? 'Crown Wheel' : 'Taç Çarkı'}** — Max \`10.000 Pi\` • 25x max + günlük bedava • RTP \`%${wheelTheo.rtpPct}\``,
+      `• 🪙 **${isEn ? 'Coin Flip' : 'Yazı-Tura'}** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • %47.5 / 2.0x • RTP \`%95\``,
+      `• 🎰 **${isEn ? 'Piyade Slots' : 'Piyade Slot'}** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • 3 makara, 250x max • RTP \`%${slotTheo.rtpPct}\``,
+      `• 🃏 **Blackjack** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • 6 deste, H17, 6:5, 17–18 berabere kasa • RTP \`%94–96\``,
+      `• 🚀 **${isEn ? 'Crown Rocket' : 'Taç Roketi'}** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • 1000x max, sunucu saati • RTP \`%95\``,
+      `• 💎 **${isEn ? 'Mines' : 'Mayın'}** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • 4×4, 2–8 mayın • RTP \`%95\``,
+      `• 🎡 **${isEn ? 'Crown Wheel' : 'Taç Çarkı'}** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • 25x max + günlük bedava • RTP \`%${wheelTheo.rtpPct}\``,
       `• 🎟️ **${isEn ? 'Weekly Lottery' : 'Haftalık Piyango'}** — \`100 Pi\`/bilet, Pazar 21:00 TR • Havuz \`%85\` (%60/%20/%5)`,
-      `• ⚔️ **${isEn ? 'Duel' : 'Düello'}** — Max \`5.000 Pi\` • %50/%50, %5 komisyon • RTP \`%95\``,
+      `• ⚔️ **${isEn ? 'Duel' : 'Düello'}** — ${isEn ? 'Up to wallet' : 'Cüzdan kadar'} • %50/%50, %5 komisyon • RTP \`%95\``,
       `• 🎫 **${isEn ? 'Piyade Scratch' : 'Piyade Kazı Kazan'}** — \`25/50/100/250 Pi\` • 3×3 + Çarpan, 1000x max • RTP \`%91\``,
       '',
       isEn
-        ? '🛡️ **Responsible Gaming:** Set daily loss limits with `/pi limit` (lower instantly, raise after 24h) or take an irreversible break with `/pi break`. Expected long-term return is below 100% by design (virtual game sink).'
-        : '🛡️ **Sorumlu Oyun:** `/pi limit` ile günlük kayıp limiti koyabilir (azaltma anında, artırma 24 sa sonra), `/pi mola` ile geri alınamaz mola başlatabilirsin. İstatistiksel olarak uzun vadede ortalama dönüş %100 altındadır.',
+        ? '💸 **Bankruptcy & Optional Self-Limit:** You can bet up to your wallet balance; when your wallet runs out (bankrupt), you cannot play; daily reward (`/pi daily`), help package (`/pi help-package`), or selling your portfolio recovers you. Optionally set or instantly remove your own daily loss limit via `/pi limit`.'
+        : '💸 **İflas Kuralı ve İsteğe Bağlı Limit:** Parana kadar bahis yapabilirsin; paran bitince (iflas) oynayamazsın; günlük maaş (`/pi gunluk`), yardım paketi (`/pi yardim`) veya portföyünü satmak seni kurtarır. İstersen `/pi limit` ile kendi günlük kayıp limitini koyup anında kaldırabilirsin.',
     ];
     return new EmbedBuilder()
       .setTitle(isEn ? '🎲 Pi_COİN Chance Games Guide' : '🎲 Pi_COİN Şans Oyunları Rehberi')
@@ -805,38 +741,40 @@ function buildGameInfoEmbed(gameId = null, lang = 'tr') {
     );
     body = [
       `**${isEn ? 'Target RTP' : 'Hedef RTP'}:** \`%${gCfg.TARGET_RTP}\` (${isEn ? 'Theoretical' : 'Teorik'}: \`%${slotTheo.rtpPct}\`) • **${isEn ? 'Hit Freq' : 'İsabet'}:** \`%${slotTheo.hitFreqPct}\` (\`>=1x\`: \`%${slotTheo.winGte1FreqPct}\`)`,
-      `**${isEn ? 'Bet' : 'Bahis'}:** \`${gCfg.MIN_BET} – ${gCfg.MAX_BET} Pi\``,
+      `**${isEn ? 'Bet' : 'Bahis'}:** ${isEn ? `Min \`${gCfg.MIN_BET} Pi\`, up to wallet balance (payout cap \`${payoutCapFmt}\`)` : `En az \`${gCfg.MIN_BET} Pi\`, cüzdan bakiyen kadar (ödeme tavanı \`${payoutCapFmt}\`)`}`,
       '',
       ...payRows,
     ].join('\n');
   } else if (clean === 'blackjack') {
     body = isEn
       ? [
+          `• **Bet:** Min \`${gCfg.MIN_BET} Pi\`, up to wallet balance (payout cap \`${payoutCapFmt}\`)`,
           `• **Decks:** \`${gCfg.DECKS}\` (reshuffled provably fair per hand)`,
           `• **Dealer:** Hits on soft 17 (H17)`,
           `• **Blackjack Pays:** \`6:5\` (1.2x net / 2.2x gross); 21 vs 21 is always a Push`,
           `• **Tie Rule:** Ties at \`19, 20, 21\` push (refund); ties at \`17, 18\` go to dealer (keeps basic-strategy RTP strictly within 94–96%)`,
-          `• **Double Down:** Allowed on any first two cards (2nd bet subject to limits); No Split, No Insurance`,
+          `• **Double Down:** Allowed on first two cards if wallet covers the 2nd bet (button disabled otherwise); No Split, No Insurance`,
           `• **Timeout:** Auto-Stand after \`${gamesConfig.GENERAL.SESSION_TIMEOUT_SEC.blackjack}s\``,
         ].join('\n')
       : [
+          `• **Bahis:** En az \`${gCfg.MIN_BET} Pi\`, cüzdan bakiyen kadar (ödeme tavanı \`${payoutCapFmt}\`)`,
           `• **Deste:** \`${gCfg.DECKS}\` deste (her elde HMAC-SHA256 ile karılır)`,
           `• **Kasa Kuralı:** Yumuşak 17'de çeker (H17)`,
           `• **Blackjack Ödemesi:** \`6:5\` (1.2x net / 2.2x brüt); 21'e 21 her zaman berabere (iade)`,
           `• **Eşitlik Kuralı:** \`19, 20, 21\` berabere iade (push); \`17–18\` berabere kasa kazanır (temel strateji RTP %94–96 bandında)`,
-          `• **İkiye Katla:** Yalnızca ilk iki kartta (2. bahis de limitlere tabi); Bölme ve Sigorta YOK`,
+          `• **İkiye Katla:** İlk iki kartta cüzdanda ikinci bahis varsa açık (yoksa düğme devre dışı); Bölme ve Sigorta YOK`,
           `• **Zaman Aşımı:** \`${gamesConfig.GENERAL.SESSION_TIMEOUT_SEC.blackjack} sn\` sonra otomatik **Dur**`,
         ].join('\n');
   } else if (clean === 'cark') {
     const sliceStr = gCfg.SLICES.map((s) => `${s.emoji} \`${s.label}\` (${(s.weight / 10).toFixed(1)}%)`).join(' • ');
     body = [
-      `**RTP:** \`%${wheelTheo.rtpPct}\` • **>=1x ${isEn ? 'Win Rate' : 'Kazanç Sıklığı'}:** \`%${wheelTheo.winFreqPct}\` • **Max:** \`${gCfg.MAX_BET} Pi\``,
+      `**RTP:** \`%${wheelTheo.rtpPct}\` • **>=1x ${isEn ? 'Win Rate' : 'Kazanç Sıklığı'}:** \`%${wheelTheo.winFreqPct}\` • **${isEn ? 'Bet' : 'Bahis'}:** ${isEn ? `Min \`${gCfg.MIN_BET} Pi\`, up to wallet` : `En az \`${gCfg.MIN_BET} Pi\`, cüzdan kadar`} • **${isEn ? 'Payout Cap' : 'Ödeme Tavanı'}:** \`${payoutCapFmt}\``,
       `**${isEn ? 'Wheel Layout' : 'Çark Yerleşimi'}:** \`${gCfg.SLICE_COUNT}\` ${isEn ? 'fixed slices' : 'sabit dilim'} (\`${gCfg.LAYOUT_VERSION}\`, ${isEn ? 'no adjacent identical multipliers' : 'aynı çarpanlar komşu değil'})`,
       sliceStr,
       '',
       isEn
-        ? `🎁 **Daily Free Spin (\`/games free-wheel\`):** 1 free spin/day (50–500 Pi, 48-slice layout), no bet, not counted in loss limit, works even during a break.`
-        : `🎁 **Günlük Bedava Çark (\`/sans cark-bedava\`):** Günde 1 kez bahissiz (50–500 Pi, 48 dilim), kayıp limitine sayılmaz, molada bile çevrilebilir.`,
+        ? `🎁 **Daily Free Spin (\`/games free-wheel\`):** 1 free spin/day (50–500 Pi, 48-slice layout), no bet required — works even when bankrupt.`
+        : `🎁 **Günlük Bedava Çark (\`/sans cark-bedava\`):** Günde 1 kez bahissiz (50–500 Pi, 48 dilim) — iflas durumunda bile çevrilebilir.`,
     ].join('\n');
   } else if (clean === 'kazikazan') {
     const scale = gCfg.PPM_SCALE || 1_000_000;
@@ -854,24 +792,24 @@ function buildGameInfoEmbed(gameId = null, lang = 'tr') {
     ].join('\n');
   } else if (clean === 'roket') {
     body = isEn
-      ? `• **Formula:** \`crash = min(1000, max(1.00, floor(100 × 0.95 / (1 − r)) / 100))\` (RTP \`%95\`)\n• **Growth:** \`m(t) = e^(0.065·t)\` (~1.07x at 1s). Server clock is authoritative — NO lag compensation!\n• **Auto-Cashout:** Optional target multiplier executed cleanly on server.`
-      : `• **Formül:** \`crash = min(1000, max(1.00, floor(100 × 0.95 / (1 − r)) / 100))\` (RTP \`%95\`)\n• **Yükseliş:** \`m(t) = e^(0.065·t)\` (1 sn ≈ 1.07x). **Sunucu saati kesindir; gecikme telafisi YOKTUR!**\n• **Otomatik Çekme:** İsteğe bağlı hedef çarpan sunucuda zamanında çalışır.`;
+      ? `• **Bet:** Min \`${gCfg.MIN_BET} Pi\`, up to wallet balance (payout cap \`${payoutCapFmt}\`; effective multiplier & auto-cashout cap adjust accordingly).\n• **Formula:** \`crash = min(1000, max(1.00, floor(100 × 0.95 / (1 − r)) / 100))\` (RTP \`%95\`)\n• **Growth:** \`m(t) = e^(0.065·t)\` (~1.07x at 1s). Server clock is authoritative — NO lag compensation!\n• **Auto-Cashout:** Optional target multiplier executed cleanly on server.`
+      : `• **Bahis:** En az \`${gCfg.MIN_BET} Pi\`, cüzdan bakiyen kadar (ödeme tavanı \`${payoutCapFmt}\`; etkin çarpan ve oto-çek tavanı buna göre hesaplanır).\n• **Formül:** \`crash = min(1000, max(1.00, floor(100 × 0.95 / (1 − r)) / 100))\` (RTP \`%95\`)\n• **Yükseliş:** \`m(t) = e^(0.065·t)\` (1 sn ≈ 1.07x). **Sunucu saati kesindir; gecikme telafisi YOKTUR!**\n• **Otomatik Çekme:** İsteğe bağlı hedef çarpan sunucuda zamanında çalışır.`;
   } else if (clean === 'mayin') {
     body = isEn
-      ? `• **Grid:** 4×4 (16 tiles), \`2–8\` mines chosen before start.\n• **Multiplier:** \`0.95 × Π ((16 − i) / (16 − M − i))\` (exact 95% RTP at every step).\n• **Timeout/Restart:** Auto-cashout if ≥1 tile opened; full refund if 0 tiles opened.`
-      : `• **Izgara:** 4×4 (16 kare), başlangıçta \`2–8\` mayın seçilir.\n• **Çarpan:** \`0.95 × Π ((16 − i) / (16 − M − i))\` (her adımda RTP \`%95\`).\n• **Kurtarma:** En az 1 kare açıldıysa mevcut çarpanla otomatik çekilir; hiç açılmadıysa bahis iade edilir.`;
+      ? `• **Bet:** Min \`${gCfg.MIN_BET} Pi\`, up to wallet balance (payout cap \`${payoutCapFmt}\`; multiplier cap adjusts automatically).\n• **Grid:** 4×4 (16 tiles), \`2–8\` mines chosen before start.\n• **Multiplier:** \`0.95 × Π ((16 − i) / (16 − M − i))\` (exact 95% RTP at every step).\n• **Timeout/Restart:** Auto-cashout if ≥1 tile opened; full refund if 0 tiles opened.`
+      : `• **Bahis:** En az \`${gCfg.MIN_BET} Pi\`, cüzdan bakiyen kadar (ödeme tavanı \`${payoutCapFmt}\`; çarpan tavanı otomatik hesaplanır).\n• **Izgara:** 4×4 (16 kare), başlangıçta \`2–8\` mayın seçilir.\n• **Çarpan:** \`0.95 × Π ((16 − i) / (16 − M − i))\` (her adımda RTP \`%95\`).\n• **Kurtarma:** En az 1 kare açıldıysa mevcut çarpanla otomatik çekilir; hiç açılmadıysa bahis iade edilir.`;
   } else if (clean === 'piyango') {
     body = isEn
-      ? `• **Ticket:** \`${gCfg.TICKET} Pi\` (max \`${gCfg.MAX_TICKETS_PER_USER_WEEK}\`/week; counts toward daily loss limit).\n• **Draw:** ${gCfg.DRAW_LABEL} (min \`${gCfg.MIN_TICKETS_FOR_DRAW}\` tickets, otherwise rolls over).\n• **Prizes:** 1st \`60%\`, 2nd \`20%\`, 3rd \`5%\` (85% total, 15% + rounding dust to Treasury).`
-      : `• **Bilet:** \`${gCfg.TICKET} Pi\` (haftada en çok \`${gCfg.MAX_TICKETS_PER_USER_WEEK}\`; günlük kayıp limitine sayılır).\n• **Çekiliş:** ${gCfg.DRAW_LABEL} (en az \`${gCfg.MIN_TICKETS_FOR_DRAW}\` bilet, azsa havuz ve biletler devreder).\n• **Ödüller:** 1. \`%60\`, 2. \`%20\`, 3. \`%5\` (toplam \`%85\`, kalan \`%15\` + küsurat Kasaya).`;
+      ? `• **Ticket:** \`${gCfg.TICKET} Pi\` (max \`${gCfg.MAX_TICKETS_PER_USER_WEEK}\`/week for draw fairness).\n• **Draw:** ${gCfg.DRAW_LABEL} (min \`${gCfg.MIN_TICKETS_FOR_DRAW}\` tickets, otherwise rolls over).\n• **Prizes:** 1st \`60%\`, 2nd \`20%\`, 3rd \`5%\` (85% total, auto-paid to winners' wallets; 15% + rounding dust to Treasury).`
+      : `• **Bilet:** \`${gCfg.TICKET} Pi\` (çekiliş adaleti için haftada en çok \`${gCfg.MAX_TICKETS_PER_USER_WEEK}\` bilet).\n• **Çekiliş:** ${gCfg.DRAW_LABEL} (en az \`${gCfg.MIN_TICKETS_FOR_DRAW}\` bilet, azsa havuz ve biletler devreder).\n• **Ödüller:** 1. \`%60\`, 2. \`%20\`, 3. \`%5\` (toplam \`%85\`, cüzdana otomatik yatar; kalan \`%15\` + küsurat Kasaya).`;
   } else if (clean === 'duello') {
     body = isEn
-      ? `• **Bet:** \`${gCfg.MIN_BET}–${gCfg.MAX_BET} Pi\`, 50/50 provably fair draw.\n• **Fee:** \`${gCfg.FEE_PCT}%\` of total pool goes to Treasury.\n• **Limits:** Offer expires in \`${gCfg.OFFER_TTL_MIN}m\` (auto-refund), max \`${gCfg.DAILY_CAP_PER_USER}\`/day, pair daily net cap \`${gCfg.PAIR_DAILY_NET_CAP} Pi\`.`
-      : `• **Bahis:** \`${gCfg.MIN_BET}–${gCfg.MAX_BET} Pi\`, %50/%50 kanıtlanabilir rastgele çekiliş.\n• **Komisyon:** Toplam havuzun \`%${gCfg.FEE_PCT}\`'i Kasaya aktarılır.\n• **Sınırlar:** Teklif \`${gCfg.OFFER_TTL_MIN} dk\` geçerli (dolunca iade), günde en çok \`${gCfg.DAILY_CAP_PER_USER}\`, çift net sınırı \`${gCfg.PAIR_DAILY_NET_CAP} Pi\`.`;
+      ? `• **Bet:** Min \`${gCfg.MIN_BET} Pi\`, up to wallet balance (payout cap \`${payoutCapFmt}\`), 50/50 provably fair draw.\n• **Fee:** \`${gCfg.FEE_PCT}%\` of total pool goes to Treasury.\n• **Anti-Abuse Protection:** Offer expires in \`${gCfg.OFFER_TTL_MIN}m\` (auto-refund), max \`${gCfg.DAILY_CAP_PER_USER}\` duels/day per account, daily net pair flow cap \`${formatPi(gCfg.PAIR_DAILY_NET_CAP, 'en')}\`.`
+      : `• **Bahis:** En az \`${gCfg.MIN_BET} Pi\`, cüzdan bakiyen kadar (ödeme tavanı \`${payoutCapFmt}\`), %50/%50 kanıtlanabilir rastgele çekiliş.\n• **Komisyon:** Toplam havuzun \`%${gCfg.FEE_PCT}\`'i Kasaya aktarılır.\n• **Hile / Hesap Sızdırma Koruması:** Teklif \`${gCfg.OFFER_TTL_MIN} dk\` geçerli (dolunca iade), hesap başı günde en çok \`${gCfg.DAILY_CAP_PER_USER}\` düello, aynı çiftte günlük net akış sınırı \`${formatPi(gCfg.PAIR_DAILY_NET_CAP, 'tr')}\`.`;
   } else {
     body = isEn
-      ? `• **Win Probability:** \`${gCfg.WIN_PCT}%\` • **Gross Payout:** \`${gCfg.PAYOUT}x\` • **RTP:** \`%${gCfg.TARGET_RTP}\` • **Bet:** \`${gCfg.MIN_BET}–${gCfg.MAX_BET} Pi\`.`
-      : `• **Kazanma Olasılığı:** \`%${gCfg.WIN_PCT}\` • **Brüt Ödeme:** \`${gCfg.PAYOUT}x\` • **RTP:** \`%${gCfg.TARGET_RTP}\` • **Bahis:** \`${gCfg.MIN_BET}–${gCfg.MAX_BET} Pi\`.`;
+      ? `• **Win Probability:** \`${gCfg.WIN_PCT}%\` • **Gross Payout:** \`${gCfg.PAYOUT}x\` • **RTP:** \`%${gCfg.TARGET_RTP}\` • **Bet:** Min \`${gCfg.MIN_BET} Pi\`, up to wallet balance (payout cap \`${payoutCapFmt}\`).`
+      : `• **Kazanma Olasılığı:** \`%${gCfg.WIN_PCT}\` • **Brüt Ödeme:** \`${gCfg.PAYOUT}x\` • **RTP:** \`%${gCfg.TARGET_RTP}\` • **Bahis:** En az \`${gCfg.MIN_BET} Pi\`, cüzdan bakiyen kadar (ödeme tavanı \`${payoutCapFmt}\`).`;
   }
 
   return new EmbedBuilder()
@@ -942,31 +880,7 @@ async function handleGamesButton(interaction, { games = defaultGamesService } = 
   const userId = interaction.user.id;
   const acct = formatDiscordAcct(userId);
 
-  // 1. Mola Al düğmesi (45 dk oturum hatırlatmasından): gam_brk:<userId>:<hours>
-  if (cid.startsWith('gam_brk:')) {
-    const [, ownerId, rawHours] = cid.split(':');
-    if (ownerId !== userId) {
-      return interaction.reply({ content: formatGameErrorMessage({ code: 'NOT_YOUR_TURN' }, lang), flags: MessageFlags.Ephemeral });
-    }
-    const res = await games.economy.takeBreak({
-      acct,
-      hours: Number(rawHours) || 1,
-      member: interaction.member,
-      guild: interaction.guild,
-      idempotencyKey: `gam_brk:${interaction.id}`,
-    });
-    if (!res.ok) {
-      return interaction.reply({ content: formatGameErrorMessage(res, lang), flags: MessageFlags.Ephemeral });
-    }
-    return interaction.reply({
-      content: isEn
-        ? `⏸️ Your **${res.hours}h** break is now active until <t:${Math.floor(res.breakUntil / 1000)}:F>.\n*${getGameDisclaimer(lang)}*`
-        : `⏸️ **${res.hours} saatlik** molan başladı (<t:${Math.floor(res.breakUntil / 1000)}:F> tarihine kadar).\n*${getGameDisclaimer(lang)}*`,
-      flags: MessageFlags.Ephemeral,
-    });
-  }
-
-  // 2. Blackjack: gam_bj:<userId>:<sessionId>:<hit|stand|double>
+  // 1. Blackjack: gam_bj:<userId>:<sessionId>:<hit|stand|double>
   if (cid.startsWith('gam_bj:')) {
     const [, ownerId, sessionId, act] = cid.split(':');
     if (ownerId !== userId) {
@@ -1113,7 +1027,7 @@ async function handleGamesButton(interaction, { games = defaultGamesService } = 
     return interaction.update({ content: '', embeds: [embed], components: [], allowedMentions: { parse: [] } });
   }
 
-  // 6. Tekrar Oyna düğmesi (ardışık 3 tur sınırı sunucuda da zorlanır!): gam_re:<userId>:<gameId>:<bet>:<extra>
+  // 5. Tekrar Oyna düğmesi: gam_re:<userId>:<gameId>:<bet>:<extra>
   if (cid.startsWith('gam_re:')) {
     const [, ownerId, gameId, betStr, extraTag] = cid.split(':');
     if (ownerId !== userId) {
@@ -1188,12 +1102,7 @@ function buildInstantGameResultPayload({ userId, gameId, res, lang = 'tr', extra
   const isEn = lang === 'en';
   const net = toBigIntStrict(res.netDelta, { allowZero: true, allowNegative: true });
   const color = net > 0n ? COLOR_GREEN : net < 0n ? COLOR_RED : COLOR_AMBER;
-  const extraNote = buildReminderNoticeText({
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
-    sessionMinutes: res.sessionMinutes,
-    lang,
-  });
+  const capNote = formatPayoutCapNoticeLine(res.payoutCapNotice, lang);
 
   let title = '';
   let detailLine = '';
@@ -1237,7 +1146,7 @@ function buildInstantGameResultPayload({ userId, gameId, res, lang = 'tr', extra
       [
         buildNetResultHeader(res.netDelta, res.balance, lang),
         detailLine,
-        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + extraNote,
+        `🔍 \`/sans dogrula ${res.roundId}\` • SHA-256: \`${res.commitHash.slice(0, 14)}…\`` + capNote,
       ].join('\n')
     )
     .setFooter({ text: getGameDisclaimer(lang) });
@@ -1247,8 +1156,6 @@ function buildInstantGameResultPayload({ userId, gameId, res, lang = 'tr', extra
     gameId,
     betAmount: res.betAmount,
     extraTag: extraTag || (gameId === 'yazitura' ? res.outcome?.choice || 'yazi' : ''),
-    replay: res.replay,
-    sessionReminder: res.sessionReminder,
     lang,
   });
 

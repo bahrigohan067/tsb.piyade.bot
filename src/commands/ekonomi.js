@@ -4,7 +4,7 @@
  * - Sıkı Developer rolü kontrolü (Yönetmenlik, Yönetici veya Kurucu izni tek başına YETMEZ).
  * - Tüm yanıtlar ephemeral'dır ve tüm eylemler ${VOLUME}/economy/audit.jsonl'e yazılır.
  * - Alt komutlar: durum, kullanici (dondur|ac), bakiye-duzelt (±1M, 2 adımlı onay),
- *   gecmis (son 30 hareket), rapor (üst 10 + şüpheli transferler), sifirla-mola, yedek-al.
+ *   gecmis (son 30 hareket), rapor (üst 10 + şüpheli transferler), yedek-al, piyasa ...
  */
 
 const {
@@ -137,29 +137,6 @@ const data = new SlashCommandBuilder()
       .setNameLocalizations({ 'en-US': 'report' })
       .setDescription('Üst 10 net servet ve şüpheli transfer izleme listesi')
       .setDescriptionLocalizations({ 'en-US': 'Top 10 net worth and flagged transfer monitoring list' })
-  )
-  .addSubcommand((sub) =>
-    sub
-      .setName('sifirla-mola')
-      .setNameLocalizations({ 'en-US': 'reset-break' })
-      .setDescription('Yalnızca hata durumunda bir üyenin aktif molasını kaldırır (deftere işler)')
-      .setDescriptionLocalizations({ 'en-US': 'Emergency error-only break reset (logged to ledger)' })
-      .addUserOption((opt) =>
-        opt
-          .setName('kisi')
-          .setNameLocalizations({ 'en-US': 'user' })
-          .setDescription('Hedef üye')
-          .setDescriptionLocalizations({ 'en-US': 'Target member' })
-          .setRequired(true)
-      )
-      .addStringOption((opt) =>
-        opt
-          .setName('sebep')
-          .setNameLocalizations({ 'en-US': 'reason' })
-          .setDescription('Hata/kurtarma sebebi')
-          .setDescriptionLocalizations({ 'en-US': 'Error recovery reason' })
-          .setRequired(true)
-      )
   )
   .addSubcommand((sub) =>
     sub
@@ -626,36 +603,7 @@ async function execute(interaction, { service = economyService, market = default
     return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral, allowedMentions: { parse: [] } });
   }
 
-  // 6. /ekonomi sifirla-mola
-  if (sub === 'sifirla-mola') {
-    const targetUser = interaction.options.getUser('kisi', true);
-    const reason = interaction.options.getString('sebep', true);
-    const targetAcct = formatDiscordAcct(targetUser.id);
-
-    const res = await service.adminResetBreak({
-      acct: targetAcct,
-      adminId: interaction.user.id,
-      reason,
-      guild: interaction.guild,
-    });
-
-    if (!res.ok) {
-      return interaction.reply({
-        content: formatEconomyErrorMessage(res, lang),
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-
-    return interaction.reply({
-      content: isEn
-        ? `🔓 Emergency break reset applied to \`${targetAcct}\` (Ledger \`#${res.seq}\`, audit.jsonl updated).`
-        : `🔓 \`${targetAcct}\` hesabının molası hata kurtarma kapsamında sıfırlandı (Defter \`#${res.seq}\`, audit.jsonl yazıldı).`,
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
-  }
-
-  // 7. /ekonomi yedek-al
+  // 6. /ekonomi yedek-al
   const bak = service.adminTakeBackup({ adminId: interaction.user.id });
   return interaction.reply({
     content: isEn

@@ -813,7 +813,7 @@ module.exports = {
           return siteApplicationService.handleButton(interaction);
         }
 
-        // [N] Pİ_COİN EKONOMİ BUTONLARI (eco_tr_*, eco_brk_*, eco_hist:*, eco_fact:*, eco_adm_*)
+        // [N] Pİ_COİN EKONOMİ BUTONLARI (eco_tr_*, eco_hist:*, eco_fact:*, eco_adm_*)
         if (isEconomyCustomId(interaction.customId)) {
           return handleEconomyButton(interaction);
         }
@@ -823,7 +823,7 @@ module.exports = {
           return handleMarketButton(interaction);
         }
 
-        // [P] Pİ_COİN ŞANS OYUNLARI BUTONLARI (gam_bj:*, gam_mn:*, gam_rk:*, gam_du:*, gam_re:*, gam_brk:*)
+        // [P] Pİ_COİN ŞANS OYUNLARI BUTONLARI (gam_bj:*, gam_mn:*, gam_rk:*, gam_kk:*, gam_du:*, gam_re:*)
         if (isGamesCustomId(interaction.customId)) {
           return handleGamesButton(interaction);
         }

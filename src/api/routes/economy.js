@@ -172,16 +172,15 @@ function mapErrorCodeToHttpStatus(code) {
     case 'ACCOUNT_NOT_ELIGIBLE':
     case 'ACCOUNT_FROZEN':
     case 'NEW_MEMBER':
-    case 'NEW_MEMBER_MAX_BET':
-    case 'ON_BREAK':
     case 'ROLE_REQUIRED':
-    case 'GAMES_ROLE_REQUIRED':
+    case 'SELF_LIMIT_DISABLED':
     case 'NOT_YOUR_TURN':
       return 403;
+    case 'BANKRUPT':
+    case 'SELF_LIMIT_REACHED':
     case 'INSUFFICIENT_FUNDS':
     case 'OPPONENT_INSUFFICIENT_FUNDS':
     case 'LIMIT_REACHED':
-    case 'LOSS_LIMIT_REACHED':
     case 'DUPLICATE_REQUEST':
     case 'GAME_ACTIVE':
     case 'WRONG_PLATFORM':
@@ -197,7 +196,6 @@ function mapErrorCodeToHttpStatus(code) {
     case 'MARKET_HALTED':
     case 'GAME_DISABLED':
       return 503;
-    case 'BET_TOO_HIGH':
     case 'BET_TOO_LOW':
     case 'NO_TILES_REVEALED':
     case 'TILE_ALREADY_REVEALED':
@@ -211,7 +209,7 @@ function mapErrorCodeToHttpStatus(code) {
 }
 
 /**
- * Zorunlu sanal oyun + sorumlu oyun uyarısını şans oyunları API yanıtlarına ekler.
+ * Zorunlu sanal oyun parası uyarısını şans oyunları API yanıtlarına ekler.
  */
 function withGameDisclaimer(payload, lang = 'tr') {
   return {
@@ -328,7 +326,7 @@ router.use(requireActorTypes([ACTOR_TYPES.SITE_SERVICE]));
 
 /**
  * GET /api/economy/me
- * Cüzdan, net servet, kâr/zarar pencereleri, seri, nextDaily, limit/mola durumu, gizlilik.
+ * Cüzdan, net servet, kâr/zarar pencereleri, seri, nextDaily, bankrupt, minBet, selfLimit, gizlilik.
  */
 router.get('/me', requireActingAccount, readEconomyLimiter, async (req, res) => {
   try {
@@ -619,18 +617,18 @@ router.get('/leaderboard', readEconomyLimiter, (req, res) => {
 });
 
 /**
- * POST /api/economy/settings  { limit?, resetLimit?, privacyHidden? }
+ * POST /api/economy/settings  { limit?, removeLimit?, resetLimit?, privacyHidden? }
  */
 router.post('/settings', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
   try {
     const lang = req.body?.lang === 'en' ? 'en' : 'tr';
     const hasLimit = req.body && Object.prototype.hasOwnProperty.call(req.body, 'limit');
-    const resetLimit = Boolean(req.body?.resetLimit);
+    const removeLimit = Boolean(req.body?.removeLimit || req.body?.resetLimit);
     const hasPrivacy = req.body && typeof req.body.privacyHidden === 'boolean';
 
-    if (!hasLimit && !resetLimit && !hasPrivacy) {
+    if (!hasLimit && !removeLimit && !hasPrivacy) {
       return res.status(400).json({
-        error: 'En az bir ayar alanı (limit, resetLimit veya privacyHidden) gönderilmelidir.',
+        error: 'En az bir ayar alanı (limit, removeLimit veya privacyHidden) gönderilmelidir.',
         code: 'VALIDATION_ERROR',
       });
     }
@@ -638,7 +636,7 @@ router.post('/settings', requireActingAccount, writeEconomyLimiter, requireIdemp
     const result = await activeEconomyService.updateSettings({
       acct: req.actingAcct,
       limit: hasLimit ? req.body.limit : undefined,
-      resetLimit,
+      removeLimit,
       privacyHidden: hasPrivacy ? req.body.privacyHidden : undefined,
       guild: req.guild,
       idempotencyKey: req.idempotencyKey,
@@ -654,34 +652,6 @@ router.post('/settings', requireActingAccount, writeEconomyLimiter, requireIdemp
     return res.json(withDisclaimer(result, lang));
   } catch {
     return res.status(500).json({ error: 'Ayarlar işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
-  }
-});
-
-/**
- * POST /api/economy/break  { hours }
- */
-router.post('/break', requireActingAccount, writeEconomyLimiter, requireIdempotencyKey, async (req, res) => {
-  try {
-    const lang = req.body?.lang === 'en' ? 'en' : 'tr';
-    const hours = req.body?.hours;
-    const result = await activeEconomyService.takeBreak({
-      acct: req.actingAcct,
-      hours,
-      guild: req.guild,
-      idempotencyKey: req.idempotencyKey,
-    });
-
-    if (!result.ok) {
-      return res.status(mapErrorCodeToHttpStatus(result.code)).json({
-        error: result.error || 'Mola başlatılamadı.',
-        code: result.code || 'VALIDATION_ERROR',
-        ...(result.breakUntil ? { breakUntil: result.breakUntil } : {}),
-      });
-    }
-
-    return res.json(withDisclaimer(result, lang));
-  } catch {
-    return res.status(500).json({ error: 'Mola işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
   }
 });
 
@@ -977,13 +947,10 @@ router.get('/stream', (req, res) => {
 });
 
 // =========================================================================
-// 3. PARÇA — 8 ŞANS OYUNU REST API UÇLARI (site-service)
+// 3. PARÇA — 9 ŞANS OYUNU REST API UÇLARI (site-service)
 // =========================================================================
 
-/**
- * GET /api/economy/games (katalog, ödeme tabloları, hedef RTP, limitler, sorumlu oyun durumu)
- */
-router.get('/games', readEconomyLimiter, async (req, res) => {
+async function handleGetGamesCatalog(req, res) {
   try {
     const lang = req.query?.lang === 'en' ? 'en' : 'tr';
     const rawAcct = typeof req.headers['x-acting-account'] === 'string' ? req.headers['x-acting-account'].trim() : '';
@@ -996,7 +963,14 @@ router.get('/games', readEconomyLimiter, async (req, res) => {
   } catch {
     return res.status(500).json({ error: 'Oyun kataloğu okunurken hata oluştu.', code: 'INTERNAL_ERROR' });
   }
-});
+}
+
+/**
+ * GET /api/economy/games ve GET /api/economy/games/catalog
+ * Katalog, ödeme tabloları, hedef RTP, betRule:'balance', minBet, payoutCap, bankrupt, selfLimit.
+ */
+router.get('/games', readEconomyLimiter, handleGetGamesCatalog);
+router.get('/games/catalog', readEconomyLimiter, handleGetGamesCatalog);
 
 /**
  * GET /api/economy/games/sessions/active
@@ -1059,11 +1033,12 @@ router.post('/games/:id/start', requireActingAccount, writeEconomyLimiter, requi
     });
     if (!result.ok) {
       return res.status(mapErrorCodeToHttpStatus(result.code)).json({
-        error: result.error || 'Oyun başlatılamadı.',
+        error: lang === 'en' && result.errorEn ? result.errorEn : result.error || 'Oyun başlatılamadı.',
         code: result.code || 'VALIDATION_ERROR',
         ...(result.activePlatform ? { activePlatform: result.activePlatform } : {}),
         ...(result.sessionId ? { sessionId: result.sessionId } : {}),
-        ...(result.maxBet ? { maxBet: result.maxBet } : {}),
+        ...(result.minBet ? { minBet: result.minBet } : {}),
+        ...(result.balance !== undefined ? { balance: result.balance } : {}),
         ...(result.nextAvailableAt ? { nextAvailableAt: result.nextAvailableAt } : {}),
       });
     }
@@ -1138,8 +1113,10 @@ router.post('/lottery/tickets', requireActingAccount, writeEconomyLimiter, requi
     });
     if (!result.ok) {
       return res.status(mapErrorCodeToHttpStatus(result.code)).json({
-        error: result.error || 'Piyango bileti alınamadı.',
+        error: lang === 'en' && result.errorEn ? result.errorEn : result.error || 'Piyango bileti alınamadı.',
         code: result.code || 'VALIDATION_ERROR',
+        ...(result.minBet ? { minBet: result.minBet } : {}),
+        ...(result.balance !== undefined ? { balance: result.balance } : {}),
       });
     }
     return res.status(201).json(withGameDisclaimer(result, lang));
@@ -1177,8 +1154,9 @@ router.post('/duels', requireActingAccount, writeEconomyLimiter, requireIdempote
       });
       if (!result.ok) {
         return res.status(mapErrorCodeToHttpStatus(result.code)).json({
-          error: result.error || 'Düello yanıtlanamadı.',
+          error: lang === 'en' && result.errorEn ? result.errorEn : result.error || 'Düello yanıtlanamadı.',
           code: result.code || 'VALIDATION_ERROR',
+          ...(result.minBet ? { minBet: result.minBet } : {}),
         });
       }
       return res.json(withGameDisclaimer(result, lang));
@@ -1194,8 +1172,9 @@ router.post('/duels', requireActingAccount, writeEconomyLimiter, requireIdempote
     });
     if (!result.ok) {
       return res.status(mapErrorCodeToHttpStatus(result.code)).json({
-        error: result.error || 'Düello oluşturulamadı.',
+        error: lang === 'en' && result.errorEn ? result.errorEn : result.error || 'Düello oluşturulamadı.',
         code: result.code || 'VALIDATION_ERROR',
+        ...(result.minBet ? { minBet: result.minBet } : {}),
       });
     }
     return res.status(201).json(withGameDisclaimer(result, lang));
@@ -1224,8 +1203,9 @@ router.post('/duels/:id/:act', requireActingAccount, writeEconomyLimiter, requir
     });
     if (!result.ok) {
       return res.status(mapErrorCodeToHttpStatus(result.code)).json({
-        error: result.error || 'Düello yanıtlanamadı.',
+        error: lang === 'en' && result.errorEn ? result.errorEn : result.error || 'Düello yanıtlanamadı.',
         code: result.code || 'VALIDATION_ERROR',
+        ...(result.minBet ? { minBet: result.minBet } : {}),
       });
     }
     return res.json(withGameDisclaimer(result, lang));
@@ -1256,6 +1236,14 @@ router.post('/wheel/free', requireActingAccount, writeEconomyLimiter, requireIde
   } catch {
     return res.status(500).json({ error: 'Bedava çark işlenirken hata oluştu.', code: 'INTERNAL_ERROR' });
   }
+});
+
+// Tanımlı olmayan veya kaldırılan /api/economy/* uçları için açık 404 yanıtı
+router.use((_req, res) => {
+  return res.status(404).json({
+    error: 'İstenen ekonomi uç noktası bulunamadı.',
+    code: 'NOT_FOUND',
+  });
 });
 
 module.exports = router;

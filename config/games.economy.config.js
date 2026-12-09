@@ -101,21 +101,22 @@ const SCRATCH_MULTIPLIERS = Object.freeze([
   { mult: 5, weight: 3 },
 ]);
 
+const economyConfig = require('./economy.config');
+
 module.exports = {
-  // Her oyun çıktısında zorunlu altbilgi (İlke 1)
+  // Her oyun çıktısında zorunlu altbilgi (yalnızca kapalı devre sanal para notu)
   DISCLAIMERS: {
-    TR: 'Sanal oyun parası; gerçek değeri yoktur. 🔞 Sorumlu oyna.',
-    EN: 'Virtual game currency; no real-world value. 🔞 Play responsibly.',
+    TR: 'Sanal oyun parasıdır; gerçek değeri yoktur.',
+    EN: 'Virtual game currency; no real-world value.',
   },
 
-  // Genel oyun kuralları ve sorumlu oyun eşikleri (İlke 3 & 5)
+  // Genel oyun kuralları ve ekonomi koruma tavanı
   GENERAL: {
-    MIN_BET: 10,                      // Tüm bahisli oyunlar için alt sınır (Pi)
-    WALLET_MAX_BET_PCT: 25,           // Bahis üst sınırı: min(oyunSınırı, cüzdanın %25'i)
-    COOLDOWN_SEC: 6,                  // Aynı hesapta oyunlar arası genel bekleme (saniye)
+    MIN_BET: 10,                      // Genel en düşük bahis ve genel iflas eşiği (Pi)
+    COOLDOWN_SEC: 2,                  // Aynı hesapta oyunlar arası teknik bekleme (2 sn)
     MAX_CONCURRENT_PER_GAME: 1,       // Oyun başına aynı anda en fazla aktif tur
     MAX_CONCURRENT_TOTAL: 2,          // Tüm oyunlar genelinde aynı anda en fazla aktif tur
-    MAX_CONSECUTIVE_REPLAY: 3,        // "Tekrar Oyna" düğmesi aynı oyunda en fazla 3 ardışık tur önerilir
+    MAX_PAYOUT_PER_ROUND: economyConfig.MAX_PAYOUT_PER_ROUND, // Tur başı ödeme tavanı (5.000.000 Pi)
     PUBLIC_MESSAGE_TTL_MS: 15 * 60 * 1000, // Discord genel oyun mesajı otomatik temizleme (15 dk)
     ROUND_PROOF_KEEP: 5000,           // Doğrulama için diskte saklanan son tur kanıtı sayısı
     STATS_DEVIATION_MIN_ROUNDS: 200,  // /ekonomi durum RTP sapma uyarısı için en az 7g tur sayısı
@@ -128,7 +129,7 @@ module.exports = {
     },
   },
 
-  // 8 Şans Oyunu Yapılandırması
+  // 9 Şans Oyunu Yapılandırması (bahis üst sınırı = cüzdan bakiyesi; sabit MAX_BET kaldırıldı)
   GAMES: {
     yazitura: {
       id: 'yazitura',
@@ -136,7 +137,6 @@ module.exports = {
       emoji: '🪙',
       name: { tr: 'Yazı-Tura', en: 'Coin Flip' },
       MIN_BET: 10,
-      MAX_BET: 25_000,
       WIN_PCT: 47.5,          // Kazanma olasılığı %47.5
       PAYOUT: 2.0,            // Kazanma brüt dönüşü 2.0x -> RTP %95.0
       TARGET_RTP: 95.0,
@@ -150,7 +150,6 @@ module.exports = {
       emoji: '🎰',
       name: { tr: 'Piyade Slot', en: 'Piyade Slots' },
       MIN_BET: 10,
-      MAX_BET: 10_000,
       TARGET_RTP: 93.0,
       HIT_FREQ_MIN_PCT: 26.0,
       MAX_PAYOUT: 250,
@@ -164,7 +163,6 @@ module.exports = {
       emoji: '🃏',
       name: { tr: 'Blackjack', en: 'Blackjack' },
       MIN_BET: 10,
-      MAX_BET: 25_000,
       DECKS: 6,
       DEALER_HITS_SOFT_17: true,
       BLACKJACK_PAYS: 1.2,    // 6:5 net ödeme (brüt dönüş 2.2x)
@@ -184,7 +182,6 @@ module.exports = {
       emoji: '🚀',
       name: { tr: 'Taç Roketi', en: 'Crown Rocket' },
       MIN_BET: 10,
-      MAX_BET: 25_000,
       HOUSE_EDGE_PCT: 5,      // RTP %95
       TARGET_RTP: 95.0,
       MAX_MULT: 1000,
@@ -200,7 +197,6 @@ module.exports = {
       emoji: '💎',
       name: { tr: 'Mayın', en: 'Mines' },
       MIN_BET: 10,
-      MAX_BET: 15_000,
       GRID_ROWS: 4,
       GRID_COLS: 4,
       GRID_SIZE: 16,
@@ -217,7 +213,6 @@ module.exports = {
       emoji: '🎡',
       name: { tr: 'Taç Çarkı', en: 'Crown Wheel' },
       MIN_BET: 10,
-      MAX_BET: 10_000,
       TARGET_RTP: 92.0,
       TARGET_WIN_FREQ_PCT: 45.0,
       SLICES: WHEEL_SLICES,
@@ -257,12 +252,11 @@ module.exports = {
       emoji: '⚔️',
       name: { tr: 'Düello', en: 'Duel' },
       MIN_BET: 10,
-      MAX_BET: 5_000,
       FEE_PCT: 5,             // Toplam havuzdan %5 (aşağı yuvarlanır -> Kasaya)
       OFFER_TTL_MIN: 10,
-      DAILY_CAP_PER_USER: 10,
-      PAIR_DAILY_NET_CAP: 10_000,
-      REPEAT_ALERT_THRESHOLD: 4, // Aynı çift günde 4+ düello -> izleme uyarısı
+      DAILY_CAP_PER_USER: 30,     // Hesap sızdırma/hile koruması (günde en çok 30 düello)
+      PAIR_DAILY_NET_CAP: 100_000, // Aynı iki hesap arası günlük net akış sınırı (100.000 Pi)
+      REPEAT_ALERT_THRESHOLD: 4,  // Aynı çift günde 4+ düello -> izleme uyarısı
       TARGET_RTP: 95.0,
     },
 
@@ -273,7 +267,6 @@ module.exports = {
       name: { tr: 'Piyade Kazı Kazan', en: 'Piyade Scratch' },
       PRICES: [25, 50, 100, 250],
       MIN_BET: 25,
-      MAX_BET: 250,
       MAX_PAYOUT: 100_000,
       TARGET_RTP: 91.0,
       SESSION_TTL_MIN: 10,
