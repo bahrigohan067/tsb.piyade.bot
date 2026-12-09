@@ -8,8 +8,7 @@
  * - gonder (kisi, miktar — yalnızca komut kanalında; >1000 ise iki adımlı onay)
  * - siralama (yalnızca komut kanalında; haftalık/aylık net servet ilk 10)
  * - gecmis (son 15 hareket, sayfalı, ephemeral)
- * - limit (günlük oyun kayıp limiti: azaltma anında, artırma 24 sa gecikmeli)
- * - mola (geri alınamaz şans oyunları molası + onay)
+ * - limit (isteğe bağlı günlük kayıp limiti: varsayılan KAPALI, koyma/kaldırma anında)
  * - gizlilik (sıralamada adımı gizle/göster)
  * - bilgi (Pi_COİN açıklaması + rastgele bilgi kartı)
  * - yardim-menu (komut rehberi)
@@ -75,8 +74,8 @@ const data = new SlashCommandBuilder()
     sub
       .setName('bakiye')
       .setNameLocalizations({ 'en-US': 'balance' })
-      .setDescription('Cüzdanını, kâr/zarar özetini ve sorumlu oyun durumunu gör')
-      .setDescriptionLocalizations({ 'en-US': 'View your wallet, P/L summary, and responsible gaming status' })
+      .setDescription('Cüzdanını, kâr/zarar özetini ve günlük serini gör')
+      .setDescriptionLocalizations({ 'en-US': 'View your wallet, P/L summary, and daily streak' })
       .addBooleanOption((opt) =>
         opt
           .setName('herkese-goster')
@@ -152,52 +151,6 @@ const data = new SlashCommandBuilder()
   )
   .addSubcommand((sub) =>
     sub
-      .setName('limit')
-      .setNameLocalizations({ 'en-US': 'limit' })
-      .setDescription('Günlük şans oyunu kayıp limitini ayarla veya varsayılana döndür')
-      .setDescriptionLocalizations({ 'en-US': 'Set or reset your daily game loss limit' })
-      .addIntegerOption((opt) =>
-        opt
-          .setName('miktar')
-          .setNameLocalizations({ 'en-US': 'amount' })
-          .setDescription('Yeni günlük kayıp limiti (azaltma anında, artırma 24 saat sonra)')
-          .setDescriptionLocalizations({ 'en-US': 'New daily loss limit (decrease immediate, increase after 24h)' })
-          .setMinValue(100)
-          .setMaxValue(1000000)
-          .setRequired(false)
-      )
-      .addBooleanOption((opt) =>
-        opt
-          .setName('varsayilan')
-          .setNameLocalizations({ 'en-US': 'reset-default' })
-          .setDescription('Limiti varsayılan değere döndür')
-          .setDescriptionLocalizations({ 'en-US': 'Reset limit to default value' })
-          .setRequired(false)
-      )
-  )
-  .addSubcommand((sub) =>
-    sub
-      .setName('mola')
-      .setNameLocalizations({ 'en-US': 'break' })
-      .setDescription('Şans oyunlarına geri alınamaz mola ver (cüzdan ve borsa açık kalır)')
-      .setDescriptionLocalizations({ 'en-US': 'Take an irreversible break from games of chance' })
-      .addIntegerOption((opt) =>
-        opt
-          .setName('sure')
-          .setNameLocalizations({ 'en-US': 'duration' })
-          .setDescription('Mola süresi')
-          .setDescriptionLocalizations({ 'en-US': 'Break duration' })
-          .setRequired(true)
-          .addChoices(
-            { name: '1 saat', name_localizations: { 'en-US': '1 hour' }, value: 1 },
-            { name: '24 saat (1 gün)', name_localizations: { 'en-US': '24 hours (1 day)' }, value: 24 },
-            { name: '7 gün', name_localizations: { 'en-US': '7 days' }, value: 168 },
-            { name: '30 gün', name_localizations: { 'en-US': '30 days' }, value: 720 }
-          )
-      )
-  )
-  .addSubcommand((sub) =>
-    sub
       .setName('gizlilik')
       .setNameLocalizations({ 'en-US': 'privacy' })
       .setDescription('Liderlik tablosunda adının gizlenip gizlenmeyeceğini seç')
@@ -229,6 +182,35 @@ const data = new SlashCommandBuilder()
       .setDescription('Tüm /pi komutlarının kısa rehberini gör')
       .setDescriptionLocalizations({ 'en-US': 'View the command guide for /pi' })
   );
+
+// İsteğe bağlı kendi limiti yalnızca SELF_LIMIT_ENABLED = true ise slash komutuna eklenir
+if (economyConfig.SELF_LIMIT_ENABLED !== false) {
+  data.addSubcommand((sub) =>
+    sub
+      .setName('limit')
+      .setNameLocalizations({ 'en-US': 'limit' })
+      .setDescription('İsteğe bağlı kendi günlük oyun kayıp limitini koy veya anında kaldır')
+      .setDescriptionLocalizations({ 'en-US': 'Set or instantly remove your optional daily game loss limit' })
+      .addIntegerOption((opt) =>
+        opt
+          .setName('miktar')
+          .setNameLocalizations({ 'en-US': 'amount' })
+          .setDescription('Kendi günlük kayıp limitin (anında uygulanır, varsayılan KAPALI)')
+          .setDescriptionLocalizations({ 'en-US': 'Your own daily loss limit (instant, OFF by default)' })
+          .setMinValue(100)
+          .setMaxValue(100000000)
+          .setRequired(false)
+      )
+      .addBooleanOption((opt) =>
+        opt
+          .setName('kaldir')
+          .setNameLocalizations({ 'en-US': 'remove' })
+          .setDescription('Koyduğun limiti anında kaldır')
+          .setDescriptionLocalizations({ 'en-US': 'Instantly remove your own limit' })
+          .setRequired(false)
+      )
+  );
+}
 
 async function execute(interaction, { service = economyService } = {}) {
   const sub = interaction.options.getSubcommand();
@@ -531,12 +513,22 @@ async function execute(interaction, { service = economyService } = {}) {
     return interaction.reply(payload);
   }
 
-  // 7. /pi limit
+  // 7. /pi limit (isteğe bağlı kendi limiti; varsayılan KAPALI, koyma/kaldırma anında)
   if (sub === 'limit') {
-    const rawLimit = interaction.options.getInteger('miktar');
-    const resetDefault = Boolean(interaction.options.getBoolean('varsayilan'));
+    if (service.config?.SELF_LIMIT_ENABLED === false) {
+      return interaction.reply({
+        content: formatEconomyErrorMessage({ code: 'SELF_LIMIT_DISABLED' }, lang),
+        flags: MessageFlags.Ephemeral,
+        allowedMentions: { parse: [] },
+      });
+    }
 
-    if (rawLimit === null && !resetDefault) {
+    const rawLimit = interaction.options.getInteger('miktar');
+    const removeOpt =
+      Boolean(interaction.options.getBoolean('kaldir')) ||
+      Boolean(interaction.options.getBoolean('varsayilan'));
+
+    if (rawLimit === null && !removeOpt) {
       const summary = await service.getBalanceSummary({
         acct: userAcct,
         member: interaction.member,
@@ -548,23 +540,19 @@ async function execute(interaction, { service = economyService } = {}) {
           flags: MessageFlags.Ephemeral,
         });
       }
-      const r = summary.responsible;
-      const pendingLine = r.pendingLimitIncrease
+      const sl = summary.selfLimit;
+      const body = sl?.amount
         ? isEn
-          ? `\n• **Pending Increase:** \`${formatPi(r.pendingLimitIncrease.amount, 'en')}\` (takes effect <t:${Math.floor(r.pendingLimitIncrease.effectiveAt / 1000)}:R>)`
-          : `\n• **Bekleyen Artış:** \`${formatPi(r.pendingLimitIncrease.amount, 'tr')}\` (<t:${Math.floor(r.pendingLimitIncrease.effectiveAt / 1000)}:R> yürürlüğe girer)`
-        : '';
+          ? `• **Your own limit:** \`${formatPi(sl.amount, 'en')}\`\n• **Today's Net Loss:** \`${formatPi(sl.usedToday, 'en')}\`\n• **Remaining Budget:** \`${formatPi(sl.remainingBudget, 'en')}\`\n\n*Optional self-limit: you can update or remove it instantly anytime (\`/pi limit remove:true\`).*`
+          : `• **Kendi limitin:** \`${formatPi(sl.amount, 'tr')}\`\n• **Bugünkü Net Kayıp:** \`${formatPi(sl.usedToday, 'tr')}\`\n• **Kalan Bütçe:** \`${formatPi(sl.remainingBudget, 'tr')}\`\n\n*İsteğe bağlı kendi limitini istediğin an değiştirebilir veya \`/pi limit kaldir:true\` ile anında kaldırabilirsin.*`
+        : isEn
+          ? `• **Your own limit:** \`None (OFF by default)\`\n• **Today's Net Loss:** \`${formatPi(sl?.usedToday || '0', 'en')}\`\n\n*There is no default limit. You can set an optional daily loss limit with \`/pi limit amount:<value>\` and remove it instantly anytime.*`
+          : `• **Kendi limitin:** \`Yok (varsayılan KAPALI)\`\n• **Bugünkü Net Kayıp:** \`${formatPi(sl?.usedToday || '0', 'tr')}\`\n\n*Varsayılan limit yoktur. İstersen \`/pi limit miktar:<tutar>\` ile kendi günlük kayıp limitini koyup dilediğin an gecikmesiz kaldırabilirsin.*`;
+
       const embed = new EmbedBuilder()
-        .setTitle(isEn ? '🛡️ Daily Game Loss Limit' : '🛡️ Günlük Oyun Kayıp Limiti')
+        .setTitle(isEn ? '🛡️ Optional Self-Limit' : '🛡️ İsteğe Bağlı Kendi Limitin')
         .setColor(COLOR_BLUE)
-        .setDescription(
-          (isEn
-            ? `• **Current Limit:** \`${formatPi(r.dailyLossLimit, 'en')}\`\n• **Today's Net Loss:** \`${formatPi(r.netLossToday, 'en')}\`\n• **Remaining Budget:** \`${formatPi(r.remainingLossBudget, 'en')}\`${pendingLine}`
-            : `• **Güncel Limit:** \`${formatPi(r.dailyLossLimit, 'tr')}\`\n• **Bugünkü Net Kayıp:** \`${formatPi(r.netLossToday, 'tr')}\`\n• **Kalan Bütçe:** \`${formatPi(r.remainingLossBudget, 'tr')}\`${pendingLine}`) +
-            (isEn
-              ? '\n\n*Decreasing your limit takes effect immediately; increasing takes 24 hours.*'
-              : '\n\n*Limiti azaltmak anında etkilidir; artırmak 24 saat sonra yürürlüğe girer.*')
-        )
+        .setDescription(body)
         .setFooter({ text: getDisclaimer(lang) });
 
       return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
@@ -572,8 +560,8 @@ async function execute(interaction, { service = economyService } = {}) {
 
     const res = await service.updateSettings({
       acct: userAcct,
-      limit: resetDefault ? undefined : rawLimit,
-      resetLimit: resetDefault,
+      limit: removeOpt ? null : rawLimit,
+      removeLimit: removeOpt,
       member: interaction.member,
       guild: interaction.guild,
       idempotencyKey: `discord:${interaction.id}`,
@@ -586,21 +574,18 @@ async function execute(interaction, { service = economyService } = {}) {
       });
     }
 
-    const r = res.responsible;
-    let desc;
-    if (res.limitMode === 'delayed_increase' && r.pendingLimitIncrease) {
-      const effUnix = Math.floor(r.pendingLimitIncrease.effectiveAt / 1000);
-      desc = isEn
-        ? `⏳ Limit increase to \`${formatPi(r.pendingLimitIncrease.amount, 'en')}\` has been scheduled and will take effect <t:${effUnix}:R> (${economyConfig.RESPONSIBLE.LIMIT_INCREASE_DELAY_HOURS}h safety delay). Current limit remains \`${formatPi(r.dailyLossLimit, 'en')}\`.`
-        : `⏳ Limitini \`${formatPi(r.pendingLimitIncrease.amount, 'tr')}\` seviyesine yükseltme talebin alındı; güvenlik gereği ${economyConfig.RESPONSIBLE.LIMIT_INCREASE_DELAY_HOURS} saat sonra (<t:${effUnix}:R>) yürürlüğe girecek. Güncel limit: \`${formatPi(r.dailyLossLimit, 'tr')}\`.`;
-    } else {
-      desc = isEn
-        ? `✅ Your daily game loss limit is now \`${formatPi(r.dailyLossLimit, 'en')}\` (effective immediately).`
-        : `✅ Günlük oyun kayıp limitin anında \`${formatPi(r.dailyLossLimit, 'tr')}\` olarak güncellendi.`;
-    }
+    const sl = res.selfLimit;
+    const desc =
+      res.limitMode === 'removed' || !sl?.amount
+        ? isEn
+          ? '✅ Your optional daily game loss limit has been **removed immediately**.'
+          : '✅ Kendi günlük oyun kayıp limitin **anında kaldırıldı**.'
+        : isEn
+          ? `✅ Your optional daily game loss limit is now \`${formatPi(sl.amount, 'en')}\` (effective immediately).`
+          : `✅ Kendi günlük oyun kayıp limitin anında \`${formatPi(sl.amount, 'tr')}\` olarak ayarlandı.`;
 
     const embed = new EmbedBuilder()
-      .setTitle(isEn ? '🛡️ Daily Loss Limit Updated' : '🛡️ Günlük Kayıp Limiti Güncellendi')
+      .setTitle(isEn ? '🛡️ Self-Limit Updated' : '🛡️ Kendi Limitin Güncellendi')
       .setColor(COLOR_GREEN)
       .setDescription(desc)
       .setFooter({ text: getDisclaimer(lang) });
@@ -608,56 +593,7 @@ async function execute(interaction, { service = economyService } = {}) {
     return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
   }
 
-  // 8. /pi mola
-  if (sub === 'mola') {
-    const hours = interaction.options.getInteger('sure', true);
-    const labelMap = {
-      1: isEn ? '1 hour' : '1 saat',
-      24: isEn ? '24 hours' : '24 saat',
-      168: isEn ? '7 days' : '7 gün',
-      720: isEn ? '30 days' : '30 gün',
-    };
-
-    const embed = new EmbedBuilder()
-      .setTitle(isEn ? '⏸️ Confirm Responsible Gaming Break' : '⏸️ Sorumlu Oyun Molası Onayı')
-      .setColor(COLOR_AMBER)
-      .setDescription(
-        isEn
-          ? [
-              `You are about to lock **games of chance** on your account for **${labelMap[hours] || `${hours}h`}**.`,
-              '',
-              '⚠️ **Important:** Once started, a break **CANNOT be cancelled or shortened** until it expires naturally.',
-              '✅ Your wallet, daily rewards, transfers, and market remain accessible.',
-            ].join('\n')
-          : [
-              `Hesabında **şans oyunlarını** **${labelMap[hours] || `${hours} saat`}** boyunca kilitlemek üzeresin.`,
-              '',
-              '⚠️ **Önemli:** Mola başlatıldığında süre dolana kadar **GERİ ALINAMAZ ve kısaltılamaz**.',
-              '✅ Cüzdanın, günlük ödüllerin, transferlerin ve borsa açık kalır.',
-            ].join('\n')
-      )
-      .setFooter({ text: getDisclaimer(lang) });
-
-    const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder()
-        .setCustomId(`eco_brk_ok:${interaction.user.id}:${hours}`)
-        .setLabel(isEn ? '✅ Start Break' : '✅ Molayı Başlat')
-        .setStyle(ButtonStyle.Danger),
-      new ButtonBuilder()
-        .setCustomId(`eco_brk_no:${interaction.user.id}`)
-        .setLabel(isEn ? '❌ Cancel' : '❌ Vazgeç')
-        .setStyle(ButtonStyle.Secondary)
-    );
-
-    return interaction.reply({
-      embeds: [embed],
-      components: [row],
-      flags: MessageFlags.Ephemeral,
-      allowedMentions: { parse: [] },
-    });
-  }
-
-  // 9. /pi gizlilik
+  // 8. /pi gizlilik
   if (sub === 'gizlilik') {
     const mode = interaction.options.getString('durum', true);
     const hide = mode === 'hide';
@@ -701,34 +637,43 @@ async function execute(interaction, { service = economyService } = {}) {
     return interaction.reply(payload);
   }
 
-  // 11. /pi yardim-menu
+  // 10. /pi yardim-menu
+  const limitGuideLine =
+    service.config?.SELF_LIMIT_ENABLED !== false
+      ? [
+          isEn
+            ? `• \`/pi limit [amount|remove]\` — Optional personal daily loss limit (instant set/remove; OFF by default)`
+            : `• \`/pi limit [miktar|kaldir]\` — İsteğe bağlı kendi günlük kayıp limitin (anında koy/kaldır; varsayılan KAPALI)`,
+        ]
+      : [];
+
   const guide = isEn
     ? [
-        `• \`/pi balance [public]\` — View wallet, P/L, streak, limits & fact card`,
+        `• \`/pi balance [public]\` — View wallet, P/L, streak & fact card`,
         `• \`/pi daily\` — Claim daily reward *(commands channel)*`,
         `• \`/pi help-package\` — 500 Pi help package if net worth < 200 Pi`,
         `• \`/pi send <user> <amount>\` — Send Pi_COİN *(commands channel)*`,
         `• \`/pi leaderboard [period]\` — Top 10 net worth *(commands channel)*`,
         `• \`/pi history\` — Last 15 ledger movements`,
-        `• \`/pi limit [amount|reset-default]\` — Manage daily game loss limit`,
-        `• \`/pi break <duration>\` — Start an irreversible game break`,
+        ...limitGuideLine,
         `• \`/pi privacy <mode>\` — Hide/show your name on the leaderboard`,
         `• \`/pi info\` — Learn about Pi_COİN & lore facts`,
         '',
+        `🎲 **Games & Bankruptcy:** You can bet up to your wallet balance; when your wallet runs out (bankrupt), you cannot play; daily reward and help package recover you.`,
         `ℹ️ ${getPiNetworkNote('en')}`,
       ].join('\n')
     : [
-        `• \`/pi bakiye [herkese-goster]\` — Cüzdan, kâr/zarar, seri, limit ve bilgi kartı`,
+        `• \`/pi bakiye [herkese-goster]\` — Cüzdan, kâr/zarar, seri ve bilgi kartı`,
         `• \`/pi gunluk\` — Günlük ödülünü al *(komut kanalında)*`,
         `• \`/pi yardim\` — Net servet 200 Pi altındaysa 500 Pi yardım paketi`,
         `• \`/pi gonder <kisi> <miktar>\` — Başka üyeye Pi_COİN gönder *(komut kanalında)*`,
         `• \`/pi siralama [donem]\` — Net servet ilk 10 *(komut kanalında)*`,
         `• \`/pi gecmis\` — Son 15 hareketin (sayfalı)`,
-        `• \`/pi limit [miktar|varsayilan]\` — Günlük şans oyunu kayıp limitin`,
-        `• \`/pi mola <sure>\` — Geri alınamaz şans oyunları molası`,
+        ...limitGuideLine,
         `• \`/pi gizlilik <durum>\` — Sıralamada adını gizle/göster`,
         `• \`/pi bilgi\` — Pi_COİN hakkında bilgi ve rastgele Bilgi Kartı`,
         '',
+        `🎲 **Oyun ve İflas Kuralı:** Parana kadar bahis yapabilirsin; paran bitince (iflas) oynayamazsın; günlük maaş ve yardım paketi seni kurtarır.`,
         `ℹ️ ${getPiNetworkNote('tr')}`,
       ].join('\n');
 

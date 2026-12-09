@@ -3,9 +3,9 @@
  *
  * - Yeni eklenen TEK slash komutudur (/sans, en-US: /games).
  * - Oynanan alt komutlar YALNIZCA COMMAND_CHANNEL_IDS içinde çalışır; bilgi ve dogrula her yerde ephemeral çalışır.
- * - Her mesajın altbilgisinde "Sanal oyun parası; gerçek değeri yoktur. 🔞 Sorumlu oyna." yer alır.
+ * - Her mesajın altbilgisinde "Sanal oyun parasıdır; gerçek değeri yoktur." yer alır.
  * - Herkese açık oyun mesajları 15 dk sonra otomatik temizlenir; allowedMentions: { parse: [] } (düello B etiketi hariç).
- * - Bahis alanı tam sayı veya "%25", "yarisi", "hepsi" destekler (üst sınıra otomatik kırpılır).
+ * - Bahis alanı tam sayı veya "%25", "%50", "yarisi", "hepsi" destekler (bahis tavanı cüzdanın tamamıdır).
  */
 
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
@@ -223,8 +223,8 @@ const data = new SlashCommandBuilder()
         o
           .setName('bahis')
           .setNameLocalizations({ 'en-US': 'bet' })
-          .setDescription('Bahis (10–5.000 Pi)')
-          .setDescriptionLocalizations({ 'en-US': 'Bet (10–5,000 Pi)' })
+          .setDescription('Bahis (en az 10 Pi, cüzdan bakiyen kadar veya hepsi)')
+          .setDescriptionLocalizations({ 'en-US': 'Bet (min 10 Pi, up to your wallet balance or all)' })
           .setRequired(true)
       )
   )
@@ -248,8 +248,8 @@ const data = new SlashCommandBuilder()
     sub
       .setName('bilgi')
       .setNameLocalizations({ 'en-US': 'info' })
-      .setDescription('Oyun kuralları, ödeme tabloları, hedef RTP ve sorumlu oyun bilgisi')
-      .setDescriptionLocalizations({ 'en-US': 'Game rules, paytables, target RTP, and responsible gaming' })
+      .setDescription('Oyun kuralları, ödeme tabloları, hedef RTP ve iflas kuralı')
+      .setDescriptionLocalizations({ 'en-US': 'Game rules, paytables, target RTP, and bankruptcy rule' })
       .addStringOption((o) =>
         o
           .setName('oyun')
@@ -454,6 +454,7 @@ async function execute(interaction, { games = defaultGamesService, skipAnimation
       challengerName: interaction.member?.displayName || interaction.user.username,
       opponentDiscordId: targetUser.id,
       opponentName: targetUser.globalName || targetUser.username,
+      payoutCapNotice: res.payoutCapNotice,
       lang,
     });
     const msg = await interaction.reply({ ...payload, fetchReply: true });

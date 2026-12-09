@@ -3,7 +3,7 @@
  *
  * - /aktivitem görsel dilini ve Components V2 ContainerBuilder / SeparatorBuilder yapısını yeniden kullanır.
  * - Her kullanıcıya dönük metin ve altbilgide kapalı devre sanal para ibaresini zorunlu olarak ekler.
- * - Tüm 'eco_*' buton etkileşimlerini (transfer onayı, mola onayı, geçmiş sayfalama, bilgi yenileme,
+ * - Tüm 'eco_*' buton etkileşimlerini (transfer onayı, geçmiş sayfalama, bilgi yenileme,
  *   Developer bakiye düzeltme iki adımlı onayı) güvenli sahip/yetki kontrolüyle işler.
  */
 
@@ -21,6 +21,7 @@ const economyConfig = require('../../config/economy.config');
 const { resolveLang } = require('../utils/i18n');
 const { escapeEmbedText } = require('../utils/inputSanitizer');
 const { formatNumber, formatPi, formatSignedPi, toBigIntStrict } = require('./money');
+const { formatBankruptMessage } = require('./responsible');
 const {
   economyService: defaultEconomyService,
   formatDiscordAcct,
@@ -137,17 +138,18 @@ function formatEconomyErrorMessage(res, lang = 'tr') {
           : '⚠️ Bu işlem için günlük limite ulaştın.';
       }
       break;
-    case 'ON_BREAK': {
-      const untilUnix = res?.breakUntil ? Math.floor(res.breakUntil / 1000) : null;
-      body = isEn
-        ? `⏸️ You are currently on a responsible gaming break${untilUnix ? ` until <t:${untilUnix}:R>` : ''}. Breaks cannot be shortened or cancelled.`
-        : `⏸️ Şu an aktif bir oyun molasındasın${untilUnix ? ` (bitiş: <t:${untilUnix}:R>)` : ''}. Mola kısaltılamaz veya geri alınamaz.`;
+    case 'BANKRUPT':
+      body = formatBankruptMessage(res?.minBet || economyConfig.GAME_LIMITS?.GENERAL_MIN_BET || 10, lang);
       break;
-    }
-    case 'LOSS_LIMIT_REACHED':
+    case 'SELF_LIMIT_REACHED':
       body = isEn
-        ? '🛡️ You reached your daily game loss limit. Games unlock at 00:00 (Europe/Istanbul).'
-        : '🛡️ Günlük oyun kayıp limitine ulaştın. Oyunlar yarın 00:00 (Europe/Istanbul) itibarıyla tekrar açılır.';
+        ? '🛡️ You reached your own daily game loss limit. It resets at 00:00 (Europe/Istanbul) or you can remove it instantly with `/pi limit remove:true`.'
+        : '🛡️ Kendi koyduğun günlük kayıp limitin doldu. Yarın 00:00 (Europe/Istanbul) itibarıyla sıfırlanır veya `/pi limit kaldir:true` ile anında kaldırabilirsin.';
+      break;
+    case 'SELF_LIMIT_DISABLED':
+      body = isEn
+        ? 'ℹ️ Optional self-limit is currently disabled.'
+        : 'ℹ️ İsteğe bağlı kendi limit özelliği şu an kapalıdır.';
       break;
     case 'ECONOMY_WRITE_LOCKED':
       body = isEn
@@ -193,7 +195,7 @@ function getLedgerTypeLabel(type, lang = 'tr') {
     game_duel: isEn ? 'Duel' : 'Düello',
     game_other: isEn ? 'Chance Game' : 'Şans Oyunu',
     admin_adjust: isEn ? 'Admin Adjustment' : 'Yönetici Düzeltmesi',
-    admin_break_reset: isEn ? 'Admin Break Reset' : 'Yönetici Mola Sıfırlama',
+    admin_event: isEn ? 'Admin Event' : 'Yönetici İşlemi',
     account_delete: isEn ? 'Account Closure Burn' : 'Hesap Kapanış Yakımı',
     // Geriye dönük iç tür eşlemeleri
     'faucet.start': isEn ? 'Welcome Balance' : 'Başlangıç Bakiyesi',
@@ -211,7 +213,6 @@ function getLedgerTypeLabel(type, lang = 'tr') {
     'market.buy': isEn ? 'Market Buy' : 'Borsa Alış',
     'market.sell': isEn ? 'Market Sell' : 'Borsa Satış',
     'admin.adjust': isEn ? 'Admin Adjustment' : 'Yönetici Düzeltmesi',
-    'admin.break.reset': isEn ? 'Admin Break Reset' : 'Yönetici Mola Sıfırlama',
     'account.delete.burn': isEn ? 'Account Closure Burn' : 'Hesap Kapanış Yakımı',
   };
   return map[type] || type;
@@ -284,23 +285,14 @@ function buildBalanceCardPayload({
       ? `🔥 **Daily Streak:** \`${summary.daily.streak}\` • ✅ Daily reward ready (\`/pi daily\`)`
       : `🔥 **Günlük Seri:** \`${summary.daily.streak}\` • ✅ Günlük ödül hazır (\`/pi gunluk\`)`;
 
-  const resp = summary.responsible;
-  const limitPendingText = resp.pendingLimitIncrease
-    ? isEn
-      ? ` *(pending ${formatPi(resp.pendingLimitIncrease.amount, 'en')} <t:${Math.floor(resp.pendingLimitIncrease.effectiveAt / 1000)}:R>)*`
-      : ` *(bekleyen ${formatPi(resp.pendingLimitIncrease.amount, 'tr')} <t:${Math.floor(resp.pendingLimitIncrease.effectiveAt / 1000)}:R>)*`
-    : '';
-  const breakText = resp.onBreak && resp.breakUntil
-    ? isEn
-      ? `⏸️ Active until <t:${Math.floor(resp.breakUntil / 1000)}:R>`
-      : `⏸️ Aktif (<t:${Math.floor(resp.breakUntil / 1000)}:R>)`
-    : isEn
-      ? 'None'
-      : 'Yok';
-
-  const responsibleLine = isEn
-    ? `🛡️ **Daily Loss Limit:** \`${formatPi(resp.dailyLossLimit, 'en')}\`${limitPendingText} • **Break:** ${breakText}`
-    : `🛡️ **Günlük Kayıp Limiti:** \`${formatPi(resp.dailyLossLimit, 'tr')}\`${limitPendingText} • **Mola:** ${breakText}`;
+  // Yalnızca üye kendi limitini açıkça koyduysa tek satır görünür (varsayılan limit YOKTUR)
+  const selfLim = summary.selfLimit;
+  const selfLimitLine =
+    selfLim && selfLim.enabled && selfLim.amount
+      ? isEn
+        ? `🛡️ **Your own limit:** \`${formatPi(selfLim.amount, 'en')}\``
+        : `🛡️ **Kendi limitin:** \`${formatPi(selfLim.amount, 'tr')}\``
+      : null;
 
   const factLine = fact
     ? isEn
@@ -346,7 +338,12 @@ function buildBalanceCardPayload({
       )
       .addTextDisplayComponents(
         new TextDisplayBuilder().setContent(
-          [dailyLine, responsibleLine, ...(factLine ? ['', factLine] : []), disclaimerLine].join('\n')
+          [
+            dailyLine,
+            ...(selfLimitLine ? [selfLimitLine] : []),
+            ...(factLine ? ['', factLine] : []),
+            disclaimerLine,
+          ].join('\n')
         )
       );
 
@@ -373,7 +370,7 @@ function buildBalanceCardPayload({
         pnlBreakdown,
         '━━━━━━━━━━━━━━━━━━━━',
         dailyLine,
-        responsibleLine,
+        ...(selfLimitLine ? [selfLimitLine] : []),
         ...(factLine ? ['', factLine] : []),
       ]
         .join('\n')
@@ -474,6 +471,7 @@ function buildInfoCardPayload({ userId, fact, lang = 'tr' }) {
         `• **No Real Value:** ${getDisclaimer('en')}`,
         `• **Independent:** ${getPiNetworkNote('en')}`,
         `• **No Buy/Cashout:** ${cur.NAME} cannot be purchased, sold, or converted into real money, Robux, or any external asset.`,
+        `• **Games & Bankruptcy Rule:** You can bet up to your wallet balance; when your wallet runs out (bankrupt), you cannot play; daily reward (\`/pi daily\`) and help package (\`/pi help-package\`) recover you. Optionally set or instantly remove your own daily loss limit via \`/pi limit\`.`,
         '',
         fact ? `💡 **Did you know?** *(Rarity: \`${fact.rarity}\`)*\n> ${fact.text}` : '',
       ]
@@ -486,6 +484,7 @@ function buildInfoCardPayload({ userId, fact, lang = 'tr' }) {
         `• **Gerçek Değeri Yoktur:** ${getDisclaimer('tr')}`,
         `• **Bağımsızdır:** ${getPiNetworkNote('tr')}`,
         `• **Alım/Satım/Çekim Yok:** ${cur.NAME} gerçek paraya, Robux'a veya herhangi bir dış varlığa çevrilemez ve satılamaz.`,
+        `• **Oyun ve İflas Kuralı:** Parana kadar bahis yapabilirsin; paran bitince (iflas) oynayamazsın; günlük maaş (\`/pi gunluk\`) ve yardım paketi (\`/pi yardim\`) seni kurtarır. İstersen \`/pi limit\` ile kendi günlük kayıp limitini koyup anında kaldırabilirsin.`,
         '',
         fact ? `💡 **Biliyor muydun?** *(Nadirlik: \`${fact.rarity}\`)*\n> ${fact.text}` : '',
       ]
@@ -589,67 +588,7 @@ async function handleEconomyButton(interaction, { service = defaultEconomyServic
     });
   }
 
-  // 3. Mola Onay: eco_brk_ok:<userId>:<hours>
-  if (customId.startsWith('eco_brk_ok:')) {
-    const [, ownerId, rawHours] = customId.split(':');
-    if (ownerId !== interaction.user.id) {
-      return interaction.reply({
-        content: isEn
-          ? `❌ Only the command owner can confirm this break.\n-# ${getDisclaimer('en')}`
-          : `❌ Bu molayı yalnızca komutu kullanan kişi onaylayabilir.\n-# ${getDisclaimer('tr')}`,
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-
-    const res = await service.takeBreak({
-      acct: formatDiscordAcct(interaction.user.id),
-      hours: Number(rawHours),
-      member: interaction.member,
-      guild: interaction.guild,
-      idempotencyKey: `discord:${interaction.id}`,
-    });
-
-    if (!res.ok) {
-      return interaction.update({
-        content: formatEconomyErrorMessage(res, lang),
-        embeds: [],
-        components: [],
-      });
-    }
-
-    const untilUnix = Math.floor(res.breakUntil / 1000);
-    const embed = new EmbedBuilder()
-      .setTitle(isEn ? '⏸️ Responsible Gaming Break Active' : '⏸️ Sorumlu Oyun Molası Başlatıldı')
-      .setColor(COLOR_AMBER)
-      .setDescription(
-        isEn
-          ? `Games of chance are now locked until <t:${untilUnix}:F> (<t:${untilUnix}:R>).\nThis break **cannot be shortened or undone**. Wallet and market remain accessible.`
-          : `Şans oyunları <t:${untilUnix}:F> (<t:${untilUnix}:R>) tarihine kadar kilitlendi.\nBu mola **kısaltılamaz ve geri alınamaz**. Cüzdan ve borsa açık kalır.`
-      )
-      .setFooter({ text: getDisclaimer(lang) });
-
-    return interaction.update({ content: '', embeds: [embed], components: [] });
-  }
-
-  // 4. Mola Vazgeç: eco_brk_no:<userId>
-  if (customId.startsWith('eco_brk_no:')) {
-    const ownerId = customId.slice('eco_brk_no:'.length);
-    if (ownerId !== interaction.user.id) {
-      return interaction.reply({
-        content: isEn ? '❌ Not your menu.' : '❌ Bu menü sana ait değil.',
-        flags: MessageFlags.Ephemeral,
-      });
-    }
-    return interaction.update({
-      content: isEn
-        ? `❌ Break request cancelled.\n-# ${getDisclaimer('en')}`
-        : `❌ Mola isteği iptal edildi.\n-# ${getDisclaimer('tr')}`,
-      embeds: [],
-      components: [],
-    });
-  }
-
-  // 5. Geçmiş Sayfalama: eco_hist:<userId>:<page>
+  // 3. Geçmiş Sayfalama: eco_hist:<userId>:<page>
   if (customId.startsWith('eco_hist:')) {
     const [, ownerId, rawPage] = customId.split(':');
     if (ownerId !== interaction.user.id) {
