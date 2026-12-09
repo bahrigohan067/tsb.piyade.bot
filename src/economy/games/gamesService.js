@@ -1,11 +1,11 @@
 /**
- * Pi_COİN 8 Şans Oyunu Ortak Motor ve Kalıcılık Servisi (src/economy/games/gamesService.js)
+ * Pi_COİN 9 Şans Oyunu Ortak Motor ve Kalıcılık Servisi (src/economy/games/gamesService.js)
  *
  * Discord (/sans) ve Web Sitesi (/api/economy/games/*) bu tek ortak motoru kullanır:
- * - 8 oyun: yazitura, slot, blackjack, roket, mayin, cark (+ günlük bedava çark), piyango, duello
+ * - 9 oyun: yazitura, slot, blackjack, roket, mayin, cark (+ günlük bedava çark), piyango, duello, kazikazan
  * - Kanıtlanabilir adil sonuçlar (HMAC-SHA256; Math.random KESİNLİKLE YOK)
  * - Escrow muhasebesi (tur başı game.bet -> sys:escrow; sonuç -> game.win / game.settle / game.refund)
- * - Sorumlu oyun zorlaması (canPlayGames, min(oyunSınırı, cüzdan %25), 6 sn bekleme, eşzamanlı 1/2 sınırı, 3 tekrar sınırı)
+ * - İflas kuralı ve cüzdan bahis tavanı (cüzdan < minBet -> BANKRUPT; bahis cüzdan kadar; ödeme tavanı 5.000.000 Pi)
  * - Zaman aşımı ve bot yeniden başlatma kurtarması (hiçbir tur askıda kalmaz)
  * - Platform bütünlüğü (bir tur başladığı platformda devam eder; diğer platformda uyarı/otomatik çözüm)
  * - Kimliksiz 7 günlük/toplam oyun istatistikleri ve RTP sapma uyarısı
@@ -20,9 +20,14 @@ const gamesConfig = require('../../../config/games.economy.config');
 const { escapeEmbedText } = require('../../utils/inputSanitizer');
 const { economyService: defaultEconomyService, parseAcct } = require('../index');
 const { marketService: defaultMarketService } = require('../market');
-const { toBigIntStrict, toAmountString, minBigInt, absBigInt, formatPi } = require('../money');
+const { toBigIntStrict, toAmountString, absBigInt, formatPi } = require('../money');
 const { getIstanbulDay, getZonedDateParts, getNextIstanbulMidnightMs, getIstanbulWeekKey } = require('../time');
-const { trackGameSession, getLossStatus, evaluateCanPlayGames, serializeResponsibleStatus } = require('../responsible');
+const {
+  formatBankruptMessage,
+  getLossStatus,
+  evaluateCanPlayGames,
+  serializeSelfLimitStatus,
+} = require('../responsible');
 const {
   generateServerSeedCommit,
   generateRoundId,
@@ -40,6 +45,7 @@ const {
 } = require('./provablyFair');
 const {
   multiplyBetDown,
+  computePayoutCapInfo,
   parseBetInput,
   evaluateBlackjackHand,
   playDealerHand,
@@ -112,7 +118,6 @@ class GamesService {
     this.duels = new Map();              // duelId -> DuelRecord
     this.freeWheelDays = new Map();      // acct -> 'YYYY-MM-DD'
     this.lastPlayAt = new Map();         // acct -> ms
-    this.consecutiveReplays = new Map(); // acct -> { game, count, lastAt }
     this.duelDaily = {
       day: null,
       userCounts: {},
@@ -236,11 +241,6 @@ class GamesService {
           if (Number.isFinite(Number(v))) this.lastPlayAt.set(k, Number(v));
         }
       }
-      if (raw.consecutiveReplays && typeof raw.consecutiveReplays === 'object') {
-        for (const [k, v] of Object.entries(raw.consecutiveReplays)) {
-          if (v && typeof v === 'object') this.consecutiveReplays.set(k, v);
-        }
-      }
       if (raw.duelDaily && typeof raw.duelDaily === 'object') {
         const pairNet = {};
         for (const [k, v] of Object.entries(raw.duelDaily.pairNet || {})) {
@@ -349,7 +349,6 @@ class GamesService {
       duels: Object.fromEntries([...this.duels.entries()].slice(-100)),
       freeWheelDays: Object.fromEntries(this.freeWheelDays.entries()),
       lastPlayAt: Object.fromEntries(this.lastPlayAt.entries()),
-      consecutiveReplays: Object.fromEntries(this.consecutiveReplays.entries()),
       duelDaily: {
         day: this.duelDaily.day,
         userCounts: this.duelDaily.userCounts,
@@ -486,7 +485,6 @@ class GamesService {
     if (status === 'deleted') {
       this.freeWheelDays.delete(acct);
       this.lastPlayAt.delete(acct);
-      this.consecutiveReplays.delete(acct);
       this.persistState();
     }
   }
@@ -494,6 +492,21 @@ class GamesService {
   // =========================================================================
   // ESCROW DEFTER YARDIMCILARI (DEĞİŞMEZLER %100 KORUNUR)
   // =========================================================================
+
+  /**
+   * Tur başına en yüksek ödeme tavanını döndürür (genel: ECONOMY.MAX_PAYOUT_PER_ROUND = 5.000.000 Pi;
+   * Kazı Kazan kendi sabit 100.000 Pi tavanıyla sınırlandırılır).
+   */
+  _getPayoutCap(gameId = null) {
+    const globalCap = BigInt(
+      this.economy.config.MAX_PAYOUT_PER_ROUND || this.config.GENERAL.MAX_PAYOUT_PER_ROUND || 5_000_000
+    );
+    if (gameId === 'kazikazan') {
+      const scCap = BigInt(this.config.GAMES.kazikazan?.MAX_PAYOUT || 100_000);
+      return scCap < globalCap ? scCap : globalCap;
+    }
+    return globalCap;
+  }
 
   async _escrowBet({ acct, amount, game, roundId, commitHash, idempotencyKey = null, now = this.now() }) {
     const sys = this.economy.config.SYSTEM_ACCOUNTS;
@@ -562,7 +575,6 @@ class GamesService {
 
     await this.economy.store.appendLedger(batch);
     const acc = this.economy.store.getAccount(acct);
-    const sessionInfo = acc ? trackGameSession(acc, { now, config: this.economy.config }) : { sessionReminder: false, sessionMinutes: 0 };
     const lossAfter = acc ? getLossStatus(acc, { now, config: this.economy.config }) : null;
 
     this._recordGameStats(game, staked, payout, now);
@@ -571,8 +583,6 @@ class GamesService {
 
     return {
       balance: acc ? acc.balance : 0n,
-      sessionReminder: sessionInfo.sessionReminder,
-      sessionMinutes: sessionInfo.sessionMinutes,
       lossStatus: lossAfter,
     };
   }
@@ -596,7 +606,7 @@ class GamesService {
   }
 
   // =========================================================================
-  // ORTAK ÖN KONTROL (SORUMLU OYUN, BAHİS SINIRI, EŞZAMANLILIK, BEKLEME)
+  // ORTAK ÖN KONTROL (İFLAS KURALI, CÜZDAN BAHSİ, EŞZAMANLILIK, TEKNİK BEKLEME)
   // =========================================================================
 
   _getActiveSessionsForAccount(acct) {
@@ -607,38 +617,25 @@ class GamesService {
     return list;
   }
 
-  _updateReplayStreak(acct, gameId, now) {
-    const prev = this.consecutiveReplays.get(acct);
-    let count = 1;
-    if (prev && prev.game === gameId && now - prev.lastAt < 10 * 60 * 1000) {
-      count = prev.count + 1;
-    }
-    this.consecutiveReplays.set(acct, { game: gameId, count, lastAt: now });
-    const limit = Number(this.config.GENERAL.MAX_CONSECUTIVE_REPLAY || 3);
-    return {
-      consecutiveCount: count,
-      replayAllowed: count < limit,
-      replayLimit: limit,
-    };
-  }
-
   /**
    * Zaten hesap kilidi (withAccountLock) içindeyken re-entrant kilit almadan
    * hesabı tembel açar ve canPlayGames kurallarını doğrudan uygular (deadlock imkânsız).
    */
-  async _canPlayGamesLocked(acct, { member = null, guild = null, betAmount = null, now = this.now() } = {}) {
+  async _canPlayGamesLocked(
+    acct,
+    { member = null, guild = null, betAmount = null, minBet = null, now = this.now() } = {}
+  ) {
     const elig = await this.economy.checkEligibility(acct, { member, guild });
     if (!elig.eligible) {
       return { ok: false, reason: elig.code, detail: elig.reason };
     }
     const { account } = await this.economy._ensureAccountLocked(elig.parsed, { member: elig.member, now });
-    const isNew = this.economy.isNewMemberAccount(elig.parsed.acct, { member: elig.member, now });
     return evaluateCanPlayGames({
       account,
       eligibility: elig,
       member: elig.member,
       betAmount,
-      isNewMember: isNew,
+      minBet,
       writeLocked: this.economy.store.writeLocked,
       now,
       config: this.economy.config,
@@ -668,13 +665,43 @@ class GamesService {
       return { ok: false, code: 'VALIDATION_ERROR', error: 'Geçersiz hesap kimliği.' };
     }
 
-    // 1. Çekirdek sorumlu oyun kapısı (kilit içinde deadlock olmadan doğrudan çalışır)
-    const gate = await this._canPlayGamesLocked(parsedAcct.acct, { member, guild, betAmount: null, now });
+    // Seçilen oyun için en düşük bahis (Kazı Kazan'da seçili bilet fiyatı; genelde 10 Pi)
+    const minBet =
+      gameId === 'kazikazan'
+        ? BigInt(Math.max(1, Math.floor(Number(rawBet) || gameCfg.MIN_BET || 25)))
+        : BigInt(gameCfg.MIN_BET ?? this.config.GENERAL.MIN_BET ?? 10);
+
+    // 1. Çekirdek oyun uygunluk / iflas / isteğe bağlı kendi limiti kapısı
+    const gate = await this._canPlayGamesLocked(parsedAcct.acct, {
+      member,
+      guild,
+      betAmount: null,
+      minBet,
+      now,
+    });
     if (!gate.ok) {
-      const mappedCode = gate.reason === 'GAMES_ROLE_REQUIRED' ? 'ROLE_REQUIRED' : gate.reason;
+      if (gate.reason === 'BANKRUPT') {
+        return {
+          ok: false,
+          code: 'BANKRUPT',
+          minBet: toAmountString(minBet),
+          balance: toAmountString(gate.balance ?? 0n),
+          error: formatBankruptMessage(minBet, 'tr'),
+          errorEn: formatBankruptMessage(minBet, 'en'),
+          detail: gate,
+        };
+      }
+      if (gate.reason === 'SELF_LIMIT_REACHED') {
+        return {
+          ok: false,
+          code: 'SELF_LIMIT_REACHED',
+          error: 'Kendi koyduğun günlük kayıp limitin doldu.',
+          detail: gate,
+        };
+      }
       return {
         ok: false,
-        code: mappedCode,
+        code: gate.reason,
         error: 'Şans oyunu şu an oynanamıyor.',
         detail: gate,
       };
@@ -714,8 +741,8 @@ class GamesService {
       };
     }
 
-    // 3. Genel bekleme süresi (aynı hesapta oyunlar arası 6 sn)
-    const cdSec = Number(this.config.GENERAL.COOLDOWN_SEC ?? 6);
+    // 3. Teknik bekleme süresi (aynı hesapta turlar arası 2 sn)
+    const cdSec = Number(this.config.GENERAL.COOLDOWN_SEC ?? 2);
     const lastAt = this.lastPlayAt.get(parsedAcct.acct) || 0;
     if (!bypassCooldown && cdSec > 0 && now - lastAt < cdSec * 1000) {
       return {
@@ -731,27 +758,29 @@ class GamesService {
       return { ok: false, code: 'ACCOUNT_NOT_ELIGIBLE', error: 'Hesap bulunamadı.' };
     }
 
-    const minBet = BigInt(gameCfg.MIN_BET ?? this.config.GENERAL.MIN_BET ?? 10);
-    const gameMax = BigInt(gameCfg.MAX_BET ?? 10_000);
-    const walletPct = Number(this.config.GENERAL.WALLET_MAX_BET_PCT ?? 25);
-    const newMemberCap = gate.isNewMember ? BigInt(this.economy.config.RESPONSIBLE.NEW_MEMBER_MAX_BET || 100) : null;
-
+    // Bahis tavanı cüzdanın kendisidir ("parası kadar oynasın")
     const betParsed = parseBetInput(rawBet, {
       walletBalance: account.balance,
-      gameMaxBet: gameMax,
-      newMemberMaxBet: newMemberCap,
       minBet,
-      walletPct,
     });
     if (!betParsed.ok) {
+      if (betParsed.code === 'BANKRUPT') {
+        return {
+          ok: false,
+          code: 'BANKRUPT',
+          minBet: toAmountString(minBet),
+          balance: toAmountString(account.balance),
+          error: formatBankruptMessage(minBet, 'tr'),
+          errorEn: formatBankruptMessage(minBet, 'en'),
+        };
+      }
       return {
         ok: false,
         code: betParsed.code || 'INVALID_AMOUNT',
         minBet: toAmountString(minBet),
-        maxBet: toAmountString(betParsed.effectiveMax || 0n),
         error:
           betParsed.code === 'BET_TOO_LOW'
-            ? `Bahis tutarı alt sınırın (${minBet} Pi) veya izinli cüzdan üst sınırının altında.`
+            ? `En düşük bahis ${minBet} Pi'dir.`
             : 'Geçersiz bahis tutarı.',
       };
     }
@@ -774,35 +803,16 @@ class GamesService {
         error: 'Bahis için cüzdan bakiyen yetersiz.',
       };
     }
-    if (gate.isNewMember && newMemberCap !== null && bet > newMemberCap) {
-      return {
-        ok: false,
-        code: 'NEW_MEMBER_MAX_BET',
-        maxBet: toAmountString(newMemberCap),
-        error: `Yeni üyeler ilk ${this.economy.config.NEW_MEMBER_HOURS} saatte en fazla ${newMemberCap} Pi bahis yapabilir.`,
-      };
-    }
-
-    const maxAllowed = minBigInt(gameMax, (account.balance * BigInt(walletPct)) / 100n);
-    if (bet > maxAllowed) {
-      return {
-        ok: false,
-        code: 'BET_TOO_HIGH',
-        maxBet: toAmountString(maxAllowed),
-        gameMaxBet: toAmountString(gameMax),
-        walletPct,
-        error: `Bahis üst sınırı: ${maxAllowed} Pi (oyun sınırı ve cüzdanın %${walletPct}'inden küçük olanı).`,
-      };
-    }
 
     return {
       ok: true,
       acct: parsedAcct.acct,
       bet,
+      minBet,
       gameCfg,
       gate,
       clampedFromKeyword: betParsed.clampedFromKeyword,
-      maxAllowed,
+      maxAllowed: account.balance,
     };
   }
 
@@ -881,11 +891,18 @@ class GamesService {
       // ---- 1. YAZI-TURA (anlık) ----
       if (cleanGame === 'yazitura') {
         const choice = String(options?.choice || options?.pick || 'yazi').toLowerCase() === 'tura' ? 'tura' : 'yazi';
+        const capInfo = computePayoutCapInfo({
+          bet,
+          maxGameMult: gameCfg.PAYOUT,
+          payoutCap: this._getPayoutCap(cleanGame),
+        });
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
         const outcome = deriveCoinFlip({ serverSeed, acct: parsedAcct.acct, nonce, choice, winPct: gameCfg.WIN_PCT });
-        const payout = outcome.won ? multiplyBetDown(bet, gameCfg.PAYOUT) : 0n;
+        const rawPayout = outcome.won ? multiplyBetDown(bet, gameCfg.PAYOUT) : 0n;
+        const payout = rawPayout > capInfo.payoutCap ? capInfo.payoutCap : rawPayout;
+        const payoutCapApplied = rawPayout > capInfo.payoutCap;
         const settled = await this._settleEscrow({
           acct: parsedAcct.acct,
           staked: bet,
@@ -895,7 +912,6 @@ class GamesService {
           commitHash,
           now,
         });
-        const replay = this._updateReplayStreak(parsedAcct.acct, cleanGame, now);
 
         const proofRecord = {
           roundId,
@@ -926,15 +942,15 @@ class GamesService {
           face: outcome.face,
           win: outcome.win,
           payout: payoutStr,
+          payoutCap: capInfo.payoutCapStr,
+          payoutCapApplied,
+          payoutCapNotice: capInfo.notice,
           proof: { roundId, nonce, commitHash, serverSeed },
           betAmount: toAmountString(bet),
           winAmount: payoutStr,
           netDelta: toAmountString(payout - bet),
           balance: toAmountString(settled.balance),
           outcome,
-          sessionReminder: settled.sessionReminder,
-          sessionMinutes: settled.sessionMinutes,
-          replay,
         };
         this._emitSse('game', { acct: parsedAcct.acct, platform, game: cleanGame, roundId, status: 'settled', netDelta: result.netDelta, ts: now });
         if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
@@ -943,11 +959,19 @@ class GamesService {
 
       // ---- 2. PİYADE SLOT (anlık, sunucuda kesinleşir, animasyon kozmetik) ----
       if (cleanGame === 'slot') {
+        const slotMaxMult = Math.max(...(gameCfg.SYMBOLS || []).map((s) => Number(s.tripleMult) || 0), 1);
+        const capInfo = computePayoutCapInfo({
+          bet,
+          maxGameMult: slotMaxMult,
+          payoutCap: this._getPayoutCap(cleanGame),
+        });
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
         const outcome = deriveSlotSpin({ serverSeed, acct: parsedAcct.acct, nonce, symbols: gameCfg.SYMBOLS });
-        const payout = outcome.multiplier > 0 ? multiplyBetDown(bet, outcome.multiplier) : 0n;
+        const rawPayout = outcome.multiplier > 0 ? multiplyBetDown(bet, outcome.multiplier) : 0n;
+        const payout = rawPayout > capInfo.payoutCap ? capInfo.payoutCap : rawPayout;
+        const payoutCapApplied = rawPayout > capInfo.payoutCap;
         const settled = await this._settleEscrow({
           acct: parsedAcct.acct,
           staked: bet,
@@ -957,7 +981,6 @@ class GamesService {
           commitHash,
           now,
         });
-        const replay = this._updateReplayStreak(parsedAcct.acct, cleanGame, now);
 
         this._saveCompletedRound({
           roundId,
@@ -984,12 +1007,12 @@ class GamesService {
           serverSeed,
           betAmount: toAmountString(bet),
           winAmount: toAmountString(payout),
+          payoutCap: capInfo.payoutCapStr,
+          payoutCapApplied,
+          payoutCapNotice: capInfo.notice,
           netDelta: toAmountString(payout - bet),
           balance: toAmountString(settled.balance),
           outcome,
-          sessionReminder: settled.sessionReminder,
-          sessionMinutes: settled.sessionMinutes,
-          replay,
         };
         this._emitSse('game', { acct: parsedAcct.acct, platform, game: cleanGame, roundId, status: 'settled', netDelta: result.netDelta, ts: now });
         if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
@@ -998,6 +1021,12 @@ class GamesService {
 
       // ---- 6. TAÇ ÇARKI (bahisli anlık — 48 dilimli sabit yerleşim) ----
       if (cleanGame === 'cark') {
+        const wheelMaxMult = Math.max(...(gameCfg.SLICES || []).map((s) => Number(s.mult) || 0), 1);
+        const capInfo = computePayoutCapInfo({
+          bet,
+          maxGameMult: wheelMaxMult,
+          payoutCap: this._getPayoutCap(cleanGame),
+        });
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
@@ -1009,7 +1038,9 @@ class GamesService {
           layout: gameCfg.LAYOUT,
           layoutVersion: gameCfg.LAYOUT_VERSION,
         });
-        const payout = outcome.mult > 0 ? multiplyBetDown(bet, outcome.mult) : 0n;
+        const rawPayout = outcome.mult > 0 ? multiplyBetDown(bet, outcome.mult) : 0n;
+        const payout = rawPayout > capInfo.payoutCap ? capInfo.payoutCap : rawPayout;
+        const payoutCapApplied = rawPayout > capInfo.payoutCap;
         const settled = await this._settleEscrow({
           acct: parsedAcct.acct,
           staked: bet,
@@ -1019,7 +1050,6 @@ class GamesService {
           commitHash,
           now,
         });
-        const replay = this._updateReplayStreak(parsedAcct.acct, cleanGame, now);
 
         this._saveCompletedRound({
           roundId,
@@ -1050,15 +1080,15 @@ class GamesService {
           sliceCount: outcome.sliceCount,
           layoutVersion: outcome.layoutVersion,
           payout: payoutStr,
+          payoutCap: capInfo.payoutCapStr,
+          payoutCapApplied,
+          payoutCapNotice: capInfo.notice,
           proof: { roundId, nonce, commitHash, serverSeed, sliceIndex: outcome.sliceIndex },
           betAmount: toAmountString(bet),
           winAmount: payoutStr,
           netDelta: toAmountString(payout - bet),
           balance: toAmountString(settled.balance),
           outcome,
-          sessionReminder: settled.sessionReminder,
-          sessionMinutes: settled.sessionMinutes,
-          replay,
         };
         this._emitSse('game', { acct: parsedAcct.acct, platform, game: cleanGame, roundId, status: 'settled', netDelta: result.netDelta, ts: now });
         if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
@@ -1068,6 +1098,11 @@ class GamesService {
       // ---- 9. PİYADE KAZI KAZAN (sunucu tarafı gizli 3×3 bilet + 1 çarpan) ----
       if (cleanGame === 'kazikazan') {
         const ticketPrice = Number(bet);
+        const capInfo = computePayoutCapInfo({
+          bet,
+          maxGameMult: 1000,
+          payoutCap: this._getPayoutCap(cleanGame),
+        });
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
@@ -1106,6 +1141,8 @@ class GamesService {
             winTierMult: ticket.winTierMult,
             multiplierExempt: ticket.multiplierExempt,
             payout: ticket.payout,
+            payoutCap: capInfo.payoutCapStr,
+            payoutCapNotice: capInfo.notice,
             revealedCells: [],
             multRevealed: false,
           },
@@ -1125,6 +1162,8 @@ class GamesService {
           commitHash,
           price: toAmountString(bet),
           betAmount: toAmountString(bet),
+          payoutCap: capInfo.payoutCapStr,
+          payoutCapNotice: capInfo.notice,
           balance: toAmountString(accAfter ? accAfter.balance : 0n),
           expiresAt: session.expiresAt,
           publicState: this._buildPublicSessionState(session, now),
@@ -1136,6 +1175,12 @@ class GamesService {
 
       // ---- 3. BLACKJACK (çok adımlı oturum) ----
       if (cleanGame === 'blackjack') {
+        const bjMaxMult = Math.max(1 + Number(gameCfg.BLACKJACK_PAYS ?? 1.2), 2.0);
+        const capInfo = computePayoutCapInfo({
+          bet,
+          maxGameMult: bjMaxMult,
+          payoutCap: this._getPayoutCap(cleanGame),
+        });
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
         this.lastPlayAt.set(parsedAcct.acct, now);
 
@@ -1150,7 +1195,9 @@ class GamesService {
         // Doğal Blackjack anında çözülür
         if (pEval.isBlackjack || dEval.isBlackjack) {
           const bjRes = settleBlackjackHands(playerHand, dealerHand, gameCfg);
-          const payout = multiplyBetDown(bet, bjRes.multiplier);
+          const rawPayout = multiplyBetDown(bet, bjRes.multiplier);
+          const payout = rawPayout > capInfo.payoutCap ? capInfo.payoutCap : rawPayout;
+          const payoutCapApplied = rawPayout > capInfo.payoutCap;
           const settled = await this._settleEscrow({
             acct: parsedAcct.acct,
             staked: bet,
@@ -1160,7 +1207,6 @@ class GamesService {
             commitHash,
             now,
           });
-          const replay = this._updateReplayStreak(parsedAcct.acct, cleanGame, now);
           const drawnPrefix = shoe.slice(0, cursor).map((c) => `${c.r}${c.s}`);
           const outcome = {
             result: bjRes.outcome,
@@ -1197,12 +1243,12 @@ class GamesService {
             serverSeed,
             betAmount: toAmountString(bet),
             winAmount: toAmountString(payout),
+            payoutCap: capInfo.payoutCapStr,
+            payoutCapApplied,
+            payoutCapNotice: capInfo.notice,
             netDelta: toAmountString(payout - bet),
             balance: toAmountString(settled.balance),
             outcome,
-            sessionReminder: settled.sessionReminder,
-            sessionMinutes: settled.sessionMinutes,
-            replay,
           };
           if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
           return result;
@@ -1232,6 +1278,8 @@ class GamesService {
             dealerHand,
             cursor,
             shoePrefix: shoe.slice(0, 24), // Bir el en fazla ~20 kart çeker
+            payoutCap: capInfo.payoutCapStr,
+            payoutCapNotice: capInfo.notice,
           },
         };
         this.sessions.set(sessionId, session);
@@ -1248,6 +1296,8 @@ class GamesService {
           nonce,
           commitHash,
           betAmount: toAmountString(bet),
+          payoutCap: capInfo.payoutCapStr,
+          payoutCapNotice: capInfo.notice,
           balance: toAmountString(accAfter ? accAfter.balance : 0n),
           expiresAt: session.expiresAt,
           publicState: this._buildPublicSessionState(session, now),
@@ -1259,7 +1309,17 @@ class GamesService {
 
       // ---- 4. TAÇ ROKETİ (sunucu saatli uçuş oturumu) ----
       if (cleanGame === 'roket') {
+        const capInfo = computePayoutCapInfo({
+          bet,
+          maxGameMult: gameCfg.MAX_MULT,
+          payoutCap: this._getPayoutCap(cleanGame),
+          decimals: 2,
+        });
+        // Ödeme tavanına göre etkin en yüksek çarpan (en az 1.00x)
+        const effectiveMaxMult = Math.max(1.0, Math.min(Number(gameCfg.MAX_MULT || 1000), capInfo.effectiveMaxMult));
+
         let autoCashout = null;
+        let autoCashoutClamped = false;
         if (options?.autoCashout !== undefined && options?.autoCashout !== null && options?.autoCashout !== '') {
           const parsedAuto = Number(String(options.autoCashout).replace(',', '.').replace(/x$/i, ''));
           if (
@@ -1274,6 +1334,10 @@ class GamesService {
             };
           }
           autoCashout = Math.floor(parsedAuto * 100 + 1e-9) / 100;
+          if (capInfo.canHitCap && effectiveMaxMult >= Number(gameCfg.AUTO_CASHOUT_MIN || 1.05) && autoCashout > effectiveMaxMult) {
+            autoCashout = effectiveMaxMult;
+            autoCashoutClamped = true;
+          }
         }
 
         await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
@@ -1298,7 +1362,6 @@ class GamesService {
             commitHash,
             now,
           });
-          const replay = this._updateReplayStreak(parsedAcct.acct, cleanGame, now);
           const outcome = {
             crashed: true,
             crashPoint: 1.0,
@@ -1330,12 +1393,12 @@ class GamesService {
             serverSeed,
             betAmount: toAmountString(bet),
             winAmount: '0',
+            payoutCap: capInfo.payoutCapStr,
+            payoutCapApplied: false,
+            payoutCapNotice: capInfo.notice,
             netDelta: toAmountString(-bet),
             balance: toAmountString(settled.balance),
             outcome,
-            sessionReminder: settled.sessionReminder,
-            sessionMinutes: settled.sessionMinutes,
-            replay,
           };
           if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
           return result;
@@ -1343,10 +1406,23 @@ class GamesService {
 
         const crashElapsedMs = computeRocketElapsedMsForMultiplier(derived.crashPoint, gameCfg);
         const crashAt = now + crashElapsedMs;
-        const autoCashoutAt =
+        // Kullanıcının otomatik çekme hedefi veya ödeme tavanı çarpanı (hangisi erken gelirse)
+        const userAutoAt =
           autoCashout && autoCashout < derived.crashPoint
             ? now + computeRocketElapsedMsForMultiplier(autoCashout, gameCfg)
             : null;
+        const capAutoAt =
+          capInfo.canHitCap && effectiveMaxMult > 1.0 && effectiveMaxMult < derived.crashPoint
+            ? now + computeRocketElapsedMsForMultiplier(effectiveMaxMult, gameCfg)
+            : null;
+        let autoCashoutAt = userAutoAt;
+        let effectiveAutoTarget = autoCashout;
+        let capAutoTriggered = false;
+        if (capAutoAt !== null && (autoCashoutAt === null || capAutoAt < autoCashoutAt)) {
+          autoCashoutAt = capAutoAt;
+          effectiveAutoTarget = effectiveMaxMult;
+          capAutoTriggered = true;
+        }
         const timeoutMs = Number(this.config.GENERAL.SESSION_TIMEOUT_SEC.roket || 120) * 1000;
 
         const sessionId = roundId;
@@ -1370,10 +1446,15 @@ class GamesService {
             crashPoint: derived.crashPoint,
             crashAt,
             autoCashout,
+            autoCashoutClamped,
+            effectiveAutoTarget,
             autoCashoutAt,
+            capAutoTriggered,
             growthRate: gameCfg.GROWTH_RATE,
             stepMs: gameCfg.STEP_MS,
-            maxMult: gameCfg.MAX_MULT,
+            maxMult: effectiveMaxMult,
+            payoutCap: capInfo.payoutCapStr,
+            payoutCapNotice: capInfo.notice,
           },
         };
         this.sessions.set(sessionId, session);
@@ -1390,6 +1471,11 @@ class GamesService {
           nonce,
           commitHash,
           betAmount: toAmountString(bet),
+          effectiveMaxMult,
+          autoCashout,
+          autoCashoutClamped,
+          payoutCap: capInfo.payoutCapStr,
+          payoutCapNotice: capInfo.notice,
           balance: toAmountString(accAfter ? accAfter.balance : 0n),
           expiresAt: session.expiresAt,
           publicState: this._buildPublicSessionState(session, now),
@@ -1411,6 +1497,14 @@ class GamesService {
           error: `Mayın sayısı ${gameCfg.MIN_MINES} ile ${gameCfg.MAX_MINES} arasında olmalıdır.`,
         };
       }
+
+      const maxMinesMult = computeMinesMultiplier(gameCfg.GRID_SIZE - mineCount, mineCount, gameCfg);
+      const minesCapInfo = computePayoutCapInfo({
+        bet,
+        maxGameMult: maxMinesMult,
+        payoutCap: this._getPayoutCap(cleanGame),
+        decimals: 4,
+      });
 
       await this._escrowBet({ acct: parsedAcct.acct, amount: bet, game: cleanGame, roundId, commitHash, idempotencyKey, now });
       this.lastPlayAt.set(parsedAcct.acct, now);
@@ -1445,6 +1539,9 @@ class GamesService {
           mineCount,
           mines: layout.mines, // GİZLİ: tur bitmeden ASLA istemciye gönderilmez!
           revealed: [],
+          effectiveMaxMult: minesCapInfo.effectiveMaxMult,
+          payoutCap: minesCapInfo.payoutCapStr,
+          payoutCapNotice: minesCapInfo.notice,
         },
       };
       this.sessions.set(sessionId, session);
@@ -1461,6 +1558,9 @@ class GamesService {
         nonce,
         commitHash,
         betAmount: toAmountString(bet),
+        effectiveMaxMult: minesCapInfo.effectiveMaxMult,
+        payoutCap: minesCapInfo.payoutCapStr,
+        payoutCapNotice: minesCapInfo.notice,
         balance: toAmountString(accAfter ? accAfter.balance : 0n),
         expiresAt: session.expiresAt,
         publicState: this._buildPublicSessionState(session, now),
@@ -1479,6 +1579,10 @@ class GamesService {
     if (session.game === 'blackjack') {
       const pEval = evaluateBlackjackHand(session.state.playerHand);
       const dUp = session.state.dealerHand[0];
+      // Çift katlama yalnızca ilk iki kartta VE cüzdanda ikinci bahis varsa etkindir (yoksa düğme devre dışı)
+      const acc = this.economy.store.getAccount(session.acct);
+      const origBet = toBigIntStrict(session.betAmount, { allowZero: false, allowNegative: false });
+      const hasBalanceForDouble = Boolean(acc && acc.balance >= origBet);
       return {
         game: 'blackjack',
         sessionId: session.sessionId,
@@ -1491,13 +1595,17 @@ class GamesService {
         playerTotal: pEval.total,
         playerIsSoft: pEval.isSoft,
         dealerUpCard: dUp,
-        canDouble: !session.doubled && session.state.playerHand.length === 2,
+        canDouble: !session.doubled && session.state.playerHand.length === 2 && hasBalanceForDouble,
+        payoutCap: session.state.payoutCap || toAmountString(this._getPayoutCap('blackjack')),
+        payoutCapNotice: session.state.payoutCapNotice || null,
         expiresAt: session.expiresAt,
       };
     }
     if (session.game === 'roket') {
       // GÜVENLİK: crashPoint ve serverSeed KESİNLİKLE dönmez!
       const elapsedSec = Math.max(0, (now - session.startedAt) / 1000);
+      const maxM = Number(session.state.maxMult || this.config.GAMES.roket.MAX_MULT || 1000);
+      const rawMult = computeRocketMultiplierAt(elapsedSec, this.config.GAMES.roket);
       return {
         game: 'roket',
         sessionId: session.sessionId,
@@ -1510,9 +1618,13 @@ class GamesService {
         serverNow: now,
         growthRate: session.state.growthRate,
         stepMs: session.state.stepMs,
-        maxMult: session.state.maxMult,
+        maxMult: maxM,
+        effectiveMaxMult: maxM,
         autoCashout: session.state.autoCashout,
-        currentMultiplier: computeRocketMultiplierAt(elapsedSec, this.config.GAMES.roket),
+        autoCashoutClamped: Boolean(session.state.autoCashoutClamped),
+        currentMultiplier: Math.min(maxM, rawMult),
+        payoutCap: session.state.payoutCap || toAmountString(this._getPayoutCap('roket')),
+        payoutCapNotice: session.state.payoutCapNotice || null,
         expiresAt: session.expiresAt,
       };
     }
@@ -1521,6 +1633,10 @@ class GamesService {
       const curMult = computeMinesMultiplier(k, session.state.mineCount, this.config.GAMES.mayin);
       const nextMult = computeMinesMultiplier(k + 1, session.state.mineCount, this.config.GAMES.mayin);
       const staked = toBigIntStrict(session.stakedAmount, { allowZero: false, allowNegative: false });
+      const capBi = this._getPayoutCap('mayin');
+      const rawPay = k >= 1 ? multiplyBetDown(staked, curMult) : 0n;
+      const cappedPay = rawPay > capBi ? capBi : rawPay;
+      const effMaxMult = session.state.effectiveMaxMult ?? computeMinesMultiplier(session.state.gridSize - session.state.mineCount, session.state.mineCount, this.config.GAMES.mayin);
       return {
         game: 'mayin',
         sessionId: session.sessionId,
@@ -1535,7 +1651,10 @@ class GamesService {
         canCashout: k >= 1,
         currentMultiplier: curMult,
         nextMultiplier: nextMult,
-        currentPayout: k >= 1 ? toAmountString(multiplyBetDown(staked, curMult)) : '0',
+        maxMultiplier: effMaxMult,
+        currentPayout: toAmountString(cappedPay),
+        payoutCap: session.state.payoutCap || toAmountString(capBi),
+        payoutCapNotice: session.state.payoutCapNotice || null,
         expiresAt: session.expiresAt,
       };
     }
@@ -1558,6 +1677,8 @@ class GamesService {
         revealedCells: [...(session.state.revealedCells || [])],
         multRevealed: Boolean(session.state.multRevealed),
         multiplier: session.state.multRevealed ? session.state.multiplier : null,
+        payoutCap: session.state.payoutCap || toAmountString(this._getPayoutCap('kazikazan')),
+        payoutCapNotice: session.state.payoutCapNotice || null,
         expiresAt: session.expiresAt,
       };
     }
@@ -1690,25 +1811,21 @@ class GamesService {
             return { ok: false, code: 'INVALID_ACTION', error: 'İkiye katlama yalnızca ilk iki kartta yapılabilir.' };
           }
           const origBet = toBigIntStrict(cur.betAmount, { allowZero: false, allowNegative: false });
-          const gate = await this._canPlayGamesLocked(acct, { member, guild, betAmount: origBet, now });
+          const acc = this.economy.store.getAccount(acct);
+          if (!acc || acc.balance < origBet) {
+            return { ok: false, code: 'INSUFFICIENT_FUNDS', error: 'İkiye katlama için cüzdan bakiyen yetersiz.' };
+          }
+          const gate = await this._canPlayGamesLocked(acct, { member, guild, betAmount: origBet, minBet: 0n, now });
           if (!gate.ok) {
             return {
               ok: false,
-              code: gate.reason === 'GAMES_ROLE_REQUIRED' ? 'ROLE_REQUIRED' : gate.reason,
-              error: 'İkiye katlama için sorumlu oyun sınırları uygun değil.',
+              code: gate.reason,
+              error:
+                gate.reason === 'SELF_LIMIT_REACHED'
+                  ? 'Kendi koyduğun günlük kayıp limitin doldu.'
+                  : 'İkiye katlama şu an yapılamıyor.',
               detail: gate,
             };
-          }
-          const acc = this.economy.store.getAccount(acct);
-          if (!acc || acc.balance < origBet) {
-            return { ok: false, code: 'INSUFFICIENT_FUNDS', error: 'İkiye katlama için bakiye yetersiz.' };
-          }
-          // İkinci bahis de oyun ve yeni üye sınırlarına tabidir
-          if (gate.isNewMember && origBet * 2n > BigInt(this.economy.config.RESPONSIBLE.NEW_MEMBER_MAX_BET || 100)) {
-            return { ok: false, code: 'NEW_MEMBER_MAX_BET', error: 'Yeni üye toplam bahis üst sınırı aşılamaz.' };
-          }
-          if (origBet * 2n > BigInt(bjCfg.MAX_BET)) {
-            return { ok: false, code: 'BET_TOO_HIGH', error: 'İkiye katlama oyun üst sınırını aşıyor.' };
           }
 
           await this._escrowBet({
@@ -1720,7 +1837,15 @@ class GamesService {
             now,
           });
           cur.doubled = true;
-          cur.stakedAmount = toAmountString(origBet * 2n);
+          const doubledStake = origBet * 2n;
+          cur.stakedAmount = toAmountString(doubledStake);
+          const doubleCapInfo = computePayoutCapInfo({
+            bet: doubledStake,
+            maxGameMult: 2.0,
+            payoutCap: this._getPayoutCap('blackjack'),
+          });
+          cur.state.payoutCap = doubleCapInfo.payoutCapStr;
+          cur.state.payoutCapNotice = doubleCapInfo.notice;
           cur.state.playerHand.push(cur.state.shoePrefix[cur.state.cursor]);
           cur.state.cursor += 1;
           cur.updatedAt = now;
@@ -1739,12 +1864,14 @@ class GamesService {
           return { ok: false, code: 'INVALID_ACTION', error: 'Geçersiz Roket hamlesi (cashout veya tick).' };
         }
 
-        // 1. Önce otomatik çekme hedefi patlamadan önce tuttu mu kontrol et (ağ gecikmesinden bağımsız!)
-        if (cur.state.autoCashout && cur.state.autoCashoutAt && now >= cur.state.autoCashoutAt) {
+        // 1. Önce otomatik çekme hedefi veya ödeme tavanı çarpanı patlamadan önce tuttu mu kontrol et (ağ gecikmesinden bağımsız!)
+        const effectiveAutoTarget = cur.state.effectiveAutoTarget ?? cur.state.autoCashout;
+        if (effectiveAutoTarget && cur.state.autoCashoutAt && now >= cur.state.autoCashoutAt) {
           const res = await this._finishRocketLocked(cur, {
             crashed: false,
-            cashedOutMult: cur.state.autoCashout,
+            cashedOutMult: effectiveAutoTarget,
             autoTriggered: true,
+            autoReason: cur.state.capAutoTriggered ? 'payout_cap_reached' : null,
             now,
           });
           if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
@@ -1776,10 +1903,11 @@ class GamesService {
           };
         }
 
-        // 4. Patlamadan önce geçerli "Çek" isteği -> sunucuya ulaştığı andaki çarpanla öde!
+        // 4. Patlamadan önce geçerli "Çek" isteği -> sunucuya ulaştığı andaki çarpanla (tavan kırpmalı) öde!
+        const cappedMult = Math.min(Number(cur.state.maxMult || this.config.GAMES.roket.MAX_MULT || 1000), curMult);
         const res = await this._finishRocketLocked(cur, {
           crashed: false,
-          cashedOutMult: curMult,
+          cashedOutMult: cappedMult,
           autoTriggered: false,
           now,
         });
@@ -1822,9 +1950,19 @@ class GamesService {
 
           cur.state.revealed.push(tileIdx);
           const safeTotal = cur.state.gridSize - cur.state.mineCount;
-          if (cur.state.revealed.length >= safeTotal) {
-            const mult = computeMinesMultiplier(cur.state.revealed.length, cur.state.mineCount, this.config.GAMES.mayin);
-            const res = await this._finishMinesLocked(cur, { hitMine: false, multiplier: mult, clearedAll: true, now });
+          const multNow = computeMinesMultiplier(cur.state.revealed.length, cur.state.mineCount, this.config.GAMES.mayin);
+          const stakedBi = toBigIntStrict(cur.stakedAmount, { allowZero: false, allowNegative: false });
+          const capBi = this._getPayoutCap('mayin');
+          const hitPayoutCap = multiplyBetDown(stakedBi, multNow) >= capBi;
+
+          if (cur.state.revealed.length >= safeTotal || hitPayoutCap) {
+            const res = await this._finishMinesLocked(cur, {
+              hitMine: false,
+              multiplier: multNow,
+              clearedAll: cur.state.revealed.length >= safeTotal,
+              autoReason: hitPayoutCap && cur.state.revealed.length < safeTotal ? 'payout_cap_reached' : null,
+              now,
+            });
             if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, res);
             return res;
           }
@@ -1935,7 +2073,10 @@ class GamesService {
 
     const bjRes = settleBlackjackHands(cur.state.playerHand, finalDealerHand, bjCfg);
     const staked = toBigIntStrict(cur.stakedAmount, { allowZero: false, allowNegative: false });
-    const payout = multiplyBetDown(staked, bjRes.multiplier);
+    const capBi = this._getPayoutCap('blackjack');
+    const rawPayout = multiplyBetDown(staked, bjRes.multiplier);
+    const payout = rawPayout > capBi ? capBi : rawPayout;
+    const payoutCapApplied = rawPayout > capBi;
 
     cur.status = 'settled';
     this.sessions.delete(cur.sessionId);
@@ -1949,7 +2090,6 @@ class GamesService {
       commitHash: cur.commitHash,
       now,
     });
-    const replay = this._updateReplayStreak(cur.acct, 'blackjack', now);
     const drawnPrefix = cur.state.shoePrefix.slice(0, finalCursor).map((c) => `${c.r}${c.s}`);
     const outcome = {
       result: bjRes.outcome,
@@ -1990,12 +2130,12 @@ class GamesService {
       serverSeed: cur.serverSeed,
       betAmount: toAmountString(staked),
       winAmount: toAmountString(payout),
+      payoutCap: toAmountString(capBi),
+      payoutCapApplied,
+      payoutCapNotice: cur.state.payoutCapNotice || null,
       netDelta: toAmountString(payout - staked),
       balance: toAmountString(settled.balance),
       outcome,
-      sessionReminder: settled.sessionReminder,
-      sessionMinutes: settled.sessionMinutes,
-      replay,
     };
     this._emitSse('game', { acct: cur.acct, platform: cur.platform, game: 'blackjack', sessionId: cur.sessionId, status: 'settled', netDelta: result.netDelta, ts: now });
     return result;
@@ -2003,7 +2143,10 @@ class GamesService {
 
   async _finishRocketLocked(cur, { crashed, cashedOutMult, autoTriggered = false, autoReason = null, now = this.now() }) {
     const staked = toBigIntStrict(cur.stakedAmount, { allowZero: false, allowNegative: false });
-    const payout = crashed ? 0n : multiplyBetDown(staked, cashedOutMult);
+    const capBi = this._getPayoutCap('roket');
+    const rawPayout = crashed ? 0n : multiplyBetDown(staked, cashedOutMult);
+    const payout = rawPayout > capBi ? capBi : rawPayout;
+    const payoutCapApplied = rawPayout > capBi;
 
     cur.status = 'settled';
     this.sessions.delete(cur.sessionId);
@@ -2017,7 +2160,6 @@ class GamesService {
       commitHash: cur.commitHash,
       now,
     });
-    const replay = this._updateReplayStreak(cur.acct, 'roket', now);
     const outcome = {
       crashed: Boolean(crashed),
       crashPoint: cur.state.crashPoint,
@@ -2053,12 +2195,12 @@ class GamesService {
       serverSeed: cur.serverSeed,
       betAmount: toAmountString(staked),
       winAmount: toAmountString(payout),
+      payoutCap: toAmountString(capBi),
+      payoutCapApplied,
+      payoutCapNotice: cur.state.payoutCapNotice || null,
       netDelta: toAmountString(payout - staked),
       balance: toAmountString(settled.balance),
       outcome,
-      sessionReminder: settled.sessionReminder,
-      sessionMinutes: settled.sessionMinutes,
-      replay,
     };
     this._emitSse('game', { acct: cur.acct, platform: cur.platform, game: 'roket', sessionId: cur.sessionId, status: 'settled', netDelta: result.netDelta, ts: now });
     return result;
@@ -2066,7 +2208,10 @@ class GamesService {
 
   async _finishMinesLocked(cur, { hitMine, explodedIndex = null, multiplier = 0, clearedAll = false, autoReason = null, now = this.now() }) {
     const staked = toBigIntStrict(cur.stakedAmount, { allowZero: false, allowNegative: false });
-    const payout = hitMine ? 0n : multiplyBetDown(staked, multiplier);
+    const capBi = this._getPayoutCap('mayin');
+    const rawPayout = hitMine ? 0n : multiplyBetDown(staked, multiplier);
+    const payout = rawPayout > capBi ? capBi : rawPayout;
+    const payoutCapApplied = rawPayout > capBi;
 
     cur.status = 'settled';
     this.sessions.delete(cur.sessionId);
@@ -2080,7 +2225,6 @@ class GamesService {
       commitHash: cur.commitHash,
       now,
     });
-    const replay = this._updateReplayStreak(cur.acct, 'mayin', now);
     const outcome = {
       hitMine: Boolean(hitMine),
       explodedIndex,
@@ -2118,12 +2262,12 @@ class GamesService {
       serverSeed: cur.serverSeed,
       betAmount: toAmountString(staked),
       winAmount: toAmountString(payout),
+      payoutCap: toAmountString(capBi),
+      payoutCapApplied,
+      payoutCapNotice: cur.state.payoutCapNotice || null,
       netDelta: toAmountString(payout - staked),
       balance: toAmountString(settled.balance),
       outcome,
-      sessionReminder: settled.sessionReminder,
-      sessionMinutes: settled.sessionMinutes,
-      replay,
     };
     this._emitSse('game', { acct: cur.acct, platform: cur.platform, game: 'mayin', sessionId: cur.sessionId, status: 'settled', netDelta: result.netDelta, ts: now });
     return result;
@@ -2131,7 +2275,10 @@ class GamesService {
 
   async _finishScratchLocked(cur, { now = this.now(), autoReason = null } = {}) {
     const staked = toBigIntStrict(cur.stakedAmount, { allowZero: false, allowNegative: false });
-    const payout = BigInt(Math.max(0, Math.floor(Number(cur.state.payout || 0))));
+    const capBi = this._getPayoutCap('kazikazan');
+    const rawPayout = BigInt(Math.max(0, Math.floor(Number(cur.state.payout || 0))));
+    const payout = rawPayout > capBi ? capBi : rawPayout;
+    const payoutCapApplied = rawPayout > capBi;
 
     cur.state.revealedCells = [0, 1, 2, 3, 4, 5, 6, 7, 8];
     cur.state.multRevealed = true;
@@ -2147,7 +2294,6 @@ class GamesService {
       commitHash: cur.commitHash,
       now,
     });
-    const replay = this._updateReplayStreak(cur.acct, 'kazikazan', now);
     const outcome = {
       price: cur.state.price,
       cells: cur.state.cells,
@@ -2187,15 +2333,15 @@ class GamesService {
       serverSeed: cur.serverSeed,
       price: toAmountString(staked),
       payout: payoutStr,
+      payoutCap: toAmountString(capBi),
+      payoutCapApplied,
+      payoutCapNotice: cur.state.payoutCapNotice || null,
       proof: { roundId: cur.roundId, nonce: cur.nonce, commitHash: cur.commitHash, serverSeed: cur.serverSeed },
       betAmount: toAmountString(staked),
       winAmount: payoutStr,
       netDelta: toAmountString(payout - staked),
       balance: toAmountString(settled.balance),
       outcome,
-      sessionReminder: settled.sessionReminder,
-      sessionMinutes: settled.sessionMinutes,
-      replay,
     };
     this._emitSse('game', { acct: cur.acct, platform: cur.platform, game: 'kazikazan', sessionId: cur.sessionId, status: 'settled', netDelta: result.netDelta, ts: now });
     return result;
@@ -2219,13 +2365,14 @@ class GamesService {
       }
 
       if (cur.game === 'roket') {
-        // Otomatik çekme hedefi patlamadan önce dolduysa onu öde
-        if (cur.state.autoCashout && cur.state.autoCashoutAt && now >= cur.state.autoCashoutAt) {
+        // Otomatik çekme hedefi veya ödeme tavanı çarpanı patlamadan önce dolduysa onu öde
+        const effAutoTarget = cur.state.effectiveAutoTarget ?? cur.state.autoCashout;
+        if (effAutoTarget && cur.state.autoCashoutAt && now >= cur.state.autoCashoutAt) {
           return this._finishRocketLocked(cur, {
             crashed: false,
-            cashedOutMult: cur.state.autoCashout,
+            cashedOutMult: effAutoTarget,
             autoTriggered: true,
-            autoReason: reason,
+            autoReason: cur.state.capAutoTriggered ? 'payout_cap_reached' : reason,
             now,
           });
         }
@@ -2234,7 +2381,8 @@ class GamesService {
         if (now >= cur.state.crashAt || curMult >= cur.state.crashPoint) {
           return this._finishRocketLocked(cur, { crashed: true, cashedOutMult: null, autoReason: reason, now });
         }
-        return this._finishRocketLocked(cur, { crashed: false, cashedOutMult: curMult, autoReason: reason, now });
+        const cappedMult = Math.min(Number(cur.state.maxMult || this.config.GAMES.roket.MAX_MULT || 1000), curMult);
+        return this._finishRocketLocked(cur, { crashed: false, cashedOutMult: cappedMult, autoReason: reason, now });
       }
 
       if (cur.game === 'mayin') {
@@ -2309,7 +2457,7 @@ class GamesService {
   }
 
   // =========================================================================
-  // 6B. GÜNLÜK BEDAVA TAÇ ÇARKI (faucet.wheel — bahissiz, molada bile çalışır!)
+  // 6B. GÜNLÜK BEDAVA TAÇ ÇARKI (faucet.wheel — bahissiz, iflasta bile çalışır!)
   // =========================================================================
 
   async spinFreeWheel({ acct, member = null, guild = null, idempotencyKey = null, now = this.now() }) {
@@ -2566,13 +2714,48 @@ class GamesService {
         if (cached) return { ...cached, idempotent: true };
       }
 
-      const cost = BigInt(qty) * BigInt(cfg.TICKET);
-      const gate = await this._canPlayGamesLocked(parsedAcct.acct, { member, guild, betAmount: cost, now });
+      const ticketPrice = BigInt(cfg.TICKET);
+      const cost = BigInt(qty) * ticketPrice;
+      const gate = await this._canPlayGamesLocked(parsedAcct.acct, {
+        member,
+        guild,
+        betAmount: cost,
+        minBet: ticketPrice,
+        now,
+      });
       if (!gate.ok) {
+        if (gate.reason === 'BANKRUPT') {
+          return {
+            ok: false,
+            code: 'BANKRUPT',
+            minBet: toAmountString(ticketPrice),
+            balance: toAmountString(gate.balance ?? 0n),
+            error: formatBankruptMessage(ticketPrice, 'tr'),
+            errorEn: formatBankruptMessage(ticketPrice, 'en'),
+            detail: gate,
+          };
+        }
+        if (gate.reason === 'SELF_LIMIT_REACHED') {
+          return {
+            ok: false,
+            code: 'SELF_LIMIT_REACHED',
+            error: 'Kendi koyduğun günlük kayıp limitin doldu.',
+            detail: gate,
+          };
+        }
+        if (gate.reason === 'INSUFFICIENT_FUNDS') {
+          return {
+            ok: false,
+            code: 'INSUFFICIENT_FUNDS',
+            error: 'Bilet almak için cüzdan bakiyen yetersiz.',
+            balance: toAmountString(gate.balance ?? 0n),
+            required: toAmountString(cost),
+          };
+        }
         return {
           ok: false,
-          code: gate.reason === 'GAMES_ROLE_REQUIRED' ? 'ROLE_REQUIRED' : gate.reason,
-          error: 'Sorumlu oyun sınırları nedeniyle bilet alınamıyor.',
+          code: gate.reason,
+          error: 'Piyango bileti şu an alınamıyor.',
           detail: gate,
         };
       }
@@ -3143,12 +3326,26 @@ class GamesService {
       const bet = preA.bet;
 
       // Rakip (B) uygunluk ve bakiye ön kontrolü
-      const gateB = await this._canPlayGamesLocked(pB.acct, { member: opponentMember, guild, betAmount: bet, now });
+      const duelMinBet = BigInt(cfg.MIN_BET ?? this.config.GENERAL.MIN_BET ?? 10);
+      const gateB = await this._canPlayGamesLocked(pB.acct, {
+        member: opponentMember,
+        guild,
+        betAmount: bet,
+        minBet: duelMinBet,
+        now,
+      });
       if (!gateB.ok) {
+        if (gateB.reason === 'INSUFFICIENT_FUNDS' || gateB.reason === 'BANKRUPT') {
+          return {
+            ok: false,
+            code: 'OPPONENT_INSUFFICIENT_FUNDS',
+            error: 'Rakibin cüzdan bakiyesi bu düello bahsi için yetersiz.',
+          };
+        }
         return {
           ok: false,
-          code: gateB.reason === 'GAMES_ROLE_REQUIRED' ? 'ROLE_REQUIRED' : gateB.reason,
-          error: 'Rakip hesap şu an düello için uygun değil (kayıtsız, molada veya kayıp limitinde).',
+          code: gateB.reason,
+          error: 'Rakip hesap şu an düello için uygun değil.',
           detail: gateB,
         };
       }
@@ -3157,7 +3354,7 @@ class GamesService {
         return { ok: false, code: 'OPPONENT_INSUFFICIENT_FUNDS', error: 'Rakibin cüzdan bakiyesi bu düello bahsi için yetersiz.' };
       }
 
-      // Günlük düello ve çift net sınırı kontrolü
+      // Günlük düello ve çift net sınırı kontrolü (hesap sızdırma / hile koruması)
       const cntA = this.duelDaily.userCounts[pA.acct] || 0;
       const cntB = this.duelDaily.userCounts[pB.acct] || 0;
       if (cntA >= cfg.DAILY_CAP_PER_USER) {
@@ -3169,7 +3366,7 @@ class GamesService {
 
       const pk = makePairKey(pA.acct, pB.acct);
       const curPairNet = this.duelDaily.pairNet[pk] || 0n;
-      const pairCap = BigInt(cfg.PAIR_DAILY_NET_CAP || 10_000);
+      const pairCap = BigInt(cfg.PAIR_DAILY_NET_CAP || 100_000);
       if (absBigInt(curPairNet) + bet > pairCap) {
         return {
           ok: false,
@@ -3178,6 +3375,12 @@ class GamesService {
           error: `Bu kişiyle günlük net düello sınırı (${pairCap} Pi) doldu.`,
         };
       }
+
+      const duelCapInfo = computePayoutCapInfo({
+        bet,
+        maxGameMult: (2 * (100 - Number(cfg.FEE_PCT || 5))) / 100,
+        payoutCap: this._getPayoutCap('duello'),
+      });
 
       const duelId = generateRoundId('dul');
       const { serverSeed, commitHash } = generateServerSeedCommit();
@@ -3260,6 +3463,8 @@ class GamesService {
       const result = {
         ok: true,
         duel: publicDuel,
+        payoutCap: duelCapInfo.payoutCapStr,
+        payoutCapNotice: duelCapInfo.notice,
         balance: toAmountString(accA ? accA.balance : 0n),
       };
       if (idempotencyKey) this.economy.store.saveIdempotentResult(idempotencyKey, result);
@@ -3348,33 +3553,44 @@ class GamesService {
       // ---- KABUL (TEK SEFERLİK KİLİT İÇİNDE) ----
       const cfg = this.config.GAMES.duello;
       const bet = toBigIntStrict(duel.betAmount, { allowZero: false, allowNegative: false });
+      const duelMinBet = BigInt(cfg.MIN_BET ?? this.config.GENERAL.MIN_BET ?? 10);
       this._ensureDuelDaily(now);
 
-      const gateB = await this._canPlayGamesLocked(duel.opponentAcct, { member, guild, betAmount: bet, now });
+      const gateB = await this._canPlayGamesLocked(duel.opponentAcct, {
+        member,
+        guild,
+        betAmount: bet,
+        minBet: duelMinBet,
+        now,
+      });
       if (!gateB.ok) {
+        if (gateB.reason === 'BANKRUPT') {
+          return {
+            ok: false,
+            code: 'BANKRUPT',
+            minBet: toAmountString(duelMinBet),
+            balance: toAmountString(gateB.balance ?? 0n),
+            error: formatBankruptMessage(duelMinBet, 'tr'),
+            errorEn: formatBankruptMessage(duelMinBet, 'en'),
+            detail: gateB,
+          };
+        }
+        if (gateB.reason === 'INSUFFICIENT_FUNDS') {
+          return { ok: false, code: 'INSUFFICIENT_FUNDS', error: 'Düelloyu kabul etmek için bakiyen yetersiz.' };
+        }
+        if (gateB.reason === 'SELF_LIMIT_REACHED') {
+          return { ok: false, code: 'SELF_LIMIT_REACHED', error: 'Kendi koyduğun günlük kayıp limitin doldu.' };
+        }
         return {
           ok: false,
-          code: gateB.reason === 'GAMES_ROLE_REQUIRED' ? 'ROLE_REQUIRED' : gateB.reason,
-          error: 'Sorumlu oyun sınırları nedeniyle düello kabul edilemiyor.',
+          code: gateB.reason,
+          error: 'Düello şu an kabul edilemiyor.',
           detail: gateB,
         };
       }
       const accB = this.economy.store.getAccount(duel.opponentAcct);
       if (!accB || accB.balance < bet) {
         return { ok: false, code: 'INSUFFICIENT_FUNDS', error: 'Düelloyu kabul etmek için bakiyen yetersiz.' };
-      }
-
-      const maxAllowedB = minBigInt(
-        BigInt(cfg.MAX_BET),
-        (accB.balance * BigInt(this.config.GENERAL.WALLET_MAX_BET_PCT || 25)) / 100n
-      );
-      if (bet > maxAllowedB) {
-        return {
-          ok: false,
-          code: 'BET_TOO_HIGH',
-          maxBet: toAmountString(maxAllowedB),
-          error: `Bu bahis cüzdanının %${this.config.GENERAL.WALLET_MAX_BET_PCT || 25} üst sınırını aşıyor.`,
-        };
       }
 
       const cntA = this.duelDaily.userCounts[duel.challengerAcct] || 0;
@@ -3385,15 +3601,20 @@ class GamesService {
 
       const pk = makePairKey(duel.challengerAcct, duel.opponentAcct);
       const curPairNet = this.duelDaily.pairNet[pk] || 0n;
-      const pairCap = BigInt(cfg.PAIR_DAILY_NET_CAP || 10_000);
+      const pairCap = BigInt(cfg.PAIR_DAILY_NET_CAP || 100_000);
       if (absBigInt(curPairNet) + bet > pairCap) {
         return { ok: false, code: 'LIMIT_REACHED', reason: 'PAIR_DAILY_NET_CAP', error: 'Bu çiftin günlük net düello sınırı doldu.' };
       }
 
-      // B'nin bahsi escrow'a alınır ve %50/%50 güvenli rastgele sonuç üretilir
+      // B'nin bahsi escrow'a alınır ve %50/%50 güvenli rastgele sonuç üretilir (ödeme tavanı dahil)
       const pool = bet * 2n;
       const fee = (pool * BigInt(cfg.FEE_PCT)) / 100n;
-      const payout = pool - fee;
+      const rawPayout = pool - fee;
+      const capBi = this._getPayoutCap('duello');
+      const payout = rawPayout > capBi ? capBi : rawPayout;
+      const capExcess = rawPayout - payout;
+      const payoutCapApplied = capExcess > 0n;
+
       const outcome = deriveDuelWinner({
         serverSeed: duel.serverSeed,
         duelId: duel.duelId,
@@ -3431,6 +3652,16 @@ class GamesService {
           meta: { game: 'duello', roundId: duel.duelId },
         });
       }
+      if (capExcess > 0n) {
+        batch.push({
+          ts: now,
+          type: 'game.settle',
+          from: sys.ESCROW,
+          to: sys.TREASURY,
+          amount: capExcess,
+          meta: { game: 'duello', roundId: duel.duelId, code: 'PAYOUT_CAP' },
+        });
+      }
 
       await this.economy.store.appendLedger(batch);
 
@@ -3461,8 +3692,6 @@ class GamesService {
 
       const accA = this.economy.store.getAccount(duel.challengerAcct);
       const accBAfter = this.economy.store.getAccount(duel.opponentAcct);
-      if (accA) trackGameSession(accA, { now, config: this.economy.config });
-      if (accBAfter) trackGameSession(accBAfter, { now, config: this.economy.config });
 
       this._recordGameStats('duello', pool, payout, now);
       this.economy.store.markDirty();
@@ -3496,6 +3725,8 @@ class GamesService {
         poolAmount: toAmountString(pool),
         feeAmount: toAmountString(fee),
         payoutAmount: toAmountString(payout),
+        payoutCap: toAmountString(capBi),
+        payoutCapApplied,
         commitHash: duel.commitHash,
         serverSeed: duel.serverSeed,
         winnerBalance: toAmountString(
@@ -3668,21 +3899,28 @@ class GamesService {
   }
 
   /**
-   * GET /api/economy/games kataloğunu üretir (kurallar, ödeme tabloları, hedef RTP, limitler, sorumlu oyun durumu).
+   * GET /api/economy/games ve /api/economy/games/catalog kataloğunu üretir:
+   * - Her oyun için maxBet YOKTUR; yerine betRule:'balance', minBet ve payoutCap yer alır.
+   * - Hesap verilirse bankrupt, minBet, selfLimit ve canPlay durumu eklenir.
    */
   async getGamesCatalog({ acct = null, member = null, guild = null, now = this.now() } = {}) {
     this.init();
     const slotTheo = computeSlotTheoreticalStats(this.config.GAMES.slot.SYMBOLS);
     const wheelTheo = computeWheelTheoreticalStats(this.config.GAMES.cark.SLICES);
+    const generalMinBet = Number(this.config.GENERAL.MIN_BET ?? 10);
+    const globalPayoutCap = toAmountString(this._getPayoutCap());
 
-    let responsible = null;
+    let bankrupt = false;
+    let selfLimit = null;
     let canPlay = null;
     let freeWheelAvailableToday = true;
     let activeSessions = [];
 
     if (acct) {
       const acc = this.economy.store.getAccount(acct);
-      responsible = serializeResponsibleStatus(acc, { now, config: this.economy.config });
+      const wallet = acc ? acc.balance : 0n;
+      bankrupt = wallet < BigInt(generalMinBet);
+      selfLimit = serializeSelfLimitStatus(acc, { now, config: this.economy.config });
       canPlay = await this.economy.canPlayGames(acct, { member, guild, now });
       const today = getIstanbulDay(now, this.economy.config.TIMEZONE);
       freeWheelAvailableToday = this.freeWheelDays.get(acct) !== today;
@@ -3694,8 +3932,9 @@ class GamesService {
       enabled: Boolean(g.enabled),
       emoji: g.emoji,
       name: g.name,
-      minBet: g.MIN_BET ?? g.TICKET ?? this.config.GENERAL.MIN_BET,
-      maxBet: g.MAX_BET ?? (g.TICKET ? g.TICKET * g.MAX_TICKETS_PER_USER_WEEK : null),
+      betRule: 'balance',
+      minBet: g.MIN_BET ?? g.TICKET ?? generalMinBet,
+      payoutCap: toAmountString(this._getPayoutCap(g.id)),
       targetRtpPct: g.TARGET_RTP,
       ...(g.id === 'yazitura' ? { winPct: g.WIN_PCT, payout: g.PAYOUT } : {}),
       ...(g.id === 'slot'
@@ -3797,13 +4036,17 @@ class GamesService {
     return {
       ok: true,
       general: {
-        minBet: this.config.GENERAL.MIN_BET,
-        walletMaxBetPct: this.config.GENERAL.WALLET_MAX_BET_PCT,
+        betRule: 'balance',
+        minBet: generalMinBet,
+        payoutCap: globalPayoutCap,
         cooldownSec: this.config.GENERAL.COOLDOWN_SEC,
         maxConcurrentPerGame: this.config.GENERAL.MAX_CONCURRENT_PER_GAME,
         maxConcurrentTotal: this.config.GENERAL.MAX_CONCURRENT_TOTAL,
-        maxConsecutiveReplay: this.config.GENERAL.MAX_CONSECUTIVE_REPLAY,
       },
+      payoutCap: globalPayoutCap,
+      minBet: String(generalMinBet),
+      bankrupt,
+      selfLimit,
       wheel: {
         sliceCount: wheelCfg.SLICE_COUNT,
         layout: wheelCfg.LAYOUT,
@@ -3815,11 +4058,10 @@ class GamesService {
         },
       },
       games,
-      responsible,
       canPlay: canPlay
         ? {
             ok: canPlay.ok,
-            reason: canPlay.reason === 'GAMES_ROLE_REQUIRED' ? 'ROLE_REQUIRED' : canPlay.reason,
+            reason: canPlay.reason,
           }
         : null,
       activeSessions,

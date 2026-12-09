@@ -8,7 +8,8 @@
  */
 
 const gamesConfig = require('../../../config/games.economy.config');
-const { parseAmount, minBigInt } = require('../money');
+const economyConfig = require('../../../config/economy.config');
+const { parseAmount, toAmountString, formatPi } = require('../money');
 
 /**
  * BigInt bahsi pozitif ondalıklı çarpanla çarpıp AŞAĞI yuvarlayarak tam sayı BigInt döndürür.
@@ -23,17 +24,52 @@ function multiplyBetDown(betAmount, multiplier) {
 }
 
 /**
- * Kullanıcı bahis girdisini (tam sayı, "%25", "yarisi", "hepsi") çözümler.
- * "hepsi" otomatik olarak min(oyunSınırı, cüzdanın %25'i, yeniÜyeSınırı) üst sınırına kırpılır.
+ * Tur başına ödeme tavanı (MAX_PAYOUT_PER_ROUND) bilgisini hesaplar.
+ * Bahis, oyun içi olası en yüksek çarpanla tavanı aşabiliyorsa kullanıcıya gösterilecek
+ * TR/EN bilgilendirme metnini ve etkin maksimum çarpanı üretir.
  */
-function parseBetInput(rawInput, { walletBalance, gameMaxBet, newMemberMaxBet = null, minBet = 10, walletPct = 25 } = {}) {
-  const wallet = typeof walletBalance === 'bigint' ? walletBalance : BigInt(Math.max(0, Math.floor(Number(walletBalance) || 0)));
-  const gMax = BigInt(gameMaxBet || 10_000);
-  const walletCap = (wallet * BigInt(walletPct)) / 100n;
-  let effectiveMax = minBigInt(gMax, walletCap);
-  if (newMemberMaxBet !== null && newMemberMaxBet !== undefined) {
-    effectiveMax = minBigInt(effectiveMax, BigInt(newMemberMaxBet));
-  }
+function computePayoutCapInfo({
+  bet,
+  maxGameMult = 1,
+  payoutCap = economyConfig.MAX_PAYOUT_PER_ROUND || 5_000_000,
+  decimals = 2,
+} = {}) {
+  const betBi = typeof bet === 'bigint' ? bet : BigInt(Math.max(0, Math.floor(Number(bet) || 0)));
+  const capBi = typeof payoutCap === 'bigint' ? payoutCap : BigInt(Math.max(1, Math.floor(Number(payoutCap) || 5_000_000)));
+  const gameMaxM = Math.max(0, Number(maxGameMult) || 0);
+  const maxPotential = multiplyBetDown(betBi, gameMaxM);
+  const canHitCap = betBi > 0n && maxPotential > capBi;
+
+  const scale = decimals === 4 ? 10_000n : 100n;
+  const rawCapMult = betBi > 0n ? Number((capBi * scale) / betBi) / Number(scale) : gameMaxM;
+  const effectiveMaxMult = gameMaxM > 0 ? Math.min(gameMaxM, Math.max(0, rawCapMult)) : 0;
+
+  return {
+    payoutCap: capBi,
+    payoutCapStr: toAmountString(capBi),
+    maxPotential,
+    canHitCap,
+    effectiveMaxMult,
+    notice: canHitCap
+      ? {
+          tr: `Bu bahiste en fazla ${formatPi(capBi, 'tr')} kazanabilirsin.`,
+          en: `You can win at most ${formatPi(capBi, 'en')} on this bet.`,
+        }
+      : null,
+  };
+}
+
+/**
+ * Kullanıcı bahis girdisini (tam sayı, "%25", "%50", "yarisi", "hepsi") çözümler.
+ * Bahis tavanı cüzdan bakiyesinin tamamıdır ("parası kadar oynasın").
+ * Cüzdan bakiyesi minBet'in altındaysa kısayollarda BANKRUPT döner.
+ */
+function parseBetInput(rawInput, { walletBalance, minBet = 10 } = {}) {
+  const wallet =
+    typeof walletBalance === 'bigint'
+      ? walletBalance
+      : BigInt(Math.max(0, Math.floor(Number(walletBalance) || 0)));
+  const effectiveMax = wallet;
   const minBi = BigInt(minBet || 10);
 
   if (typeof rawInput === 'bigint') {
@@ -48,39 +84,41 @@ function parseBetInput(rawInput, { walletBalance, gameMaxBet, newMemberMaxBet = 
   const raw = String(rawInput ?? '').trim().toLowerCase();
   if (!raw) return { ok: false, code: 'INVALID_AMOUNT', effectiveMax };
 
-  // "hepsi" / "all" / "max" -> izinli üst sınıra kırpılır
+  // "hepsi" / "all" / "max" -> cüzdanın tamamı
   if (['hepsi', 'all', 'max', 'tumu', 'tümü'].includes(raw)) {
-    if (effectiveMax < minBi) {
-      return { ok: false, code: 'BET_TOO_LOW', effectiveMax, minBet: minBi };
+    if (wallet < minBi) {
+      return { ok: false, code: 'BANKRUPT', effectiveMax, minBet: minBi };
     }
-    return { ok: true, amount: effectiveMax, clampedFromKeyword: true, effectiveMax };
+    return { ok: true, amount: wallet, clampedFromKeyword: true, effectiveMax };
   }
 
-  // "yarisi" / "half" -> izinli üst sınırın yarısı (en az minBet)
+  // "yarisi" / "half" -> cüzdanın yarısı (en az minBet)
   if (['yarisi', 'yarısı', 'half', 'yari', 'yarı'].includes(raw)) {
-    if (effectiveMax < minBi) {
-      return { ok: false, code: 'BET_TOO_LOW', effectiveMax, minBet: minBi };
+    if (wallet < minBi) {
+      return { ok: false, code: 'BANKRUPT', effectiveMax, minBet: minBi };
     }
-    const half = effectiveMax / 2n;
+    const half = wallet / 2n;
     return { ok: true, amount: half >= minBi ? half : minBi, clampedFromKeyword: true, effectiveMax };
   }
 
-  // Yüzde biçimi: "%25" veya "25%"
+  // Yüzde biçimi: "%25", "%50", "%100" veya "25%" (doğrudan cüzdana göre)
   const pctMatch = raw.match(/^%?(\d{1,3})%?$/);
   if ((raw.startsWith('%') || raw.endsWith('%')) && pctMatch) {
     const pct = Number(pctMatch[1]);
     if (!Number.isInteger(pct) || pct <= 0 || pct > 100) {
       return { ok: false, code: 'INVALID_AMOUNT', effectiveMax };
     }
-    let calc = (wallet * BigInt(pct)) / 100n;
-    if (calc > effectiveMax) calc = effectiveMax;
+    if (wallet < minBi) {
+      return { ok: false, code: 'BANKRUPT', effectiveMax, minBet: minBi };
+    }
+    const calc = (wallet * BigInt(pct)) / 100n;
     if (calc < minBi) {
       return { ok: false, code: 'BET_TOO_LOW', effectiveMax, minBet: minBi };
     }
     return { ok: true, amount: calc, clampedFromKeyword: true, effectiveMax };
   }
 
-  // Düz tam sayı (Türkçe binlik nokta / virgül ayraçsız veya noktalı)
+  // Düz tam sayı (Türkçe binlik nokta / boşluk ayraçsız veya noktalı)
   const cleaned = raw.replace(/[._\s]/g, '');
   const parsed = parseAmount(cleaned, { allowZero: false, allowNegative: false });
   if (parsed === null) {
@@ -341,6 +379,7 @@ function computeWheelTheoreticalStats(slices = gamesConfig.GAMES.cark.SLICES) {
 
 module.exports = {
   multiplyBetDown,
+  computePayoutCapInfo,
   parseBetInput,
   cardRankNumericValue,
   evaluateBlackjackHand,
