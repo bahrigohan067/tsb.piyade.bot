@@ -137,6 +137,23 @@ class DatabaseManager {
           updatedAt: null,
         },
       },
+      shopierState: {                 // Shopier sipariş bildirimi kalıcı durumu (KİŞİSEL VERİ TUTULMAZ)
+        initializedAt: null,
+        lastPollAt: null,
+        lastPollOk: null,
+        lastError: null,
+        webhook: {
+          id: null,
+          url: null,
+          secret: null,
+          createdAt: null,
+          lastEventAt: null,
+          subscriptions: {},
+          seenWebhookIds: {},
+        },
+        orders: {},
+        queue: [],
+      },
     };
     this.init();
   }
@@ -635,6 +652,9 @@ class DatabaseManager {
           },
         };
 
+        // Shopier sipariş bildirimi kalıcı durumunu doğrula ve yükle (KİŞİSEL VERİ TUTULMAZ)
+        const normalizedShopierState = this._normalizeShopierState(parsed.shopierState);
+
         // Yalnızca bilinen temel veri yapılarını koruyarak yükle (registrations/activeApplications içindeki tüm yeni alanlar dahil)
         this.data = {
           ...parsed,
@@ -669,6 +689,7 @@ class DatabaseManager {
           siteApplications: normalizedSiteApplications,
           privateRooms: normalizedPrivateRooms,
           ai: normalizedAi,
+          shopierState: normalizedShopierState,
         };
         if ('userLang' in this.data) {
           delete this.data.userLang;
@@ -3253,6 +3274,138 @@ class DatabaseManager {
     if (immediate) this.save();
     else this.markDirty();
     return true;
+  }
+
+  // =========================================================================
+  // SHOPIER SİPARİŞ BİLDİRİMİ KALICI DURUMU (KİŞİSEL VERİ SAKLANMAZ)
+  // =========================================================================
+
+  /**
+   * shopierState nesnesini yalnızca izin verilen kişisel-verisiz alanlarla normalize eder.
+   */
+  _normalizeShopierState(raw) {
+    const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    const toTs = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? Math.floor(v) : null);
+    const toShortStr = (v, max = 120) =>
+      typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
+
+    const rawWh = src.webhook && typeof src.webhook === 'object' && !Array.isArray(src.webhook) ? src.webhook : {};
+    const normalizedSubs = {};
+    if (rawWh.subscriptions && typeof rawWh.subscriptions === 'object' && !Array.isArray(rawWh.subscriptions)) {
+      for (const [evKey, sub] of Object.entries(rawWh.subscriptions)) {
+        if (!evKey || !sub || typeof sub !== 'object') continue;
+        const cleanEv = String(evKey).trim().slice(0, 64);
+        const subId = toShortStr(sub.id, 128);
+        if (!subId) continue;
+        normalizedSubs[cleanEv] = {
+          id: subId,
+          url: toShortStr(sub.url, 512),
+          secret: typeof sub.secret === 'string' && sub.secret.trim() ? sub.secret.trim().slice(0, 256) : null,
+          createdAt: toTs(sub.createdAt),
+        };
+      }
+    }
+
+    const normalizedSeenIds = {};
+    if (rawWh.seenWebhookIds && typeof rawWh.seenWebhookIds === 'object' && !Array.isArray(rawWh.seenWebhookIds)) {
+      for (const [whId, ts] of Object.entries(rawWh.seenWebhookIds)) {
+        const cleanId = String(whId || '').trim().slice(0, 128);
+        const cleanTs = toTs(ts);
+        if (cleanId && cleanTs) {
+          normalizedSeenIds[cleanId] = cleanTs;
+        }
+      }
+    }
+
+    // Sipariş kayıtlarında YALNIZCA kimlik/durum/tutar/mesaj bilgisi tutulur (ad/e-posta/telefon/adres/not YOK)
+    const normalizedOrders = {};
+    if (src.orders && typeof src.orders === 'object' && !Array.isArray(src.orders)) {
+      for (const [rawOrderId, ord] of Object.entries(src.orders)) {
+        const orderId = String(rawOrderId || '').trim().slice(0, 64);
+        if (!orderId || !ord || typeof ord !== 'object') continue;
+        normalizedOrders[orderId] = {
+          firstSeenAt: toTs(ord.firstSeenAt) || Date.now(),
+          notifiedAt: toTs(ord.notifiedAt),
+          notifiedKind: ord.notifiedKind === 'baseline' ? 'baseline' : ord.notifiedKind === 'notified' ? 'notified' : null,
+          messageId: toShortStr(ord.messageId, 64),
+          channelId: toShortStr(ord.channelId, 64),
+          status: toShortStr(ord.status, 40),
+          paymentStatus: toShortStr(ord.paymentStatus, 40),
+          total: ord.total !== undefined && ord.total !== null ? String(ord.total).slice(0, 32) : null,
+          currency: toShortStr(ord.currency, 12),
+          claimedBy: toShortStr(ord.claimedBy, 32),
+          claimedAt: toTs(ord.claimedAt),
+          completedAt: toTs(ord.completedAt),
+          completedBy: toShortStr(ord.completedBy, 32),
+          refundNotified: Boolean(ord.refundNotified),
+          refundIds: Array.isArray(ord.refundIds)
+            ? [...new Set(ord.refundIds.map((x) => String(x || '').trim().slice(0, 64)).filter(Boolean))].slice(0, 20)
+            : [],
+          paidReplySent: Boolean(ord.paidReplySent),
+          fromPayload: Boolean(ord.fromPayload),
+          orderCreatedAt: toTs(ord.orderCreatedAt),
+        };
+      }
+    }
+
+    // Gönderim kuyruğu (kişisel veri YOK)
+    const validKinds = new Set(['order', 'update', 'refund']);
+    const normalizedQueue = [];
+    if (Array.isArray(src.queue)) {
+      for (const item of src.queue) {
+        if (!item || typeof item !== 'object') continue;
+        const orderId = toShortStr(item.orderId, 64);
+        const kind = validKinds.has(item.kind) ? item.kind : null;
+        if (!orderId || !kind) continue;
+        normalizedQueue.push({
+          orderId,
+          kind,
+          attempts: typeof item.attempts === 'number' && Number.isFinite(item.attempts) && item.attempts >= 0
+            ? Math.floor(item.attempts)
+            : 0,
+          nextAt: toTs(item.nextAt) || Date.now(),
+          firstEnqueuedAt: toTs(item.firstEnqueuedAt) || Date.now(),
+          lastErrorCode: toShortStr(item.lastErrorCode, 64),
+          permanentAlertSent: Boolean(item.permanentAlertSent),
+          refundId: toShortStr(item.refundId, 64),
+          refundTotal: item.refundTotal !== undefined && item.refundTotal !== null ? String(item.refundTotal).slice(0, 32) : null,
+          refundCurrency: toShortStr(item.refundCurrency, 12),
+          refundStatus: toShortStr(item.refundStatus, 40),
+        });
+      }
+    }
+
+    return {
+      initializedAt: toTs(src.initializedAt),
+      lastPollAt: toTs(src.lastPollAt),
+      lastPollOk: typeof src.lastPollOk === 'boolean' ? src.lastPollOk : null,
+      lastError: toShortStr(src.lastError, 120),
+      webhook: {
+        id: toShortStr(rawWh.id, 128),
+        url: toShortStr(rawWh.url, 512),
+        secret: typeof rawWh.secret === 'string' && rawWh.secret.trim() ? rawWh.secret.trim().slice(0, 256) : null,
+        createdAt: toTs(rawWh.createdAt),
+        lastEventAt: toTs(rawWh.lastEventAt),
+        subscriptions: normalizedSubs,
+        seenWebhookIds: normalizedSeenIds,
+      },
+      orders: normalizedOrders,
+      queue: normalizedQueue,
+    };
+  }
+
+  getShopierState() {
+    if (!this.data.shopierState || typeof this.data.shopierState !== 'object') {
+      this.data.shopierState = this._normalizeShopierState(null);
+    }
+    return this.data.shopierState;
+  }
+
+  setShopierState(nextState, { immediate = true } = {}) {
+    this.data.shopierState = this._normalizeShopierState(nextState);
+    if (immediate) this.save();
+    else this.markDirty();
+    return this.data.shopierState;
   }
 }
 
