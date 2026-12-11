@@ -1,8 +1,11 @@
 const express = require('express');
 const cors = require('cors');
 const config = require('../../config');
+const integrationsConfig = require('../../config/integrations.config');
 const { apiKeyAuth, enforceActorPolicy } = require('./middleware/auth');
 const { createRateLimiter } = require('./middleware/rateLimiter');
+const { shopierService: defaultShopierService } = require('../integrations/shopier');
+const { createShopierWebhookRouter } = require('../integrations/shopier/webhook');
 
 // Rotalar
 const memberRoutes = require('./routes/member');
@@ -17,9 +20,20 @@ const capabilitiesRoutes = require('./routes/capabilities');
 const siteApplicationsRoutes = require('./routes/siteApplications');
 const economyRoutes = require('./routes/economy');
 
-function createApp(clientOrGetter) {
+function createApp(clientOrGetter, options = {}) {
   const app = express();
   const resolveClient = typeof clientOrGetter === 'function' ? clientOrGetter : () => clientOrGetter;
+  const activeShopierService = options.shopierService || defaultShopierService;
+  const activeShopierConfig = options.shopierConfig || integrationsConfig.SHOPIER;
+
+  // Shopier Webhook Rotası: /api DIŞINDA, Bearer API_SECRET istemez,
+  // global express.json() ve global /api rate limiter'dan ÖNCE bağlanır (ham gövde HMAC-SHA256 şart).
+  const shopierWebhookRouter = createShopierWebhookRouter({
+    serviceGetter: () => activeShopierService,
+    config: activeShopierConfig,
+  });
+  app.use(activeShopierConfig.WEBHOOK_PATH || '/webhooks/shopier', shopierWebhookRouter);
+  app.shopierWebhookRouter = shopierWebhookRouter;
 
   // Temel Middleware'ler
   app.use(cors());

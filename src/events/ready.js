@@ -14,6 +14,7 @@ const siteApplicationService = require('../services/siteApplicationService');
 const { economyService } = require('../economy');
 const { marketService } = require('../economy/market');
 const { gamesService } = require('../economy/games');
+const { shopierService } = require('../integrations/shopier');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -136,6 +137,9 @@ module.exports = {
               .catch((err) => {
                 console.error('[EKONOMİ / BORSA / OYUNLAR BAŞLATMA HATASI]:', err.message);
               });
+            shopierService.initForGuild(guild, client).catch((err) => {
+              console.error('[SHOPIER BAŞLATMA HATASI]:', err.message);
+            });
           }, 5000);
         } else {
           console.warn(`[SLASH KOMUTLAR] Guild ID (${config.GUILD_ID}) önbellekte bulunamadı. Genel (Global) olarak kaydediliyor...`);
