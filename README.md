@@ -217,6 +217,7 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/borsa` (`/market`) | Kayıtlı Üyeler | Pi_COİN kurgusal borsa: `liste`, `bilgi`, `al`, `sat`, `portfoy`, `emir`, `emirlerim`, `haber`, `grafik`, `hava` (TR/EN otomatik tamamlama, iki adımlı onay). |
 | `/sans` (`/games`) | Kayıtlı Üyeler | Pi_COİN 9 şans oyunu (kanıtlanabilir adil HMAC-SHA256): `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `kazikazan`, `bilgi`, `dogrula`. |
 | `/ekonomi` (`/economy`) | Sadece Developer | Pi_COİN denetim ve yönetimi: `durum` (Emanet/Escrow ve anonim 7 günlük RTP tablosu dahil), `kullanici` (dondur/aç), `bakiye-duzelt` (iki adımlı onay), `gecmis`, `rapor`, `yedek-al` ve `piyasa` (`durum`, `duraklat`, `devam`, `olay-tetikle`, `varlik-ekle`, `varlik-kaldir`, `varlik-ayar`, `sezon-kapat`). |
+| `/entegrasyon` (`/integrations`) | Sadece Developer | Harici entegrasyon yönetimi (`shopier`: `durum`, `test`, `yoklama`, `webhook-yenile`; ileride `youtube` vb. gruplar eklenmeye hazır). |
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
@@ -564,6 +565,62 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 
 ---
 
+## 🛍️ Shopier Sipariş Bildirimi Sistemi (`config/integrations.config.js`, `src/integrations/shopier/`)
+
+Mağazaya (Shopier) yeni sipariş geldiği anda **`1581069366231834744`** kanalına **sarı (`#F1C40F`)** bildirim kartı gönderen ve 5 yetkili/yönetim rolünü (`1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353`) etiketleyen yüksek güvenilirlikli bildirim entegrasyonudur.
+
+### 1. İki Katmanlı Mimari (Webhook + 30 sn Yoklama Yedeği)
+- **Katman 1 — Anlık Webhook (`POST /webhooks/shopier`):**
+  - `/api` yolu **dışındadır** ve `API_SECRET` Bearer anahtarı gerektirmez; güvenlik doğrudan ham HTTP gövdesi (`express.raw`, en çok `256 KB`, IP başı `120/dk` hız sınırı) üzerinde sabit-zamanlı (`crypto.timingSafeEqual`) **`Shopier-Signature` (HMAC-SHA256)** doğrulamasına dayanır.
+  - Shopier'in 5 saniyelik zaman aşımına düşmemek için geçerli istek **anında `200 OK`** döner, arka planda `GET /orders/{id}` ile yetkili sipariş verisi yeniden çekilir (API geçici hata verirse webhook gövdesiyle devam edilip `fromPayload` işaretlenir) ve bildirim kalıcı kuyruktan gönderilir.
+  - Açılışta ve her **6 saatte bir** `ensureWebhookSubscriptions` önce `GET /webhooks` ile mevcut abonelikleri listeler, bizim adresimize ait çift/sırsız kayıtları temizler ve resmi API v1 gereği `order.created` ile `refund.requested` olayları için ayrı abonelikler kurar (dönen `token` sırrı yalnızca ilk yanıtta geldiği için veritabanında saklanır ve asla yazdırılmaz).
+- **Katman 2 — Düzenli Yoklama Yedeği (`POLL_SEC: 30`):**
+  - Her **30 saniyede bir** son **48 saatin** siparişleri sayfalı olarak (en çok 5 sayfa / 250 sipariş) taranır. Webhook kesilse veya bot kapalı kalsa bile kaçan tüm siparişler yakalanır.
+  - **İlk Kurulum Tabanı:** Daha önce hiç çalışmamışken (`initializedAt` boşken) geçmiş siparişler spam olmaması için sessizce `baseline` işaretlenir; yalnızca **son 2 dakika** içindeki siparişler bildirilir. Sonraki her açılışta kaçan tüm siparişler bildirilir.
+  - **Sıfır Çift Bildirim:** Sipariş bazlı kilit (`withOrderLock`), `Shopier-Webhook-Id` idempotensi (48 sa) ve gönderim öncesi `messageId` kontrolü sayesinde webhook ve yoklama aynı siparişi yakalasa bile **asla** iki ana mesaj gönderilmez.
+- **Kalıcı Gönderim Kuyruğu & Watchdog:**
+  - Discord geçici hatalarında (`429 Retry-After` / `5xx`) bildirim `shopierState.queue` içinde saklanır ve yeniden denenir; bot yeniden başlasa bile kaybolmaz.
+  - Kalıcı izin/kanal hatalarında (`50013` vb.) yetkili log kanalına (`ALERT_CHANNEL_ID`) yalnızca sipariş kimliği, tutar ve hata kodu içeren (kişisel verisiz) uyarı gönderilir ve kuyruk **24 saat** boyunca yeniden denemeye devam eder.
+  - **5 dakika** boyunca başarılı yoklama yapılamazsa veya `401/403 AuthError` oluşursa `ALERT_CHANNEL_ID` kanalına Developer rolünü etiketleyen turuncu uyarı gider (`30 dk` cooldown); bağlantı düzelince pingsiz yeşil **`✅ Shopier bağlantısı düzeldi`** mesajı gönderilir ve kesintide kaçan siparişler otomatik yakalanır.
+- **Sipariş Durum Güncelleme, İade ve İlgileniyorum/Tamamlandı Düğmeleri:**
+  - Ödeme durumu değişirse (ör. `unpaid` → `paid`) mevcut mesaj **yeni ping atmadan** düzenlenir ve altına pingsiz `"✅ Ödeme alındı"` yanıtı düşer; başarısız/iptal siparişlerde ping atılmaz.
+  - İade talebi (`refund.requested`) turuncu (`#E67E22`) embed olarak orijinal sipariş mesajına yanıt atar ve 5 rolü etiketler.
+  - **`🙋 İlgileniyorum`**, **`↩️ Bırak`** ve **`✅ Tamamlandı`** (embed yeşile döner, butonlar kalkar) düğmeleri yalnızca 5 bildirim rolü veya Developer tarafından kullanılabilir, eşzamanlı tıklamaya karşı kilitlidir ve bot yeniden başladıktan sonra da çalışmaya devam eder.
+  - Para emojisi sunucudan `808643flyingmoney` adıyla dinamik çözülür (statik/animasyonlu); bulunamazsa `💸` kullanılır.
+
+### 2. Railway Kurulumu ve Genel Alan Adı Adımı
+1. Shopier Geliştirici Portalı'ndan aldığınız **Kişisel Erişim Anahtarı (PAT)** değerini Railway'de **`SHOPIER_TOKEN`** ortam değişkenine (tırnaksız) ekleyin.
+2. **Webhook'un Otomatik Çalışması İçin Genel Alan Adı Açın:**
+   - **`Railway > bot servisiniz > Settings > Networking > Public Networking > Generate Domain`** butonuna tıklayın.
+   - Bu işlem Railway'in `RAILWAY_PUBLIC_DOMAIN` değişkenini otomatik sağlamasını sağlar; bot açılışta `https://<alan>/webhooks/shopier` adresini kendiliğinden türetip Shopier webhook aboneliklerini kurar.
+   - *(İsteğe bağlı: özel alan adı kullanmak isterseniz tam adresi `SHOPIER_WEBHOOK_URL` değişkenine yazabilirsiniz. Genel alan adı yoksa bot çökmez; webhook devre dışı kalır ve 30 saniyelik yoklama yedeği tek başına çalışmaya devam eder.)*
+
+### 3. Rol Etiketleme ve Kanal İzinleri
+- **Kanal (`1581069366231834744`) İzinleri:** Botun `Kanalı Görüntüle`, `Mesaj Gönder`, `Bağlantı Yerleştir (Embed Links)` ve `Harici Emoji Kullan (Use External Emojis)` izinleri açık olmalıdır.
+- **5 Rolün Etiketlenebilirliği:** `1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353` rollerinin gerçekten bildirim (ping) verebilmesi için ya her rol ayarında **"Bu rolden herkesin bahsetmesine izin ver"** seçeneği açık olmalı ya da botun bu kanalda **`@everyone`, `@here` ve tüm rollerden bahset (`MentionEveryone`)** izni bulunmalıdır. Eksik varsa açılışta uyarı loglanır ve `/entegrasyon shopier durum` ekranında `⚠️` ile gösterilir.
+- Kullanıcıdan gelen müşteri notu, ürün adı vb. alanlardaki tüm `@everyone`, `@here`, `<@...>`, `discord.gg`, URL ve markdown ifadeleri etkisizleştirilir (`allowedMentions` yalnızca bu 5 rolle sınırlıdır).
+
+### 4. `/entegrasyon` (`/integrations`) Komutu Kullanımı (Sadece Developer)
+Tüm yanıtlar yalnızca kullanan Developer'a görünür (**ephemeral**); token ve webhook sırrı hiçbir çıktıda yer almaz:
+- `/entegrasyon shopier durum`: Token sağlığı (`GET /shop/owner`), son yoklama zamanı ve sonucu, webhook durumu ve abonelikleri, kuyruk uzunluğu, son 5 siparişin kişisel verisiz özeti (zaman, tutar, durum), para emojisi durumu, kanal/rol izin kontrolleri ve uyarılar.
+- `/entegrasyon shopier test [etiketle: true|false]`: Sipariş kanalına açıkça **`🧪 TEST`** etiketli sarı örnek bildirim gönderir (varsayılan `etiketle: false` pingsiz; düğmeler devre dışı; veritabanına gerçek sipariş kaydı oluşturmaz).
+- `/entegrasyon shopier yoklama`: 30 sn beklemeden anında Shopier API yoklaması yapar ve bulunan sipariş/güncelleme/iade sayısını raporlar.
+- `/entegrasyon shopier webhook-yenile`: Mevcut Shopier webhook aboneliklerini silip yeniden kurar (imza sırrı gizli tutulur).
+
+### 5. Kişisel Veri Azlığı ve Gizlilik İlkesi
+- **Discord Bildirimi:** Yalnızca müşteri adı + soyadının baş harfi (ör. `Ahmet Y.`), ürünler, tutar, ödeme bilgisi ve temizlenmiş müşteri notu yazılır. E-posta, telefon, açık adres, TC kimlik ve vergi no **asla** yazılmaz (`SHOPIER_SHOW_CONTACT=true` açılsa bile yalnızca e-posta/telefon gösterilir; adres, TC ve vergi no hiçbir zaman gösterilmez).
+- **Veritabanı (`database.json > shopierState`) ve Loglar:** Kişisel veri **hiç tutulmaz** (yalnızca sipariş kimliği, Discord mesaj kimliği, durum, tutar ve para birimi saklanır; 90 gün sonra otomatik silinir). `SHOPIER_TOKEN` ve webhook sırrı loglara veya hata mesajlarına asla yazılmaz.
+
+### 6. Sorun Giderme ("Bildirim Gelmiyor" Kontrol Listesi)
+1. Developer hesabıyla **`/entegrasyon shopier durum`** çalıştırın ve **`⚠️ Uyarılar`** bölümünü okuyun.
+2. **Token kontrolü:** `SHOPIER_TOKEN` Railway Variables'da boşluksuz ve tırnaksız mı? `AUTH_ERROR` (`401/403`) görünüyorsa Shopier panelinden yeni Kişisel Erişim Anahtarı oluşturup Railway'de güncelleyin.
+3. **Webhook & Alan Adı:** Webhook devre dışıysa Railway'de `Settings > Networking > Generate Domain` yaptığınızdan emin olup `/entegrasyon shopier webhook-yenile` çalıştırın. *(Not: Webhook kapalı olsa bile 30 sn yoklama siparişleri yakalar.)*
+4. **Kanal ve Rol Testi:** Önce `/entegrasyon shopier test etiketle:false` ile kanala mesaj düştüğünü, sonra `etiketle:true` ile 5 rolün gerçekten ping aldığını doğrulayın.
+5. **Ödeme Aşaması:** Shopier resmi API v1'de `order.created` olayı ve `GET /orders` listesi **ödeme tamamlandıktan sonra** (`paymentStatus: "paid"`) oluşur; tamamlanmamış sepetler sipariş bildirimi üretmez. Gerçek siparişten hemen sonra `/entegrasyon shopier yoklama` ile manuel kontrol yapabilirsiniz.
+6. **Kuyruk Kontrolü:** `durum` çıktısında `Bekleyen kuyruk > 0` ise botun kanal izinlerinde veya Discord bağlantısında sorun vardır; izinler düzeltilince bekleyen siparişler otomatik gönderilir.
+
+---
+
 ## ⚙️ Ortam Değişkenleri (Environment Variables)
 
 | Değişken | Zorunlu mu? | Varsayılan | Açıklama |
@@ -583,6 +640,11 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 | `PROFILE_SHOW_NAME` | Hayır | `true` | `/profilim` içinde Ad satırını gösterir (`false` ise gizler) |
 | `GAME_ROLE_ROBLOX` / `CS2` / `ZULA` / `MINECRAFT` | Hayır | `games.config.js` | Oyun rolü ID geçersiz kılmaları |
 | `GEMINI_API_KEY` | Hayır | - | Google Gemini Yapay Zeka API Anahtarı |
+| `SHOPIER_TOKEN` | **Evet (Shopier için)** | - | Shopier REST API v1 Kişisel Erişim Anahtarı (PAT; tanımlıysa entegrasyon otomatik açılır) |
+| `SHOPIER_WEBHOOK_URL` | Hayır | `RAILWAY_PUBLIC_DOMAIN` | İsteğe bağlı tam HTTPS webhook adresi (`https://.../webhooks/shopier`) |
+| `SHOPIER_WEBHOOK_SECRET` | Hayır | Otomatik | İsteğe bağlı manuel Shopier webhook imza sırrı geçersiz kılması |
+| `RAILWAY_PUBLIC_DOMAIN` | Hayır | Railway sağlar | `Generate Domain` açıldığında webhook URL'sini otomatik türetir |
+| `SHOPIER_SHOW_CONTACT` | Hayır | `false` | `true` yapılırsa sipariş kartına yalnızca e-posta/telefon eklenir (adres/TC asla yazılmaz) |
 
 ---
 

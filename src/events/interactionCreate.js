@@ -47,6 +47,7 @@ const siteApplicationService = require('../services/siteApplicationService');
 const { isEconomyCustomId, handleEconomyButton } = require('../economy/ui');
 const { isMarketCustomId, handleMarketButton, handleMarketSelectMenu } = require('../economy/market/ui');
 const { isGamesCustomId, handleGamesButton } = require('../economy/games/ui');
+const { shopierService, isShopierCustomId } = require('../integrations/shopier');
 const { handleActivityButton } = require('../commands/aktivitem');
 const { handleManualGameRoleButton } = require('../commands/oyun');
 const {
@@ -826,6 +827,11 @@ module.exports = {
         // [P] Pİ_COİN ŞANS OYUNLARI BUTONLARI (gam_bj:*, gam_mn:*, gam_rk:*, gam_kk:*, gam_du:*, gam_re:*)
         if (isGamesCustomId(interaction.customId)) {
           return handleGamesButton(interaction);
+        }
+
+        // [Q] SHOPIER SİPARİŞ BUTONLARI (shop_claim:*, shop_unclaim:*, shop_done:*)
+        if (isShopierCustomId(interaction.customId)) {
+          return shopierService.handleButton(interaction);
         }
       }
 
