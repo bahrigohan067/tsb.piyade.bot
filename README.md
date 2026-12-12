@@ -217,7 +217,7 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/borsa` (`/market`) | Kayıtlı Üyeler | Pi_COİN kurgusal borsa: `liste`, `bilgi`, `al`, `sat`, `portfoy`, `emir`, `emirlerim`, `haber`, `grafik`, `hava` (TR/EN otomatik tamamlama, iki adımlı onay). |
 | `/sans` (`/games`) | Kayıtlı Üyeler | Pi_COİN 9 şans oyunu (kanıtlanabilir adil HMAC-SHA256): `yazitura`, `slot`, `blackjack`, `roket`, `mayin`, `cark`, `cark-bedava`, `piyango`, `duello`, `kazikazan`, `bilgi`, `dogrula`. |
 | `/ekonomi` (`/economy`) | Sadece Developer | Pi_COİN denetim ve yönetimi: `durum` (Emanet/Escrow ve anonim 7 günlük RTP tablosu dahil), `kullanici` (dondur/aç), `bakiye-duzelt` (iki adımlı onay), `gecmis`, `rapor`, `yedek-al` ve `piyasa` (`durum`, `duraklat`, `devam`, `olay-tetikle`, `varlik-ekle`, `varlik-kaldir`, `varlik-ayar`, `sezon-kapat`). |
-| `/entegrasyon` (`/integrations`) | Sadece Developer | Harici entegrasyon yönetimi (`shopier`: `durum`, `test`, `yoklama`, `webhook-yenile`; ileride `youtube` vb. gruplar eklenmeye hazır). |
+| `/entegrasyon` (`/integrations`) | Sadece Developer | Harici entegrasyon yönetimi (`shopier`: `durum`, `test`, `yoklama`, `webhook-yenile`; `youtube`: `durum`, `onizleme`, `test`, `yoklama`). |
 | `/dil` (`/language`) | Herkes | Kalıcı bot dilini (`Türkçe`, `English`, `Otomatik`) seçer (10 sn cooldown). |
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
@@ -621,6 +621,59 @@ Tüm yanıtlar yalnızca kullanan Developer'a görünür (**ephemeral**); token 
 
 ---
 
+## 📺 YouTube Video Duyurusu Sistemi (`src/integrations/youtube/`)
+
+Piyade World YouTube kanalına ([@Piyade_world](https://www.youtube.com/@Piyade_world)) yeni video yüklenince **`1581055280693907627`** kanalına **açık kırmızı (`#FF6B6B`)** embed duyurusu gönderir.
+
+### 1. Nasıl Çalışır?
+- **RSS yoklama (anahtar gerekmez):** Bot her **180 saniyede** `https://www.youtube.com/feeds/videos.xml?channel_id=<KANAL_ID>` adresini okur. YouTube RSS'i bazen geç güncellediği için duyuru videonun yayınından **birkaç dakika (genelde ~3 dk, nadiren daha fazla)** sonra gelebilir.
+- **Tekrar duyuru yok:** Her video `videoId` ile kalıcı olarak kaydedilir (`database.json > youtubeState`); başlık sonradan değişse bile tekrar duyurulmaz. Kayıtlar 180 gün sonra silinir.
+- **Çok eski video asla duyurulmaz:** `MAX_AGE_HOURS = 72` saatten eski video (kanal eski bir videoyu geri getirse bile) duyurulmaz. Bir yoklamada en çok `3` duyuru gider, kalanı sonraki yoklamaya kalır.
+- **Shorts ayrımı:** `https://www.youtube.com/shorts/<id>` adresine `HEAD` isteği atılır (`200` = Shorts, `3xx` = normal video, ağ hatası = video). Shorts için ayrı 3 şablon vardır; `ANNOUNCE_SHORTS: false` yapılırsa Shorts duyurulmaz.
+- **Gönderim kalıcı kuyrukla yapılır:** Discord hatasında geri çekilmeyle **5 deneme** yapılır; hâlâ olmazsa yetkili log kanalına (kimliksiz) uyarı düşer. Bot yeniden başlarsa kuyruk korunur; bot kapalıyken yayınlanan videolar 72 saat sınırı içinde sonraki yoklamada duyurulur.
+- **RSS ulaşılamazsa:** Sessizce üstel geri çekilmeyle yeniden denenir; **30 dakika** üst üste başarısızsa tek uyarı gider (3 saat cooldown).
+
+### 2. İlk Kurulum Davranışı
+Bot ilk kez çalıştığında kanaldaki **mevcut tüm videolar sessizce "görüldü" yapılır, hiçbiri duyurulmaz** (`BASELINE_ON_FIRST_RUN: true`). Yalnızca bundan sonra yüklenen videolar duyurulur.
+
+### 3. Duyuru Mesajı
+- Başlık `{YouTube emojisi} {şablon başlığı}` (tıklanınca video açılır), büyük küçük resim (`maxresdefault`, yoksa `hqdefault`; önce `HEAD` ile denetlenir), yazar: kanal adı, alt bilgi `Piyade World • YouTube`, zaman damgası = videonun yayın zamanı, açıklama özeti `💬` alıntısı (bağlantı ve #etiketler silinir, en çok 180 karakter).
+- Düğmeler (bağlantı düğmesi): **`Videoyu İzle`**, **`🔔 Abone Ol`** (`?sub_confirmation=1`), **`Kanala Git`**.
+- **Etiket yok:** Varsayılan olarak hiçbir rol etiketlenmez; `@everyone`/`@here` **asla** kullanılmaz. İsterseniz `YOUTUBE_PING_ROLE_ID` ile **yalnızca tek bir rolü** etiketleyebilirsiniz.
+- Başlık/açıklama güvenilmez sayılır: `@everyone`, `@here`, rol/kullanıcı etiketi, Discord daveti, bağlantı etkisizleştirilir ve markdown kaçışlanır.
+
+### 4. Şablon Havuzu Nasıl Genişletilir?
+[`src/integrations/youtube/templates.js`](src/integrations/youtube/templates.js) dosyasındaki ilgili türün (`video` 6, `short` 3, `live` 2, `premiere` 2) dizisine tek kayıt eklemek yeterlidir:
+```js
+{ title: 'Başlık', intro: 'Giriş metni {EMOJI_PIYADE}', outro: 'Kapanış metni', en: '🌍 English one-liner' }
+```
+Yer tutucular: `{EMOJI_YT}`, `{EMOJI_PIYADE}`, `{kind}`. Video başlığı otomatik `### başlık` olarak araya girer. Seçim `videoId` özetine göre **deterministiktir** (aynı video hep aynı şablon) ve art arda iki duyuruda aynı şablon çıkmaz. `@everyone`/`@here`/rol etiketi yazmayın; toplam metin 4096 karakteri aşmamalı.
+
+### 5. Kanal Kimliği Doğrulama
+Açılışta `https://www.youtube.com/@Piyade_world` sayfasından canonical kanal kimliği okunup `CHANNEL_ID` (`UC-EPl_1ZtyhpGoseS404sPw`) ile karşılaştırılır. **Uyuşmazlıkta yapılandırmaya güvenilmez:** sayfadan çözülen kimlik kullanılır, konsola ve `/entegrasyon youtube durum` ekranına net uyarı yazılır. Sayfa okunamazsa yapılandırılmış kimlik kullanılır ve bu durum uyarı olarak gösterilir.
+
+### 6. İsteğe Bağlı `YOUTUBE_API_KEY`
+Tanımlıysa YouTube Data API ile **video süresi** ve **canlı yayın / prömiyer** durumu alınır (canlı yayın için `🔴 Canlı Yayındayız!`, prömiyer için ayrı şablon). Anahtar yanlış, kotasız ya da API kapalıysa bot **sessizce yalnızca RSS ile** devam eder. Anahtar loglara, durum çıktısına veya mesajlara asla yazılmaz.
+
+### 7. YouTube Emojileri Notu
+`<:881969youtube:1581059525023371497>` ve `<:Gemini_Generated_Image_aa1vj7aa1:1581062566426181814>` emojileri açılışta **sunucudaki emojilerle kimlik ve ad olarak doğrulanır**. Sunucuda yoksa veya başka sunucuya aitse `📺` / `👑` yedek emojileri kullanılır ve `/entegrasyon youtube durum` ekranında uyarı çıkar. Özel emojiler yalnızca embed başlığı/açıklaması ve düğme emojisinde kullanılır; alt bilgi ve yazar adında Discord özel emojiyi göstermediği için düz metin yazılır. Botun duyuru kanalında **Harici Emoji Kullan** izni olmalıdır.
+
+### 8. `/entegrasyon youtube` Komutları (Sadece Developer, hepsi ephemeral)
+- `durum`: Kanal kimliği doğrulama sonucu, son yoklama, görülen/duyurulan video sayısı, son duyuru, emoji ve kanal izin durumu, uyarılar.
+- `onizleme [sablon]`: En son videoyu duyuru olarak **yalnızca sana** gösterir (kanala gönderilmez).
+- `test [sablon]`: Aynı mesajı kanala **`🧪 TEST`** etiketiyle gönderir (ping yok, gerçek duyuru kaydı oluşturmaz).
+- `yoklama`: RSS'i hemen okur ve bulunan yeni video sayısını gösterir.
+
+### 9. Sorun Giderme ("Duyuru Gelmiyor")
+1. `/entegrasyon youtube durum` çalıştırıp **⚠️ Uyarılar** bölümünü okuyun (kanal kimliği, emoji, izin, kuyruk).
+2. Bot duyuru kanalında **Kanalı Görüntüle, Mesaj Gönder, Bağlantı Yerleştir, Harici Emoji Kullan** izinlerine sahip mi?
+3. İlk kurulumda mevcut videolar **bilerek** duyurulmaz; yalnızca sonrasında yüklenenler duyurulur.
+4. Video 72 saatten eskiyse duyurulmaz. RSS gecikmesi nedeniyle duyuru ~3 dk (nadiren daha fazla) geç gelebilir.
+5. Önce `/entegrasyon youtube test` ile mesajın kanala düştüğünü doğrulayın.
+6. Kuyruk sayısı sürekli artıyorsa Discord izinlerini düzeltin; bekleyenler otomatik gönderilir (5 denemeden sonra vazgeçilip uyarı verilir).
+
+---
+
 ## ⚙️ Ortam Değişkenleri (Environment Variables)
 
 | Değişken | Zorunlu mu? | Varsayılan | Açıklama |
@@ -645,6 +698,9 @@ Tüm yanıtlar yalnızca kullanan Developer'a görünür (**ephemeral**); token 
 | `SHOPIER_WEBHOOK_SECRET` | Hayır | Otomatik | İsteğe bağlı manuel Shopier webhook imza sırrı geçersiz kılması |
 | `RAILWAY_PUBLIC_DOMAIN` | Hayır | Railway sağlar | `Generate Domain` açıldığında webhook URL'sini otomatik türetir |
 | `SHOPIER_SHOW_CONTACT` | Hayır | `false` | `true` yapılırsa sipariş kartına yalnızca e-posta/telefon eklenir (adres/TC asla yazılmaz) |
+| `YOUTUBE_API_KEY` | Hayır | - | İsteğe bağlı YouTube Data API anahtarı (video süresi ve canlı/prömiyer bilgisi; yoksa yalnızca RSS) |
+| `YOUTUBE_PING_ROLE_ID` | Hayır | boş | Doluysa YouTube duyurusunda yalnızca bu rol etiketlenir (varsayılan: etiket yok) |
+| `YOUTUBE_ENABLED` | Hayır | `true` | `false` yapılırsa YouTube duyuruları kapanır |
 
 ---
 
