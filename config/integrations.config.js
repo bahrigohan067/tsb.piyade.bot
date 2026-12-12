@@ -175,8 +175,51 @@ const SHOPIER = {
   },
 };
 
+/**
+ * YouTube video duyurusu ayarları (RSS yoklama; anahtar gerekmez).
+ * YOUTUBE_API_KEY isteğe bağlıdır: varsa süre ve canlı/prömiyer durumu için kullanılır.
+ */
+const YOUTUBE = {
+  ENABLED: cleanEnvValue(process.env.YOUTUBE_ENABLED).toLowerCase() !== 'false',
+
+  // Piyade World kanalı (açılışta @Piyade_world sayfasından doğrulanır; uyuşmazlıkta çözülen kimlik kullanılır)
+  CHANNEL_ID: cleanEnvValue(process.env.YOUTUBE_CHANNEL_ID) || 'UC-EPl_1ZtyhpGoseS404sPw',
+  HANDLE: '@Piyade_world',
+  CHANNEL_URL: 'https://www.youtube.com/@Piyade_world',
+
+  // Duyurunun düşeceği Discord kanalı
+  DISCORD_CHANNEL_ID: cleanEnvValue(process.env.YOUTUBE_DISCORD_CHANNEL_ID) || '1581055280693907627',
+
+  EMBED_COLOR: 0xFF6B6B, // Açık kırmızı
+
+  // Sunucuya ait özel emojiler (açılışta guild.emojis ile doğrulanır; yoksa yedek emoji kullanılır)
+  EMOJI_YT: '<:881969youtube:1581059525023371497>',
+  EMOJI_PIYADE: '<:Gemini_Generated_Image_aa1vj7aa1:1581062566426181814>',
+  EMOJI_YT_FALLBACK: '📺',
+  EMOJI_PIYADE_FALLBACK: '👑',
+
+  FEED_BASE: 'https://www.youtube.com/feeds/videos.xml',
+  POLL_SEC: Math.max(30, Number(process.env.YOUTUBE_POLL_SEC) || 180),
+  HTTP_TIMEOUT_MS: 10_000,
+  MAX_AGE_HOURS: 72,          // Bundan eski video ASLA duyurulmaz
+  ANNOUNCE_SHORTS: true,
+  PING_ROLE_ID: cleanEnvValue(process.env.YOUTUBE_PING_ROLE_ID) || null, // Varsayılan: HİÇ etiket yok (@everyone/@here ASLA)
+  BASELINE_ON_FIRST_RUN: true,
+  MAX_ANNOUNCE_PER_POLL: 3,
+  DESCRIPTION_MAX_CHARS: 180,
+  STATE_RETENTION_DAYS: 180,
+
+  // Dayanıklılık
+  SEND_MAX_ATTEMPTS: 5,
+  SEND_BACKOFF_MS: [2000, 5000, 15000, 60000, 180000],
+  FAIL_ALERT_AFTER_MIN: 30,   // 30 dk üst üste RSS başarısızsa tek uyarı
+  FAIL_ALERT_COOLDOWN_MIN: 180,
+  ALERT_CHANNEL_ID: cleanEnvValue(process.env.SHOPIER_ALERT_CHANNEL_ID) || rootConfig.CHANNELS?.WEB_AUDIT_LOG || '1570045724580913152',
+};
+
 module.exports = {
   SHOPIER,
+  YOUTUBE,
   cleanEnvValue,
   normalizeWebhookPath,
   resolveShopierWebhookUrl,

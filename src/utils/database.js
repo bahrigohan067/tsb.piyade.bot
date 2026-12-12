@@ -154,6 +154,7 @@ class DatabaseManager {
         orders: {},
         queue: [],
       },
+      youtubeState: this._normalizeYoutubeState(null), // YouTube video duyurusu kalıcı durumu (herkese açık veri)
     };
     this.init();
   }
@@ -654,6 +655,8 @@ class DatabaseManager {
 
         // Shopier sipariş bildirimi kalıcı durumunu doğrula ve yükle (KİŞİSEL VERİ TUTULMAZ)
         const normalizedShopierState = this._normalizeShopierState(parsed.shopierState);
+        // YouTube duyuru durumunu doğrula ve yükle
+        const normalizedYoutubeState = this._normalizeYoutubeState(parsed.youtubeState);
 
         // Yalnızca bilinen temel veri yapılarını koruyarak yükle (registrations/activeApplications içindeki tüm yeni alanlar dahil)
         this.data = {
@@ -690,6 +693,7 @@ class DatabaseManager {
           privateRooms: normalizedPrivateRooms,
           ai: normalizedAi,
           shopierState: normalizedShopierState,
+          youtubeState: normalizedYoutubeState,
         };
         if ('userLang' in this.data) {
           delete this.data.userLang;
@@ -3406,6 +3410,89 @@ class DatabaseManager {
     if (immediate) this.save();
     else this.markDirty();
     return this.data.shopierState;
+  }
+
+  /**
+   * youtubeState nesnesini yalnızca bilinen alanlarla normalize eder (kişisel veri içermez; videolar herkese açıktır).
+   * seen: { [videoId]: { at, announced, messageId, kind } }, queue: bekleyen duyurular.
+   */
+  _normalizeYoutubeState(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    const numOrNull = (v) => (Number.isFinite(Number(v)) && v !== null && v !== '' ? Number(v) : null);
+    const strOrNull = (v, max = 200) => (typeof v === 'string' && v ? v.slice(0, max) : null);
+
+    const seen = {};
+    if (r.seen && typeof r.seen === 'object') {
+      for (const [vid, rec] of Object.entries(r.seen)) {
+        if (!/^[A-Za-z0-9_-]{6,20}$/.test(vid) || !rec || typeof rec !== 'object') continue;
+        seen[vid] = {
+          at: numOrNull(rec.at) || Date.now(),
+          announced: Boolean(rec.announced),
+          messageId: strOrNull(rec.messageId, 30),
+          kind: ['video', 'short', 'live', 'premiere'].includes(rec.kind) ? rec.kind : 'video',
+          title: strOrNull(rec.title, 150),
+          tpl: Number.isInteger(rec.tpl) && rec.tpl >= 0 && rec.tpl < 50 ? rec.tpl : null,
+        };
+      }
+    }
+
+    const queue = [];
+    if (Array.isArray(r.queue)) {
+      for (const q of r.queue.slice(0, 50)) {
+        if (!q || typeof q !== 'object' || !/^[A-Za-z0-9_-]{6,20}$/.test(String(q.videoId || ''))) continue;
+        queue.push({
+          videoId: String(q.videoId),
+          title: strOrNull(q.title, 300) || '',
+          description: strOrNull(q.description, 600) || '',
+          publishedAt: numOrNull(q.publishedAt),
+          kind: ['video', 'short', 'live', 'premiere'].includes(q.kind) ? q.kind : 'video',
+          attempts: Math.max(0, Math.floor(Number(q.attempts) || 0)),
+          durationSec: numOrNull(q.durationSec),
+          lastErrorCode: strOrNull(q.lastErrorCode, 60),
+          nextAt: numOrNull(q.nextAt) || 0,
+          firstEnqueuedAt: numOrNull(q.firstEnqueuedAt) || Date.now(),
+        });
+      }
+    }
+
+    return {
+      initializedAt: numOrNull(r.initializedAt),
+      lastPollAt: numOrNull(r.lastPollAt),
+      lastPollOk: typeof r.lastPollOk === 'boolean' ? r.lastPollOk : null,
+      lastError: strOrNull(r.lastError, 120),
+      channelId: strOrNull(r.channelId, 40),
+      channelName: strOrNull(r.channelName, 100),
+      lastFailAlertAt: numOrNull(r.lastFailAlertAt),
+      // Art arda aynı şablon çıkmasın diye tür başına son kullanılan şablon sırası
+      lastTpl: ['video', 'short', 'live', 'premiere'].reduce((acc, kd) => {
+        const v = r.lastTpl && r.lastTpl[kd];
+        if (Number.isInteger(v) && v >= 0 && v < 50) acc[kd] = v;
+        return acc;
+      }, {}),
+      lastAnnounced: r.lastAnnounced && typeof r.lastAnnounced === 'object'
+        ? {
+            videoId: strOrNull(r.lastAnnounced.videoId, 20),
+            title: strOrNull(r.lastAnnounced.title, 150),
+            at: numOrNull(r.lastAnnounced.at),
+          }
+        : null,
+      seen,
+      queue,
+    };
+  }
+
+  getYoutubeState() {
+    if (!this.data.youtubeState || typeof this.data.youtubeState !== 'object') {
+      this.data.youtubeState = this._normalizeYoutubeState(null);
+    }
+    return this.data.youtubeState;
+  }
+
+  setYoutubeState(nextState, { immediate = true } = {}) {
+    this.data.youtubeState = this._normalizeYoutubeState(nextState);
+    if (immediate) this.save();
+    else this.markDirty();
+    return this.data.youtubeState;
   }
 }
 
