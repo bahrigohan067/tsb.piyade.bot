@@ -10,6 +10,7 @@
 const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
 const config = require('../../config');
 const { shopierService: defaultShopierService } = require('../integrations/shopier');
+const { youtubeService: defaultYoutubeService } = require('../integrations/youtube');
 const { formatShopierMoney, describePaymentStatus, describeOrderStatus } = require('../integrations/shopier/format');
 
 /**
@@ -65,6 +66,59 @@ const data = new SlashCommandBuilder()
           .setNameLocalizations({ 'en-US': 'webhook-refresh' })
           .setDescription('Shopier webhook aboneliklerini silip yeniden kurar (sır gösterilmez)')
           .setDescriptionLocalizations({ 'en-US': 'Recreate Shopier webhook subscriptions (secret is never shown)' })
+      )
+  )
+  .addSubcommandGroup((group) =>
+    group
+      .setName('youtube')
+      .setDescription('YouTube video duyurusu yönetimi')
+      .setDescriptionLocalizations({ 'en-US': 'YouTube video announcement management' })
+      .addSubcommand((sub) =>
+        sub
+          .setName('durum')
+          .setNameLocalizations({ 'en-US': 'status' })
+          .setDescription('Kanal kimliği doğrulama, son yoklama, görülen video, emoji ve izin durumu')
+          .setDescriptionLocalizations({ 'en-US': 'Channel verification, last poll, seen videos, emojis and permissions' })
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('onizleme')
+          .setNameLocalizations({ 'en-US': 'preview' })
+          .setDescription('En son videoyu duyuru olarak yalnızca sana önizler (kanala gönderilmez)')
+          .setDescriptionLocalizations({ 'en-US': 'Preview the latest video announcement only to you (not sent to the channel)' })
+          .addIntegerOption((opt) =>
+            opt
+              .setName('sablon')
+              .setNameLocalizations({ 'en-US': 'template' })
+              .setDescription('Şablon numarası (boşsa otomatik seçim)')
+              .setDescriptionLocalizations({ 'en-US': 'Template number (auto if empty)' })
+              .setMinValue(1)
+              .setMaxValue(20)
+              .setRequired(false)
+          )
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('test')
+          .setDescription('Aynı mesajı duyuru kanalına 🧪 TEST etiketiyle gönderir (ping yok, kayıt açmaz)')
+          .setDescriptionLocalizations({ 'en-US': 'Send the same message to the channel labeled TEST (no ping, no record)' })
+          .addIntegerOption((opt) =>
+            opt
+              .setName('sablon')
+              .setNameLocalizations({ 'en-US': 'template' })
+              .setDescription('Şablon numarası (boşsa otomatik seçim)')
+              .setDescriptionLocalizations({ 'en-US': 'Template number (auto if empty)' })
+              .setMinValue(1)
+              .setMaxValue(20)
+              .setRequired(false)
+          )
+      )
+      .addSubcommand((sub) =>
+        sub
+          .setName('yoklama')
+          .setNameLocalizations({ 'en-US': 'poll' })
+          .setDescription('YouTube RSS yoklamasını hemen çalıştırır')
+          .setDescriptionLocalizations({ 'en-US': 'Run a YouTube RSS poll immediately' })
       )
   );
 
@@ -263,9 +317,109 @@ async function handleShopierGroup(interaction, { shopierService }) {
   });
 }
 
-// Modüler alt komut grubu haritası (ileride 'youtube' vb. gruplar buraya eklenecek)
+/**
+ * 'youtube' alt komut grubunu yürütür (tüm yanıtlar ephemeral ve kısa).
+ */
+async function handleYoutubeGroup(interaction, { youtubeService }) {
+  const sub = interaction.options.getSubcommand();
+  const ts = (ms) => (ms ? `<t:${Math.floor(ms / 1000)}:R>` : 'Henüz yok');
+  const noMentions = { parse: [] };
+
+  if (sub === 'durum') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const r = await youtubeService.getStatusReport(interaction.guild);
+    const v = r.verification;
+    const verifyText = !v.checked
+      ? '⏳ Henüz doğrulanmadı'
+      : v.resolved
+        ? v.match
+          ? `✅ Eşleşti (\`${v.resolved}\`)`
+          : `⚠️ UYUŞMAZLIK: yapılandırılan \`${v.configured}\` ≠ sayfa \`${v.resolved}\` → sayfadaki kimlik kullanılıyor`
+        : `⚠️ Sayfadan okunamadı; kullanılan: \`${r.channelId}\``;
+    const emo = (e) => (e ? (e.ok ? `✅ ${e.formatted}` : `⚠️ yedek ${e.formatted} (${e.reason})`) : '—');
+    const pollText = r.poll.lastPollAt
+      ? `${r.poll.lastPollOk ? '✅ Başarılı' : `⚠️ Hatalı (\`${r.poll.lastError || 'HATA'}\`)`} • ${ts(r.poll.lastPollAt)} • her ${r.poll.intervalSec} sn`
+      : '⏳ Henüz yoklama yapılmadı';
+    const last = r.lastAnnounced
+      ? `${String(r.lastAnnounced.title || '-').replace(/[`*_~|>\[\]\\@]/g, '')} • ${ts(r.lastAnnounced.at)}`
+      : 'Henüz duyuru yok';
+    const channelText = r.channel.found
+      ? r.channel.ok
+        ? `✅ <#${r.channel.channelId}> (izinler tam)`
+        : `⚠️ <#${r.channel.channelId}> — eksik: ${r.channel.missingPermissions.join(', ')}`
+      : `❌ Kanal bulunamadı (\`${r.channel.channelId}\`)`;
+
+    const embed = new EmbedBuilder()
+      .setColor(r.warnings.length ? 0xE67E22 : 0x2ECC71)
+      .setTitle('📺 YouTube Duyuru Durumu')
+      .setDescription(r.enabled ? (r.warnings.length ? '⚠️ Aktif, ancak uyarılar var.' : '✅ Sağlıklı çalışıyor.') : '⏸️ Kapalı.')
+      .addFields(
+        { name: '🆔 Kanal Kimliği', value: verifyText.slice(0, 1024) },
+        { name: '🔄 Son Yoklama (RSS)', value: pollText },
+        { name: '🎞️ Videolar', value: `Görülen: **${r.seenCount}** • Duyurulan: **${r.announcedCount}** • Kuyruk: **${r.queueLength}**\nSon duyuru: ${last}`.slice(0, 1024) },
+        { name: '😀 Emojiler', value: `YouTube: ${emo(r.emojis.yt)}\nPiyade: ${emo(r.emojis.piyade)}` },
+        { name: '📢 Kanal & İzinler', value: channelText },
+        { name: '🔑 API Anahtarı', value: r.apiKey ? '✅ Tanımlı (süre/canlı bilgisi için)' : 'Tanımlı değil (yalnızca RSS)' }
+      )
+      .setFooter({ text: 'Piyade World • Entegrasyon Yönetimi (Sadece Developer)' })
+      .setTimestamp();
+    if (r.warnings.length) {
+      embed.addFields({ name: '⚠️ Uyarılar', value: r.warnings.slice(0, 6).map((w) => `• ${w}`).join('\n').slice(0, 1024) });
+    }
+    return interaction.editReply({ embeds: [embed], allowedMentions: noMentions });
+  }
+
+  if (sub === 'onizleme' || sub === 'test') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const templateNumber = interaction.options.getInteger?.('sablon') ?? null;
+    try {
+      if (sub === 'onizleme') {
+        const prev = await youtubeService.buildPreview({ templateNumber, guild: interaction.guild });
+        if (!prev.ok) {
+          return interaction.editReply({ content: '⚠️ Önizleme için kanalda video bulunamadı.', allowedMentions: noMentions });
+        }
+        return interaction.editReply({
+          content: `👁️ **Önizleme** (kanala gönderilmedi) • tür: \`${prev.kind}\` • şablon ${prev.templateNumber}/${prev.templateCount}`,
+          embeds: prev.payload.embeds,
+          components: prev.payload.components,
+          allowedMentions: noMentions,
+        });
+      }
+      const res = await youtubeService.sendTest({ templateNumber, guild: interaction.guild });
+      if (!res.ok) {
+        return interaction.editReply({
+          content: `❌ Test gönderilemedi (\`${res.code || 'HATA'}\`).`,
+          allowedMentions: noMentions,
+        });
+      }
+      return interaction.editReply({ content: `✅ <#${res.channelId}> kanalına 🧪 TEST duyurusu gönderildi (ping yok, kayıt oluşmadı).`, allowedMentions: noMentions });
+    } catch (err) {
+      return interaction.editReply({ content: `⚠️ İşlem başarısız (\`${err?.code || 'HATA'}\`). RSS erişimini kontrol edin.`, allowedMentions: noMentions });
+    }
+  }
+
+  if (sub === 'yoklama') {
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    const res = await youtubeService.runManualPoll();
+    if (res.skipped) {
+      return interaction.editReply({ content: 'ℹ️ Başka bir yoklama sürüyor; birazdan tekrar deneyin.', allowedMentions: noMentions });
+    }
+    if (!res.ok) {
+      return interaction.editReply({ content: `⚠️ Yoklama başarısız (\`${res.errorCode || 'HATA'}\`).`, allowedMentions: noMentions });
+    }
+    return interaction.editReply({
+      content: `✅ Yoklama tamamlandı • taranan: **${res.fetched}** • yeni video: **${res.newVideos}**${res.firstRun ? ` • sessiz ilk taban: **${res.baselined}**` : ''}.`,
+      allowedMentions: noMentions,
+    });
+  }
+
+  return interaction.reply({ content: '❌ Bilinmeyen YouTube alt komutu.', flags: MessageFlags.Ephemeral });
+}
+
+// Modüler alt komut grubu haritası (yeni gruplar buraya eklenir)
 const GROUP_HANDLERS = {
   shopier: handleShopierGroup,
+  youtube: handleYoutubeGroup,
 };
 
 async function execute(interaction, deps = {}) {
@@ -285,8 +439,10 @@ async function execute(interaction, deps = {}) {
     });
   }
 
-  const service = deps.shopierService || defaultShopierService;
-  return handler(interaction, { shopierService: service });
+  return handler(interaction, {
+    shopierService: deps.shopierService || defaultShopierService,
+    youtubeService: deps.youtubeService || defaultYoutubeService,
+  });
 }
 
 module.exports = {

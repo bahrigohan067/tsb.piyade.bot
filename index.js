@@ -14,6 +14,7 @@ const { marketService } = require('./src/economy/market');
 const { gamesService } = require('./src/economy/games');
 const { shutdownGamesUiTimers } = require('./src/economy/games/ui');
 const { shopierService } = require('./src/integrations/shopier');
+const { youtubeService } = require('./src/integrations/youtube');
 
 /**
  * Discord Bot Intent listesini oluşturur.
@@ -222,6 +223,12 @@ if (require.main === module) {
       shopierService.shutdown();
     } catch (err) {
       console.error('[KAPANIŞ HATASI] shopierService.shutdown:', err.message);
+    }
+
+    try {
+      youtubeService.shutdown();
+    } catch (err) {
+      console.error('[KAPANIŞ HATASI] youtubeService.shutdown:', err.message);
     }
 
     try {

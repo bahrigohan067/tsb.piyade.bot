@@ -15,6 +15,7 @@ const { economyService } = require('../economy');
 const { marketService } = require('../economy/market');
 const { gamesService } = require('../economy/games');
 const { shopierService } = require('../integrations/shopier');
+const { youtubeService } = require('../integrations/youtube');
 const {
   ensureWarningPanelMessage,
   checkThirtyDayAmnesty,
@@ -139,6 +140,9 @@ module.exports = {
               });
             shopierService.initForGuild(guild, client).catch((err) => {
               console.error('[SHOPIER BAŞLATMA HATASI]:', err.message);
+            });
+            youtubeService.initForGuild(guild).catch((err) => {
+              console.error('[YOUTUBE BAŞLATMA HATASI]:', err.message);
             });
           }, 5000);
         } else {
