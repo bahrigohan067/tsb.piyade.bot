@@ -750,6 +750,12 @@ test('5. Yasaklı kelime logu (K3 + yönetim sunucusu muafiyeti), alert ping ve 
     content: 'orospu çocuğu test',
   });
   assert.equal(bannedLogCh.sent.length, 1);
+  assert.ok(config.MANAGEMENT_PING.BANNED_WORDS_ROLE_IDS.includes('1582154044053397656'));
+  assert.ok(String(bannedLogCh.sent[0].content || '').includes('<@&1582154044053397656>'));
+  assert.deepEqual(bannedLogCh.sent[0].allowedMentions, {
+    parse: [],
+    roles: ['1582154044053397656'],
+  });
   const modEmbed = bannedLogCh.sent[0].embeds[0].toJSON();
   const chanField = modEmbed.fields.find((f) => f.name.includes('Kanal'));
   assert.ok(chanField.value.includes(`https://discord.com/channels/${config.GUILD_ID}/1559315565615521823`));

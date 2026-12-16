@@ -19,6 +19,7 @@ const {
 } = require('../utils/inputSanitizer');
 const { getStaffChannel } = require('../utils/staffChannels');
 const { channelUrl } = require('../utils/crossGuild');
+const { resolveManagementRoleMentions } = require('../api/utils/auditLogger');
 
 // Saatlik kanal bulunamadı uyarı sınırı
 const STAFF_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
@@ -210,15 +211,10 @@ function resolveExpectedRolesInfo({ guild, genderInfo, selectedGames }) {
  * Kayıt Onay kanalında etiketlenecek yönetim sunucusu rollerini çözer (K3).
  */
 function resolveRegistrationPing(cfg = config) {
-  const raw = Array.isArray(cfg?.MANAGEMENT_PING?.REGISTRATION_ROLE_IDS)
-    ? cfg.MANAGEMENT_PING.REGISTRATION_ROLE_IDS
-    : [];
-  const roles = Array.from(
-    new Set(raw.map((r) => String(r || '').trim()).filter((r) => /^\d{15,22}$/.test(r)))
-  );
+  const res = resolveManagementRoleMentions(cfg, 'REGISTRATION_ROLE_IDS');
   return {
-    content: roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : undefined,
-    allowedMentions: { parse: [], roles },
+    content: res.content,
+    allowedMentions: { parse: [], roles: res.roles },
   };
 }
 

@@ -35,6 +35,7 @@ module.exports = {
     STORE_MODE: STORE_ROLE_IDS.length > 0 ? 'roles' : 'everyone', // 'roles' | 'everyone' | 'none'
     STORE_ROLE_IDS,                                               // yönetim sunucusundaki rol kimlikleri
     REGISTRATION_ROLE_IDS: ['1582154044053397656'],               // Kayıt Onay bildiriminde etiketlenecek yönetim rolleri
+    BANNED_WORDS_ROLE_IDS: ['1582154044053397656'],               // Yasaklı kelime bildiriminde etiketlenecek yönetim rolleri
     ALERT_ROLE_IDS: [],                                           // sistem uyarılarında etiketlenecek yönetim rolleri
   },
 
