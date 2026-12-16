@@ -22,7 +22,7 @@ Bot aynı anda **Ana Sunucu** (`1559313292651008040`) ve **Yönetim Sunucusu** (
 * **K3 — Cross-Guild Biçimlendirme:** Yönetim sunucusuna atılan kart ve loglarda ana sunucuya ait `<#kanal>` veya `<@&rol>` etiketleri bozuk görüneceği için bunların yerine tam kanal URL'si (`channelUrl`/`messageUrl`), düz rol adı ve üye için `<@id> (Görünen Ad (@kullanıcıadı) • ID)` yazılır. Uyarı Paneli'nde `UserSelectMenu` yerine **🔍 Üye Bul** butonu kullanılır.
 * **K4 — Tek Merkez:** Tüm yetkili kanalları `config.STAFF_CHANNELS` ve `src/utils/staffChannels.js` üzerinden okunur.
 * **K5 — Eski Kanal Güvenliği:** Eski 5 kanal silinse bile bot çökmez, kanalı yeniden açmaz ve ilk açılışta bekleyen (`pending`) Discord/Site kayıt kartlarını yedeğini (`.bak-yonetim-tasima`) alarak idempotent şekilde yeni kanala taşır.
-* **Not:** **Yetkili Kuralları** (`1563924740710727882`) ana sunucuda kalmaya devam eder. Mağaza/uyarı pingleri `config.MANAGEMENT_PING` (`STORE_MODE`, `STORE_ROLE_IDS`, `ALERT_ROLE_IDS`) üzerinden yönetilir.
+* **Not:** **Yetkili Kuralları** (`1563924740710727882`) ana sunucuda kalmaya devam eder. Mağaza/kayıt/uyarı pingleri `config.MANAGEMENT_PING` (`STORE_MODE`, `STORE_ROLE_IDS`, `REGISTRATION_ROLE_IDS`, `ALERT_ROLE_IDS`) üzerinden yönetilir.
 
 ---
 

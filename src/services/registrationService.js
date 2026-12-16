@@ -207,6 +207,22 @@ function resolveExpectedRolesInfo({ guild, genderInfo, selectedGames }) {
 }
 
 /**
+ * Kayıt Onay kanalında etiketlenecek yönetim sunucusu rollerini çözer (K3).
+ */
+function resolveRegistrationPing(cfg = config) {
+  const raw = Array.isArray(cfg?.MANAGEMENT_PING?.REGISTRATION_ROLE_IDS)
+    ? cfg.MANAGEMENT_PING.REGISTRATION_ROLE_IDS
+    : [];
+  const roles = Array.from(
+    new Set(raw.map((r) => String(r || '').trim()).filter((r) => /^\d{15,22}$/.test(r)))
+  );
+  return {
+    content: roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : undefined,
+    allowedMentions: { parse: [], roles },
+  };
+}
+
+/**
  * Yetkili onay kanalına gönderilecek kapsamlı Türkçe başvuru kartını üretir.
  */
 function buildStaffApprovalEmbed({
@@ -828,19 +844,14 @@ async function createRegistrationApplication({
 
     const buttonsRow = new ActionRowBuilder().addComponents(buttons);
 
-    // K3: Ana sunucu rolleri yönetim sunucusunda çalışmaz; yalnızca yönetim alert rolleri varsa etiketle
-    const alertRoles = Array.isArray(config.MANAGEMENT_PING?.ALERT_ROLE_IDS)
-      ? config.MANAGEMENT_PING.ALERT_ROLE_IDS.map(String).filter(Boolean)
-      : [];
+    // K3: Yönetim sunucusundaki Kayıt Onay kanalında yapılandırılmış yönetim rolünü etiketle
+    const pingPayload = resolveRegistrationPing(config);
     staffMessage = await staffChannel
       .send({
-        content: alertRoles.length > 0 ? alertRoles.map((r) => `<@&${r}>`).join(' ') : undefined,
+        content: pingPayload.content,
         embeds: [staffEmbed],
         components: [buttonsRow],
-        allowedMentions: {
-          parse: [],
-          roles: alertRoles,
-        },
+        allowedMentions: pingPayload.allowedMentions,
       })
       .catch(() => null);
   }
@@ -892,6 +903,7 @@ async function createRegistrationApplication({
 module.exports = {
   createRegistrationApplication,
   buildStaffApprovalEmbed,
+  resolveRegistrationPing,
   resolveExpectedRolesInfo,
   formatApprovedNickname,
   checkRegistrationRateLimit,

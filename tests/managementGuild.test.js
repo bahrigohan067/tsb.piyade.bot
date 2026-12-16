@@ -32,7 +32,7 @@ const { validateManagementChannelsOnStartup } = require('../src/events/ready');
 const { getStaffChannel } = require('../src/utils/staffChannels');
 const interactionHandler = require('../src/events/interactionCreate');
 const { SiteApplicationService, BTN_APPROVE_PREFIX } = require('../src/services/siteApplicationService');
-const { createRegistrationApplication } = require('../src/services/registrationService');
+const { createRegistrationApplication, resolveRegistrationPing } = require('../src/services/registrationService');
 const { migratePendingCardsToManagement } = require('../src/services/managementMigration');
 const warningManager = require('../src/utils/warningManager');
 const uyariPanelCmd = require('../src/commands/uyariPanel');
@@ -460,6 +460,17 @@ test('3. Kayıt Onay/Red (Discord & Site): yönetim sunucusu rolü yetmez (K2), 
 
   const regAppCh = env.mgmtChannels.get(config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS);
   assert.equal(regAppCh.sent.length, 1);
+  // Kayıt Onay kanalında yönetim sunucusu yetkili rolü etiketlenmeli
+  assert.ok(config.MANAGEMENT_PING.REGISTRATION_ROLE_IDS.includes('1582154044053397656'));
+  assert.equal(regAppCh.sent[0].content, '<@&1582154044053397656>');
+  assert.deepEqual(regAppCh.sent[0].allowedMentions, {
+    parse: [],
+    roles: ['1582154044053397656'],
+  });
+  assert.deepEqual(resolveRegistrationPing({ MANAGEMENT_PING: { REGISTRATION_ROLE_IDS: [] } }), {
+    content: undefined,
+    allowedMentions: { parse: [], roles: [] },
+  });
   const cardMsg = regAppCh.messages.cache.first();
   const cardJson = cardMsg.embeds[0].toJSON();
   const discordField = cardJson.fields.find((f) => f.name.includes('Discord'));
