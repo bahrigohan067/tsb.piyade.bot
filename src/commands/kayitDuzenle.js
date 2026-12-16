@@ -45,8 +45,22 @@ const {
   escapeEmbedText,
   neutralizeMentions,
 } = require('../utils/inputSanitizer');
-const { channelUrl } = require('../utils/crossGuild');
+const { channelUrl, getMainGuild } = require('../utils/crossGuild');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
+
+/**
+ * K1: Yönetim sunucusundan tetiklenen /kayıt-düzenle akışlarında ANA sunucuyu çözümler.
+ */
+function resolveMainGuildForEdit(interaction) {
+  const cachedMain = interaction?.client?.guilds?.cache
+    ? getMainGuild(interaction.client, config.GUILD_ID)
+    : null;
+  if (cachedMain) return cachedMain;
+  if (interaction?.guild && String(interaction.guild.id) === String(config.GUILD_ID)) {
+    return interaction.guild;
+  }
+  return null;
+}
 
 // Modal ve "Tekrar dene" önekleri / sınırları
 const MODAL_ID_PREFIX = 'ke_form:';
@@ -808,9 +822,10 @@ async function handleEditRetryButton(interaction) {
     });
   }
 
-  if (!interaction.guild) {
+  const mainGuild = resolveMainGuildForEdit(interaction);
+  if (!mainGuild) {
     return interaction.reply({
-      content: isEn ? '❌ This command can only be used in a server.' : '❌ Bu komut yalnızca sunucuda kullanılabilir.',
+      content: isEn ? '❌ Main server is unavailable.' : '❌ Ana sunucuya ulaşılamadı.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -825,10 +840,10 @@ async function handleEditRetryButton(interaction) {
     });
   }
 
-  const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+  const targetMember = await mainGuild.members.fetch(targetId).catch(() => null);
   if (!targetMember) {
     return interaction.reply({
-      content: isEn ? '❌ The selected user is no longer in this server.' : '❌ Seçilen kullanıcı artık sunucuda bulunamadı.',
+      content: isEn ? '❌ The selected user is no longer in the main server.' : '❌ Bu üye ana sunucuda bulunamadı.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -896,9 +911,10 @@ async function handleEditModalSubmit(interaction) {
     });
   }
 
-  if (!interaction.guild) {
+  const mainGuild = resolveMainGuildForEdit(interaction);
+  if (!mainGuild) {
     return interaction.reply({
-      content: isEn ? '❌ This command can only be used in a server.' : '❌ Bu komut yalnızca sunucuda kullanılabilir.',
+      content: isEn ? '❌ Main server is unavailable.' : '❌ Ana sunucuya ulaşılamadı.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -951,11 +967,11 @@ async function handleEditModalSubmit(interaction) {
   }
 
   try {
-    // 2. Ön kontrolleri yeniden doğrula
-    const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+    // 2. Ön kontrolleri yeniden doğrula (ana sunucudaki üye)
+    const targetMember = await mainGuild.members.fetch(targetId).catch(() => null);
     if (!targetMember) {
       return interaction.editReply({
-        content: isEn ? '❌ The selected user is not in this server.' : '❌ Seçilen kullanıcı sunucuda bulunamadı.',
+        content: isEn ? '❌ This member was not found in the main server.' : '❌ Bu üye ana sunucuda bulunamadı.',
         components: [],
         allowedMentions: { parse: [] },
       });
@@ -1229,7 +1245,7 @@ async function handleEditModalSubmit(interaction) {
         continue;
       }
 
-      const guildRole = interaction.guild.roles?.cache?.get?.(item.roleId) || null;
+      const guildRole = mainGuild.roles?.cache?.get?.(item.roleId) || null;
       if (!guildRole) {
         const msg = 'Rol sunucuda bulunamadı';
         roleResults.push({ action: 'add', roleId: item.roleId, roleName: gameLabel, gameLabel, ok: false, error: msg });
@@ -1261,7 +1277,7 @@ async function handleEditModalSubmit(interaction) {
         continue;
       }
 
-      const guildRole = interaction.guild.roles?.cache?.get?.(item.roleId) || null;
+      const guildRole = mainGuild.roles?.cache?.get?.(item.roleId) || null;
       if (!guildRole) {
         const msg = 'Rol sunucuda bulunamadı';
         roleResults.push({ action: 'remove', roleId: item.roleId, roleName: gameLabel, gameLabel, ok: false, error: msg });
@@ -1286,7 +1302,7 @@ async function handleEditModalSubmit(interaction) {
 
     // (4) Rehber (directory) ve ilgili istatistik önbelleklerini geçersiz kıl
     if (typeof directoryRoutes.clearDirectoryCache === 'function') {
-      directoryRoutes.clearDirectoryCache(interaction.guild.id);
+      directoryRoutes.clearDirectoryCache(mainGuild.id);
     }
     if (typeof statsRoutes.clearSummaryCache === 'function') {
       statsRoutes.clearSummaryCache();
@@ -1460,12 +1476,13 @@ module.exports = {
     const lang = resolveLang(interaction);
     const isEn = lang === 'en';
 
-    // 1. Sadece sunucuda çalışır (DM kapalı)
-    if (!interaction.guild) {
+    // 1. Ana sunucu mevcut olmalı (yönetim sunucusundan da tetiklenebilir)
+    const mainGuild = resolveMainGuildForEdit(interaction);
+    if (!mainGuild) {
       return interaction.reply({
         content: isEn
-          ? '❌ This command can only be used inside a server.'
-          : '❌ Bu komut yalnızca sunucu içinde kullanılabilir.',
+          ? '❌ Main server is unavailable.'
+          : '❌ Ana sunucuya ulaşılamadı.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
@@ -1505,12 +1522,12 @@ module.exports = {
       });
     }
 
-    const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
+    const targetMember = await mainGuild.members.fetch(targetUser.id).catch(() => null);
     if (!targetMember) {
       return interaction.reply({
         content: isEn
-          ? '❌ The selected user is not in this server.'
-          : '❌ Seçilen kullanıcı sunucuda bulunamadı.',
+          ? '❌ This member was not found in the main server.'
+          : '❌ Bu üye ana sunucuda bulunamadı.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });

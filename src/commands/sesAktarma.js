@@ -18,7 +18,7 @@ const activityConfig = require('../../activity.config');
 const activityTracker = require('../utils/activityTracker');
 const { resolveLang } = require('../utils/i18n');
 const { neutralizeMentions, sanitizeTextInput } = require('../utils/inputSanitizer');
-const { channelUrl } = require('../utils/crossGuild');
+const { channelUrl, getMainGuild } = require('../utils/crossGuild');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
@@ -141,11 +141,14 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
     });
   }
 
-  // 4. "Aç / On" veya "Kapat / Off"
+  // 4. "Aç / On" veya "Kapat / Off" (K1: hedef sunucu daima ana sunucu)
+  const mainGuild =
+    (interaction.client?.guilds?.cache && getMainGuild(interaction.client, config.GUILD_ID)) ||
+    (interaction.guild && String(interaction.guild.id) === String(config.GUILD_ID) ? interaction.guild : null);
   const targetEnabled = choice === 'on';
   const result = await tracker.setGlobalTransferEnabled(targetEnabled, {
     updatedBy: interaction.user.id,
-    guild: interaction.guild,
+    guild: mainGuild,
   });
 
   // Aynı durum tekrar seçildiyse komut kanalına duyuru ATMA
@@ -165,9 +168,9 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
     });
   }
 
-  // Durum DEĞİŞTİ: COMMAND_CHANNEL_ID kanalına kimseyi etiketlemeyen kısa, herkese açık tek satır mesaj gönder
+  // Durum DEĞİŞTİ: ana sunucudaki COMMAND_CHANNEL_ID kanalına kimseyi etiketlemeyen kısa, herkese açık tek satır mesaj gönder
   const cmdChannelId = tracker.config?.COMMAND_CHANNEL_ID || activityConfig.COMMAND_CHANNEL_ID;
-  const cmdChannel = cmdChannelId ? interaction.guild.channels?.cache?.get?.(cmdChannelId) || null : null;
+  const cmdChannel = cmdChannelId ? mainGuild?.channels?.cache?.get?.(cmdChannelId) || null : null;
   if (cmdChannel && typeof cmdChannel.send === 'function') {
     await cmdChannel
       .send({

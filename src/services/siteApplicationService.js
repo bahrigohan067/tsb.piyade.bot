@@ -39,6 +39,7 @@ const {
   containsUrl,
 } = require('../utils/inputSanitizer');
 const { getStaffChannel } = require('../utils/staffChannels');
+const { getMainGuild, getMainMember } = require('../utils/crossGuild');
 
 // Sabitler
 const APPLICATION_ID_REGEX = /^ga_[0-9a-fA-F]{24}$/;
@@ -109,8 +110,14 @@ function isSiteApplicationCustomId(customId) {
 /**
  * Yetkilinin adını etiketsiz (ping atmadan) ve güvenli düz metin olarak döndürür.
  */
-function getSafeStaffDisplayName(interaction) {
+async function getSafeStaffDisplayName(interaction, mainMember = null) {
+  const uid = String(interaction?.user?.id || '');
+  let resolvedMember = mainMember;
+  if (!resolvedMember && uid && interaction?.client?.guilds?.cache) {
+    resolvedMember = await getMainMember(interaction.client, config.GUILD_ID, uid);
+  }
   const raw =
+    resolvedMember?.displayName ||
     interaction?.member?.displayName ||
     interaction?.user?.globalName ||
     interaction?.user?.username ||
@@ -1062,7 +1069,7 @@ class SiteApplicationService {
 
       const now = this.now();
       const decidedUnix = Math.floor(now / 1000);
-      const staffName = getSafeStaffDisplayName(interaction);
+      const staffName = await getSafeStaffDisplayName(interaction);
 
       const updated = this.db.updateSiteApplication(
         id,
@@ -1175,7 +1182,7 @@ class SiteApplicationService {
 
       const now = this.now();
       const decidedUnix = Math.floor(now / 1000);
-      const staffName = getSafeStaffDisplayName(interaction);
+      const staffName = await getSafeStaffDisplayName(interaction);
       const safeEmbedReason = escapeEmbedText(cleanReason, 300);
 
       const updated = this.db.updateSiteApplication(

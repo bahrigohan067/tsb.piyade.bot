@@ -2,6 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('disc
 const config = require('../../config');
 const database = require('../utils/database');
 const { findEnglishRoleInGuild } = require('../utils/i18n');
+const { getMainGuild } = require('../utils/crossGuild');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
@@ -45,7 +46,9 @@ module.exports = {
     // 2. En iyi çabayla English rolünü kaldır
     let roleStatus = 'Üyede English rolü bulunmuyordu';
     let auditRoleStatus = 'Üyede English rolü bulunmuyordu';
-    const guild = interaction.guild;
+    const guild =
+      (interaction.client?.guilds?.cache && getMainGuild(interaction.client, config.GUILD_ID)) ||
+      (interaction.guild && String(interaction.guild.id) === String(config.GUILD_ID) ? interaction.guild : null);
     if (guild && targetUser.id) {
       const targetMember = await guild.members?.fetch?.(targetUser.id).catch(() => null);
       const enRole = findEnglishRoleInGuild(guild);

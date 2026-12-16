@@ -52,3 +52,17 @@
 ## 3. Adım 3 & Adım 4 Uygulama Değişiklik İzi *(Adım 3 sırasında doldurulacaktır)*
 
 *(Bu bölüm Adım 3 ve Adım 4 uygulandıkça güncellenir.)*
+
+
+## Adım 3 — Ana Sunucu İşlemleri (K1) Değişiklik Kaydı
+
+| Dosya:Satır | Eski Kullanım | Yeni Kullanım (K1) | Açıklama |
+| --- | --- | --- | --- |
+| `src/events/interactionCreate.js:1100-1335` (`handleApprove`) | `interaction.guild.members.fetch`, `interaction.guild.roles.cache`, `interaction.guild.channels.fetch` | `mainGuild = resolveMainGuildForInteraction(interaction)` (`getMainGuild`), `mainGuild.members.fetch` (`"Bu üye ana sunucuda bulunamadı."`), `mainGuild.roles.cache`, `mainGuild.channels.fetch` | Onay rolleri, takma ad, DM ve başvuru thread silme işlemleri her zaman ana sunucuda çalışır; onaylayan yetkili K3 biçimindedir |
+| `src/events/interactionCreate.js:1395-1505` (`handleRejectModalSubmit`) | `interaction.guild.members.fetch`, `interaction.guild.channels.fetch(staffChannelId \| threadId)` | `mainGuild.members.fetch`, kart için `interaction.client.channels.fetch` + thread için `mainGuild.channels.fetch` | Reddedilen üye DM/thread işlemleri ana sunucuda, yetkili kartı güncellemesi yönetim kanalında yapılır |
+| `src/commands/kayitDuzenle.js:811-1515` | `interaction.guild.members.fetch`, `interaction.guild.roles.cache`, `interaction.guild.id` | `mainGuild = resolveMainGuildForEdit(interaction)` (`getMainGuild`), `mainGuild.members.fetch`, `mainGuild.roles.cache`, `mainGuild.id` | `/kayıt-düzenle` ve `ke_retry` işlemleri ana sunucu üyesi ve rolleri üzerinde yürütülür |
+| `src/commands/dilSifirla.js:46` | `interaction.guild` | `getMainGuild(interaction.client, config.GUILD_ID) \|\| interaction.guild` | `/dil-sifirla` English rol kaldırma ve üye arama ana sunucuda yapılır |
+| `src/commands/sesAktarma.js:144-169` | `interaction.guild` | `mainGuild = getMainGuild(interaction.client, config.GUILD_ID) \|\| interaction.guild` | `/ses-aktarma` Kanal 1 adı ve durum duyurusu ana sunucuda çalışır |
+| `src/services/siteApplicationService.js:112` | `interaction.member.displayName` | `getMainMember(interaction.client, config.GUILD_ID, uid)` öncelikli ad çözümleme | Site Google başvurusunu onaylayan/reddeden yetkilinin görünen adı ana sunucu üyesinden okunur |
+| `src/utils/warningManager.js:289-1885` (Adım 2b) | `interaction.guild.members`, `interaction.guild.roles`, `WARNING_LOG` | `resolveMainGuildFromInteraction`, `mainGuild.members`, `mainGuild.roles`, `mainGuild` `WARNING_LOG` | Uyarı verme, kanıt ekleme ve `/uyari-iptal` ana sunucuda işlenir |
+| `src/integrations/shopier/notifier.js:110-120` (Adım 2e) | `this._guild.members` | `getMainGuild` ile `_resolveMemberDisplayName` ve `mainMember` | Shopier kartında ilgilenen/tamamlayan üye adı ana sunucudan okunur |
