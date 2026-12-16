@@ -6,7 +6,7 @@
  *   fark (diff) hesabı, atomik veritabanı güncellemesi, sunucu takma adı güncellemesi,
  *   rol kuyruğu üzerinden oyun rolü ekleme/alma ve önbellek temizliği yapılır.
  * - Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (ephemeral DEĞİL, etiketsiz) gider.
- * - Detaylı değişiklik raporu config.CHANNELS.REGISTRATION_EDIT_LOG (1570045724580913152) kanalına
+ * - Detaylı değişiklik raporu yönetim sunucusundaki STAFF_CHANNELS.AUDIT_LOG kanalına
  *   etiketsiz mor embed olarak gönderilir. Hedef üyeye DM ATILMAZ.
  */
 

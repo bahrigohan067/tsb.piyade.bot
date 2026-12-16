@@ -450,7 +450,7 @@ function resolveRuleCode(rawInput) {
 }
 
 /**
- * 1563923294602666125 Kanalına Kurulacak Sabit Uyarı Panelini Üretir
+ * Yönetim sunucusundaki WARNING_PANEL kanalına kurulacak sabit uyarı panelini üretir
  */
 function createWarningPanel() {
   const embed = new EmbedBuilder()

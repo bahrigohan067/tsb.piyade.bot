@@ -44,24 +44,14 @@ module.exports = {
   // Web Sitesi Geri Bildirim Kanalı ID'si
   FEEDBACK_CHANNEL_ID: (process.env.FEEDBACK_CHANNEL_ID || '1570061735665078392').trim().replace(/^['"]+|['"]+$/g, ''),
 
-  // Kanal ID'leri
+  // Kanal ID'leri (ana sunucuda kalan kanallar; taşınan 5 yetkili kanalı yukarıdaki STAFF_CHANNELS içindedir)
   CHANNELS: {
     // Kayıt Paneli ve Başvuruların Yapıldığı Kanal
     REGISTER: '1559605626198302741',
-    // Yetkililerin Başvuruları Onaylayıp/Reddettiği Kanal
-    STAFF_APPROVAL: '1559621928187199488',
     // İsim Rengi Seçim Paneli Kanalı
     COLOR_PANEL: '1559605214690934854',
-    // Küfür / Uygunsuz İçerik Log Kanalı
-    PROFANITY_LOG: '1563911595590156361',
-    // Uyarı Verme Paneli Kanalı
-    WARNING_PANEL: '1563923294602666125',
-    // Uyarıların Düşeceği Bildirim / Log Kanalı
+    // Uyarıların Düşeceği Bildirim / Log Kanalı (herkese açık, ana sunucuda kalır)
     WARNING_LOG: '1563923439121604720',
-    // Web Paneli Denetim Loglarının Gönderileceği Kanal
-    WEB_AUDIT_LOG: (process.env.WEB_AUDIT_LOG_CHANNEL_ID || '1570045724580913152').trim(),
-    // Kayıt Düzenleme (/kayıt-düzenle) Detaylı Denetim Log Kanalı
-    REGISTRATION_EDIT_LOG: '1570045724580913152',
     // Web Sitesi Geri Bildirim (Feedback Pill) Kanalı
     FEEDBACK_CHANNEL: (process.env.FEEDBACK_CHANNEL_ID || '1570061735665078392').trim(),
     // Sadece Medya Paylaşım Kanalı
