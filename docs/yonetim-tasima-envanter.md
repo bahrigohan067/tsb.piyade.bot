@@ -92,3 +92,10 @@
 | `src/utils/database.js` | `getDbPath()`, `getAllActiveApplications()` eklendi | Tek seferlik `.bak-yonetim-tasima` yedeği ve bekleyen Discord başvurularını okuma yardımcıları |
 | `src/services/managementMigration.js` | `migratePendingCardsToManagement` oluşturuldu | Yalnızca yeni kanala geçmemiş `pending` Discord ve Site kartlarını taşır, kimlikleri günceller, eski kartı sessizce siler |
 | `src/events/ready.js` | Açılış akışına bağlandı | `siteApplicationService.initForGuild` bakımından hemen sonra idempotent taşıma çalışır |
+
+
+## Adım 6 — Eski Kanalların Silinmesine Karşı Koruma (K5) ve Kod Taraması
+
+- `src/events/channelDelete.js` yalnızca `privateRoomManager.handleChannelDelete(channel)` çağırır; bu işlev de yalnızca `this.db.isPrivateRoomChannel(channelId)` doğruysa çalışır. Eski 5 yetkili kanalından biri silinse bile hiçbir panel yeniden kurma, kanal oluşturma veya uyarı tetiklenmez.
+- `index.js`, `config.js`, `config/` ve `src/` taramasında 5 eski kanal kimliğinin yalnızca `config.js` içindeki `LEGACY_STAFF_CHANNELS` tanımında kaldığı doğrulandı (sıfır başka eşleşme).
+- Eski kanal veya mesaj silinmiş olsa dahi `warningManager.js`, `moderationManager.js`, `auditLogger.js`, `siteApplicationService.js`, `shopier/notifier.js` ve `managementMigration.js` sessizce hata yakalayıp çökmeden çalışmaya devam eder.
