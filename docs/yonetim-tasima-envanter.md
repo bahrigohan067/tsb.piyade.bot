@@ -83,3 +83,12 @@
 | `src/commands/dilSifirla.js` | `hasLanguageResetAuthority(interaction.member)` | `hasMainLanguageResetAuthority` (`getMainMember` + `userHasAnyMainRole`) |
 | `src/commands/veriSifirla.js` | `isDeveloper(interaction.member, interaction.guild)` | `isMainVeriSifirlaDeveloper` (ana sunucu sahibi veya ana sunucu Developer + `mainGuild` sıfırlama) |
 | `src/commands/kayitBilgi.js` | `interaction.member.roles.cache` / `permissions` | `getMainMember` + `userHasAnyMainRole` ile ana sunucudan yetkili kontrolü |
+
+
+## Adım 5 — Bekleyen Kayıt Kartlarının Yönetim Sunucusuna Taşınması
+
+| Dosya | Değişiklik | Açıklama |
+| :--- | :--- | :--- |
+| `src/utils/database.js` | `getDbPath()`, `getAllActiveApplications()` eklendi | Tek seferlik `.bak-yonetim-tasima` yedeği ve bekleyen Discord başvurularını okuma yardımcıları |
+| `src/services/managementMigration.js` | `migratePendingCardsToManagement` oluşturuldu | Yalnızca yeni kanala geçmemiş `pending` Discord ve Site kartlarını taşır, kimlikleri günceller, eski kartı sessizce siler |
+| `src/events/ready.js` | Açılış akışına bağlandı | `siteApplicationService.initForGuild` bakımından hemen sonra idempotent taşıma çalışır |

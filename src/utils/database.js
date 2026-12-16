@@ -1223,6 +1223,10 @@ class DatabaseManager {
     return { success: Boolean(removedRecord), removedRecord };
   }
 
+  getDbPath() {
+    return DB_PATH;
+  }
+
   // Aktif kayıt başvuru kontrolleri
   getActiveApplication(discordId) {
     if (!discordId) return null;
@@ -1235,6 +1239,16 @@ class DatabaseManager {
       realName: app.realName || displayName,
       games: this.normalizeGamesForRead(app),
     };
+  }
+
+  getAllActiveApplications() {
+    const raw = this.data.activeApplications || {};
+    const out = [];
+    for (const discordId of Object.keys(raw)) {
+      const normalized = this.getActiveApplication(discordId);
+      if (normalized) out.push({ discordId, ...normalized });
+    }
+    return out;
   }
 
   setActiveApplication(discordId, appData) {

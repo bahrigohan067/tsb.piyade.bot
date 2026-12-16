@@ -12,6 +12,7 @@ const privateRoomManager = require('../utils/privateRoomManager');
 const voiceStayManager = require('../utils/voiceStayManager');
 const aiManager = require('../ai/aiManager');
 const siteApplicationService = require('../services/siteApplicationService');
+const { migratePendingCardsToManagement } = require('../services/managementMigration');
 const { economyService } = require('../economy');
 const { marketService } = require('../economy/market');
 const { gamesService } = require('../economy/games');
@@ -215,9 +216,12 @@ module.exports = {
             aiManager.initForGuild(guild, client).catch((err) => {
               console.error('[PİYADE AI BAŞLATMA HATASI]:', err.message);
             });
-            siteApplicationService.initForGuild(guild, client).catch((err) => {
-              console.error('[SİTE BAŞVURU BAŞLATMA HATASI]:', err.message);
-            });
+            siteApplicationService
+              .initForGuild(guild, client)
+              .then(() => migratePendingCardsToManagement(client))
+              .catch((err) => {
+                console.error('[SİTE BAŞVURU / TAŞIMA HATASI]:', err.message);
+              });
             economyService
               .initForGuild(guild, client)
               .then(() => marketService.initForGuild(guild, client))
