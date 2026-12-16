@@ -92,8 +92,9 @@ function createMockDiscordEnv({
   const createdThreads = [];
   let seq = 0;
 
+  const regChannelId = config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS;
   const staffChannel = {
-    id: config.CHANNELS.STAFF_APPROVAL,
+    id: regChannelId,
     permissionsFor: () => ({
       has: (bit) => {
         if (staffMissingPerm && bit === PermissionFlagsBits.SendMessages) return false;
@@ -116,7 +117,7 @@ function createMockDiscordEnv({
       seq += 1;
       const msg = {
         id: `card_msg_${seq}`,
-        channelId: config.CHANNELS.STAFF_APPROVAL,
+        channelId: regChannelId,
         embeds: payload.embeds || [],
         components: payload.components || [],
         allowedMentions: payload.allowedMentions,
@@ -134,8 +135,8 @@ function createMockDiscordEnv({
   };
 
   const channelsMap = new Collection();
-  if (hasStaffChannel) {
-    channelsMap.set(config.CHANNELS.STAFF_APPROVAL, staffChannel);
+  if (hasStaffChannel && regChannelId) {
+    channelsMap.set(regChannelId, staffChannel);
   }
 
   const guild = {
@@ -155,11 +156,20 @@ function createMockDiscordEnv({
     },
   };
 
+  staffChannel.guild = {
+    id: config.MANAGEMENT_GUILD_ID,
+    members: { me: { id: 'bot_me_1' } },
+  };
+
   const client = {
     isReady: () => botReady,
     user: { id: 'bot_me_1', tag: 'MockBot#0001' },
     guilds: {
       cache: new Collection([[guild.id, guild]]),
+    },
+    channels: {
+      cache: channelsMap,
+      fetch: async (id) => channelsMap.get(String(id)) || null,
     },
   };
 
@@ -342,16 +352,16 @@ test('1. GET /api/capabilities: özellik listesi, önbellek başlığı <= 30 sn
     assert.equal(bodyNoPerm.features.includes('site-applications'), false);
     assert.equal(bodyNoPerm.disabledReasons['site-applications'], 'STAFF_CHANNEL_NO_PERMISSION');
 
-    // D) Config'te STAFF_APPROVAL eksikse kapalı bildirir
-    const origStaffId = config.CHANNELS.STAFF_APPROVAL;
-    config.CHANNELS.STAFF_APPROVAL = '';
+    // D) Config'te REGISTRATION_APPLICATIONS eksikse kapalı bildirir
+    const origStaffId = config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS;
+    config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS = '';
     try {
       const resNoCfg = await fetch(`${srv.baseUrl}/api/capabilities`, { headers: SITE_HEADERS });
       const bodyNoCfg = await resNoCfg.json();
       assert.equal(bodyNoCfg.features.includes('site-applications'), false);
       assert.equal(bodyNoCfg.disabledReasons['site-applications'], 'STAFF_CHANNEL_NOT_CONFIGURED');
     } finally {
-      config.CHANNELS.STAFF_APPROVAL = origStaffId;
+      config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS = origStaffId;
     }
   } finally {
     await srv.close();

@@ -17,6 +17,12 @@ const {
   sanitizeInlineCode,
   escapeEmbedText,
 } = require('../utils/inputSanitizer');
+const { getStaffChannel } = require('../utils/staffChannels');
+const { channelUrl } = require('../utils/crossGuild');
+
+// Saatlik kanal bulunamadı uyarı sınırı
+const STAFF_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMissingRegChannelWarnAt = 0;
 
 // Kullanıcı başına 10 dakikada en çok 5 form gönderimi hız sınırı
 const REG_RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -165,12 +171,13 @@ function resolveExpectedRolesInfo({ guild, genderInfo, selectedGames }) {
       lines.push(`⚠️ **${fallbackLabel}**: Yapılandırmada rol ID'si eksik`);
       return;
     }
-    const existsInGuild = Boolean(guild?.roles?.cache?.has?.(roleId));
-    if (!existsInGuild) {
+    const roleObj = guild?.roles?.cache?.get?.(roleId);
+    if (!roleObj) {
       lines.push(`⚠️ **${fallbackLabel}** (\`${roleId}\`): Sunucuda bulunamadı`);
       return;
     }
-    lines.push(`✅ <@&${roleId}>`);
+    // K3: Yönetim sunucusunda ana sunucuya ait <@&rol> etiketi çalışmadığı için rolün adı düz metin yazılır
+    lines.push(`✅ **${escapeEmbedText(roleObj.name || fallbackLabel, 64)}**`);
   };
 
   // Genel roller
@@ -239,7 +246,8 @@ function buildStaffApprovalEmbed({
     selectedGames: games,
   });
 
-  const safeTag = sanitizeInlineCode(user?.tag || user?.username || user?.id, 64);
+  const safeTag = sanitizeInlineCode(user?.username || user?.tag || user?.id, 48);
+  const safeDisp = escapeEmbedText(member?.displayName || user?.globalName || user?.username || displayName || '-', 48) || '-';
   const safeName = escapeEmbedText(displayName, 64) || '-';
 
   const embed = new EmbedBuilder()
@@ -249,8 +257,9 @@ function buildStaffApprovalEmbed({
       {
         name: '👤 Discord',
         value: clampFieldValue(
-          `<@${user.id}> (\`${safeTag}\`)\n` +
-          `🆔 ID: \`${user.id}\`\n` +
+          // K3: Yönetim sunucusunda hem etiket hem "Görünen Ad (@kullanıcıadı) • ID" düz metni yazılır
+          `<@${user.id}>\n` +
+          `🪪 ${safeDisp} (@${safeTag}) • ${user.id}\n` +
           `📅 Hesap: <t:${createdUnix}:R> (<t:${createdUnix}:D>)` +
           (joinedUnix ? `\n📥 Katılım: <t:${joinedUnix}:R>` : '')
         ),
@@ -347,7 +356,12 @@ function buildStaffApprovalEmbed({
   }
 
   embed.addFields(
-    { name: '🧵 Özel Kayıt Odası', value: thread ? `<#${thread.id}>` : '`Yok`', inline: true },
+    {
+      name: '🧵 Özel Kayıt Odası',
+      // K3: Başka sunucudan tıklanabilmesi için ana sunucu thread bağlantısı TAM URL olarak yazılır
+      value: thread ? channelUrl(guild.id, thread.id) : '`Yok`',
+      inline: true,
+    },
     { name: '🌐 Başvuru Kaynağı', value: isWeb ? '`Web Sitesi`' : '`Discord Paneli`', inline: true }
   );
 
@@ -760,10 +774,21 @@ async function createRegistrationApplication({
     })
     .catch(() => {});
 
-  // 7. Yetkili Onay Kartı Gönderme
-  const staffChannel =
-    guild.channels.cache.get(config.CHANNELS.STAFF_APPROVAL) ||
-    (await guild.channels.fetch(config.CHANNELS.STAFF_APPROVAL).catch(() => null));
+  // 7. Yetkili Onay Kartı Gönderme (Yönetim sunucusundaki REGISTRATION_APPLICATIONS kanalı)
+  const regChannelId = config.STAFF_CHANNELS?.REGISTRATION_APPLICATIONS
+    ? String(config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS).trim()
+    : '';
+  let staffChannel = guild.client ? await getStaffChannel(guild.client, config, 'REGISTRATION_APPLICATIONS') : null;
+  if (!staffChannel && regChannelId) {
+    staffChannel =
+      guild.channels?.cache?.get?.(regChannelId) ||
+      (await guild.channels?.fetch?.(regChannelId).catch(() => null)) ||
+      null;
+  }
+  if (!staffChannel && Date.now() - lastMissingRegChannelWarnAt >= STAFF_CH_WARN_INTERVAL_MS) {
+    lastMissingRegChannelWarnAt = Date.now();
+    console.warn(`[KAYIT BAŞVURU UYARI] Yetkili onay kanalı (${regChannelId || 'tanımsız'}) bulunamadı veya erişilemiyor; kart gönderimi atlandı.`);
+  }
   let staffMessage = null;
 
   if (staffChannel) {
@@ -803,14 +828,18 @@ async function createRegistrationApplication({
 
     const buttonsRow = new ActionRowBuilder().addComponents(buttons);
 
+    // K3: Ana sunucu rolleri yönetim sunucusunda çalışmaz; yalnızca yönetim alert rolleri varsa etiketle
+    const alertRoles = Array.isArray(config.MANAGEMENT_PING?.ALERT_ROLE_IDS)
+      ? config.MANAGEMENT_PING.ALERT_ROLE_IDS.map(String).filter(Boolean)
+      : [];
     staffMessage = await staffChannel
       .send({
-        content: config.ROLES.STAFF ? `<@&${config.ROLES.STAFF}>` : undefined,
+        content: alertRoles.length > 0 ? alertRoles.map((r) => `<@&${r}>`).join(' ') : undefined,
         embeds: [staffEmbed],
         components: [buttonsRow],
         allowedMentions: {
           parse: [],
-          roles: config.ROLES.STAFF ? [config.ROLES.STAFF] : [],
+          roles: alertRoles,
         },
       })
       .catch(() => null);

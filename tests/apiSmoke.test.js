@@ -152,13 +152,13 @@ function createMockDiscordEnvironment() {
   };
 
   const mockStaffApprovalChannel = {
-    id: config.CHANNELS.STAFF_APPROVAL,
+    id: config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS,
     send: async () => ({ id: 'staff_approval_msg_smoke' }),
   };
 
   const channelMap = new Collection([
     [config.CHANNELS.REGISTER, mockRegisterChannel],
-    [config.CHANNELS.STAFF_APPROVAL, mockStaffApprovalChannel],
+    [config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS, mockStaffApprovalChannel],
   ]);
 
   const mockGuild = {

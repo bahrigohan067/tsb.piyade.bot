@@ -2,7 +2,7 @@
  * Site Google Üyeleri Başvuru ve Yetkili Onay-Red Servisi (src/services/siteApplicationService.js)
  *
  * - Discord hesabı olmayan, web sitesine Google ile üye olan kişilerin başvurularını yönetir.
- * - Mevcut kayıt onay kanalına (config.CHANNELS.STAFF_APPROVAL) mavi tonlu, "Google ile Giriş"
+ * - Yönetim sunucusundaki kayıt onay kanalına (STAFF_CHANNELS.REGISTRATION_APPLICATIONS) mavi tonlu, "Google ile Giriş"
  *   etiketli, Onayla/Reddet butonlu yetkili kartı atar (thread açmaz, rol vermez, DM atmaz, ping atmaz).
  * - Kişisel veri azaltma: Google e-postası, Google gerçek adı ve IP adresi ASLA saklanmaz veya karta konmaz.
  * - Saatlik temizlik + açılış temizliği: 30 günden eski 'pending' başvurular 'expired' yapılır ve
@@ -38,6 +38,7 @@ const {
   containsDiscordInvite,
   containsUrl,
 } = require('../utils/inputSanitizer');
+const { getStaffChannel } = require('../utils/staffChannels');
 
 // Sabitler
 const APPLICATION_ID_REGEX = /^ga_[0-9a-fA-F]{24}$/;
@@ -405,22 +406,27 @@ class SiteApplicationService {
   }
 
   /**
-   * Yetkili onay kanalını (config.CHANNELS.STAFF_APPROVAL) önbellek veya fetch ile bulur ve gönderim iznini kontrol eder.
+   * Yetkili onay kanalını (STAFF_CHANNELS.REGISTRATION_APPLICATIONS) bulur ve gönderim iznini kontrol eder.
    */
   async _resolveStaffApprovalChannel(guild = this.guild) {
     const targetGuild = guild || this.guild;
-    const channelId = this.cfg?.CHANNELS?.STAFF_APPROVAL
-      ? String(this.cfg.CHANNELS.STAFF_APPROVAL).trim()
+    const channelId = this.cfg?.STAFF_CHANNELS?.REGISTRATION_APPLICATIONS
+      ? String(this.cfg.STAFF_CHANNELS.REGISTRATION_APPLICATIONS).trim()
       : '';
-    if (!targetGuild || !channelId) return null;
+    if (!channelId) return null;
 
-    let ch = targetGuild.channels?.cache?.get?.(channelId) || null;
-    if (!ch && typeof targetGuild.channels?.fetch === 'function') {
-      ch = await targetGuild.channels.fetch(channelId).catch(() => null);
+    const clientObj = this.client || targetGuild?.client || null;
+    let ch = clientObj ? await getStaffChannel(clientObj, this.cfg, 'REGISTRATION_APPLICATIONS') : null;
+    if (!ch && targetGuild) {
+      ch = targetGuild.channels?.cache?.get?.(channelId) || null;
+      if (!ch && typeof targetGuild.channels?.fetch === 'function') {
+        ch = await targetGuild.channels.fetch(channelId).catch(() => null);
+      }
     }
     if (!ch || typeof ch.send !== 'function') return null;
 
-    const botMember = targetGuild.members?.me || null;
+    const permGuild = ch.guild || targetGuild;
+    const botMember = permGuild?.members?.me || null;
     if (botMember && typeof ch.permissionsFor === 'function') {
       const perms = ch.permissionsFor(botMember);
       if (
@@ -445,14 +451,19 @@ class SiteApplicationService {
 
     if (!msg && app?.cardChannelId && app?.cardMessageId) {
       const targetGuild = guild || this.guild;
-      if (targetGuild) {
-        let ch = targetGuild.channels?.cache?.get?.(app.cardChannelId) || null;
+      const clientObj = this.client || targetGuild?.client || null;
+      let ch = null;
+      if (clientObj && typeof clientObj.channels?.fetch === 'function') {
+        ch = await clientObj.channels.fetch(String(app.cardChannelId)).catch(() => null);
+      }
+      if (!ch && targetGuild) {
+        ch = targetGuild.channels?.cache?.get?.(app.cardChannelId) || null;
         if (!ch && typeof targetGuild.channels?.fetch === 'function') {
           ch = await targetGuild.channels.fetch(app.cardChannelId).catch(() => null);
         }
-        if (ch?.messages && typeof ch.messages.fetch === 'function') {
-          msg = await ch.messages.fetch(app.cardMessageId).catch(() => null);
-        }
+      }
+      if (ch?.messages && typeof ch.messages.fetch === 'function') {
+        msg = await ch.messages.fetch(app.cardMessageId).catch(() => null);
       }
     }
 
