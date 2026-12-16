@@ -19,6 +19,10 @@ const database = require('../utils/database');
 const { handleColorButton, createEnglishColorGuideEmbed } = require('../utils/colorManager');
 const {
   handleWarningButton,
+  handleWarningFindButton,
+  handleWarningFindModalSubmit,
+  handleWarningOpenButton,
+  handleWarningPickSelect,
   handleWarningUserSelected,
   handleVerbalWarnModalSubmit,
   handleOfficialWarnModalSubmit,
@@ -750,12 +754,20 @@ module.exports = {
           return handleColorButton(interaction, roleId);
         }
 
-        // [F] UYARI SİSTEMİ: SÖZLÜ UYARI & RESMİ UYARI BUTONLARI
+        // [F] UYARI SİSTEMİ: SÖZLÜ UYARI & RESMİ UYARI & ÜYE BUL BUTONLARI
         if (interaction.customId === 'btn_warn_verbal') {
           return handleWarningButton(interaction, 'verbal');
         }
         if (interaction.customId === 'btn_warn_official') {
           return handleWarningButton(interaction, 'official');
+        }
+        if (interaction.customId.startsWith('btn_warn_find:')) {
+          const mode = interaction.customId.split(':')[1] === 'verbal' ? 'verbal' : 'official';
+          return handleWarningFindButton(interaction, mode);
+        }
+        if (interaction.customId.startsWith('btn_warn_open:')) {
+          const [, mode, targetUserId] = interaction.customId.split(':');
+          return handleWarningOpenButton(interaction, mode === 'verbal' ? 'verbal' : 'official', targetUserId);
         }
 
         // [G] UYARI SİSTEMİ: KANIT GÖRSELİ YÜKLE / PAS GEÇ BUTONLARI
@@ -837,6 +849,12 @@ module.exports = {
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
       if (interaction.isStringSelectMenu()) {
+        // Uyarı Sistemi çoklu arama sonucu seçimi: select_warn_pick:<mode>
+        if (interaction.customId.startsWith('select_warn_pick:')) {
+          const mode = interaction.customId.split(':')[1] === 'verbal' ? 'verbal' : 'official';
+          return handleWarningPickSelect(interaction, mode);
+        }
+
         // Özel Oda seçme menüsü: pr_pick:<userId>
         if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
           return privateRoomManager.handleSelectMenu(interaction);
@@ -908,6 +926,12 @@ module.exports = {
         // [B2] Site Google Başvurusu Yetkili Red Sebebi Formu (sapp_no_modal:<id>)
         if (siteApplicationService.isSiteApplicationCustomId(interaction.customId)) {
           return siteApplicationService.handleModalSubmit(interaction);
+        }
+
+        // [B3] Uyarı Sistemi Ana Sunucuda Üye Bul Modal Gönderimi (modal_warn_find:<mode>)
+        if (interaction.customId.startsWith('modal_warn_find:')) {
+          const mode = interaction.customId.split(':')[1] === 'verbal' ? 'verbal' : 'official';
+          return handleWarningFindModalSubmit(interaction, mode);
         }
 
         // [C] Sözlü Uyarı Formu Gönderimi

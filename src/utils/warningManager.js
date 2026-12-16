@@ -4,6 +4,8 @@ const {
   ButtonStyle,
   EmbedBuilder,
   UserSelectMenuBuilder,
+  StringSelectMenuBuilder,
+  StringSelectMenuOptionBuilder,
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
@@ -12,6 +14,12 @@ const {
 const config = require('../../config');
 const database = require('./database');
 const { resolveLang, translateToEnglish } = require('./i18n');
+const { getMainGuild, getMainMember, userHasAnyMainRole, channelUrl } = require('./crossGuild');
+const { getStaffChannel } = require('./staffChannels');
+
+// Yönetim sunucusundaki uyarı paneli bulunamazsa saatlik uyarı sınırı
+const STAFF_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMissingWarningPanelWarnAt = 0;
 
 const LINE_DIVIDER = '────────────────────────────────────────────────────';
 
@@ -278,6 +286,84 @@ function isTargetStaff(member) {
 }
 
 /**
+ * Etkileşimden ana sunucu nesnesini çözümler (yönetim sunucusunda interaction.guild ana sunucu değildir).
+ */
+function resolveMainGuildFromInteraction(interaction) {
+  const cachedMain = getMainGuild(interaction?.client, config.GUILD_ID);
+  if (cachedMain) return cachedMain;
+  if (interaction?.guild && String(interaction.guild.id) === String(config.GUILD_ID)) {
+    return interaction.guild;
+  }
+  return null;
+}
+
+/**
+ * K2: İşlemi yapan kullanıcının yetkisini ANA sunucudaki rollerine göre doğrular.
+ */
+async function resolveWarningActor(interaction, roleIds = config.ROLES.WARNING_AUTHORITIES) {
+  const mainGuild = resolveMainGuildFromInteraction(interaction);
+  const userId = interaction?.user?.id || interaction?.member?.id;
+  if (!mainGuild || !userId) {
+    return { allowed: false, mainGuild: null, mainMember: null, inMainGuild: false };
+  }
+
+  // Client önbelleğinde ana sunucu varsa crossGuild üzerinden üye ve rol doğrula
+  const cachedMain = getMainGuild(interaction?.client, config.GUILD_ID);
+  if (cachedMain) {
+    const mainMember = await getMainMember(interaction.client, config.GUILD_ID, userId);
+    if (!mainMember) {
+      return { allowed: false, mainGuild, mainMember: null, inMainGuild: false };
+    }
+    const allowed = await userHasAnyMainRole(interaction.client, config.GUILD_ID, userId, roleIds);
+    return { allowed, mainGuild, mainMember, inMainGuild: true };
+  }
+
+  // Tek sunuculu test/sahte ortamlarda interaction.member doğrudan ana sunucu üyesidir
+  const member = interaction.member || null;
+  const allowed = Boolean(member?.roles?.cache && (roleIds || []).some((id) => member.roles.cache.has(id)));
+  return { allowed, mainGuild, mainMember: member, inMainGuild: Boolean(member) };
+}
+
+/**
+ * Seçilen hedef kullanıcı için Sözlü veya Resmi Uyarı form modalını açar (ortak yardımcı).
+ */
+function openWarningFormModal(interaction, mode, targetUserId) {
+  if (mode === 'verbal') {
+    const modal = new ModalBuilder()
+      .setCustomId(`modal_warn_verbal_${targetUserId}`)
+      .setTitle('🗣️ Sözlü Uyarı Formu');
+
+    const reasonInput = new TextInputBuilder()
+      .setCustomId('warn_verbal_reason')
+      .setLabel('Uyarı Sebebini Yazın')
+      .setPlaceholder('Örn: Sohbet kanalında gereksiz tartışma uzatmak, lütfen dikkat edelim...')
+      .setStyle(TextInputStyle.Paragraph)
+      .setMinLength(3)
+      .setMaxLength(1000)
+      .setRequired(true);
+
+    modal.addComponents(new ActionRowBuilder().addComponents(reasonInput));
+    return interaction.showModal(modal);
+  }
+
+  const modal = new ModalBuilder()
+    .setCustomId(`modal_warn_official_${targetUserId}`)
+    .setTitle('⚠️ Resmi Uyarı Formu');
+
+  const codeInput = new TextInputBuilder()
+    .setCustomId('warn_rule_code')
+    .setLabel('Madde Numarası')
+    .setPlaceholder('M1 / D1 / M5 / Y2 vb.')
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(2)
+    .setMaxLength(20)
+    .setRequired(true);
+
+  modal.addComponents(new ActionRowBuilder().addComponents(codeInput));
+  return interaction.showModal(modal);
+}
+
+/**
  * Katılımcı ve Yetkili Uyarı Kademe Rollerini Sunucuda Kontrol Eder, Yoksa Otomatik Oluşturur
  */
 async function ensureWarningRoles(guild) {
@@ -513,46 +599,260 @@ function formatMemberRoles(member) {
 
 /**
  * 1. Adım: "[ 🗣️ Sözlü Uyarı Ver ]" veya "[ ⚠️ Uyarı Ver ]" Butonuna Basıldığında
+ * Yönetim sunucusunda UserSelect ana sunucu üyelerini listelemediği için "🔍 Üye Bul" düğmesi açılır.
  */
 async function handleWarningButton(interaction, mode) {
-  if (!hasWarningAuthority(interaction.member)) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
     return interaction.reply({
-      content: `❌ Bu paneli yalnızca <@&${config.ROLES.DEVELOPER}> ve <@&${config.ROLES.TRYOUT_STAFF}> rollerine sahip yetkililer kullanabilir!`,
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
 
-  const isVerbal = mode === 'verbal';
-  const selectMenu = new UserSelectMenuBuilder()
-    .setCustomId(isVerbal ? 'select_warn_verbal_user' : 'select_warn_official_user')
-    .setPlaceholder(isVerbal ? 'Kullanıcı Seçin...' : 'Uyarı verilecek kişiyi seçin...')
-    .setMinValues(1)
-    .setMaxValues(1);
+  const safeMode = mode === 'verbal' ? 'verbal' : 'official';
+  const isVerbal = safeMode === 'verbal';
 
-  const row = new ActionRowBuilder().addComponents(selectMenu);
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`btn_warn_find:${safeMode}`)
+      .setLabel('🔍 Üye Bul')
+      .setStyle(ButtonStyle.Primary)
+  );
 
   return interaction.reply({
     content: isVerbal
-      ? '🗣️ **Sözlü Uyarı İşlemi**\nLütfen aşağıdan sözlü uyarı verilecek kullanıcıyı seçin:'
-      : '⚠️ **Resmi Uyarı İşlemi**\nLütfen aşağıdan uyarı verilecek kullanıcıyı seçin:',
+      ? '🗣️ **Sözlü Uyarı İşlemi**\nAna sunucudan hedef üyeyi bulmak için **🔍 Üye Bul** düğmesine tıklayıp kullanıcı kimliği (ID) veya kullanıcı adı girin:'
+      : '⚠️ **Resmi Uyarı İşlemi**\nAna sunucudan hedef üyeyi bulmak için **🔍 Üye Bul** düğmesine tıklayıp kullanıcı kimliği (ID) veya kullanıcı adı girin:',
     components: [row],
     ephemeral: true,
   });
 }
 
 /**
- * 2. Adım: Kullanıcı Seçildiğinde İlgili Modal'ı Aç
+ * 1B. Adım: "[ 🔍 Üye Bul ]" Düğmesine Tıklandığında Arama Modalını Açar
+ */
+async function handleWarningFindButton(interaction, mode) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
+    return interaction.reply({
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
+      ephemeral: true,
+    });
+  }
+
+  const safeMode = mode === 'verbal' ? 'verbal' : 'official';
+  const modal = new ModalBuilder()
+    .setCustomId(`modal_warn_find:${safeMode}`)
+    .setTitle('🔍 Ana Sunucuda Üye Bul');
+
+  const queryInput = new TextInputBuilder()
+    .setCustomId('warn_find_query')
+    .setLabel('Kullanıcı kimliği veya kullanıcı adı')
+    .setPlaceholder('Örn: 155931... veya kullanici_adi')
+    .setStyle(TextInputStyle.Short)
+    .setMinLength(2)
+    .setMaxLength(64)
+    .setRequired(true);
+
+  modal.addComponents(new ActionRowBuilder().addComponents(queryInput));
+  return interaction.showModal(modal);
+}
+
+/**
+ * 1C. Adım: Üye Bul Modal Gönderildiğinde Ana Sunucuda Üyeyi Arar
+ */
+async function handleWarningFindModalSubmit(interaction, mode) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
+    return interaction.reply({
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
+      ephemeral: true,
+    });
+  }
+
+  await interaction.deferReply({ ephemeral: true });
+
+  const safeMode = mode === 'verbal' ? 'verbal' : 'official';
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  if (!mainGuild) {
+    return interaction.editReply({
+      content: '❌ Ana sunucuya şu anda erişilemiyor.',
+    });
+  }
+
+  const rawQuery = interaction.fields.getTextInputValue('warn_find_query').trim();
+  const cleanIdMatch = rawQuery.match(/^<@!?(\d{15,22})>$/);
+  const numericQuery = cleanIdMatch ? cleanIdMatch[1] : /^\d{15,22}$/.test(rawQuery) ? rawQuery : null;
+
+  let matches = [];
+  if (numericQuery) {
+    const member = await mainGuild.members.fetch(numericQuery).catch(() => null);
+    if (member) matches = [member];
+  } else {
+    if (typeof mainGuild.members?.search === 'function') {
+      const found = await mainGuild.members.search({ query: rawQuery, limit: 5 }).catch(() => null);
+      if (found) matches = Array.from(found.values());
+    }
+    // Arama desteği olmayan veya eksik döndüren test ortamları için önbellek yedeği
+    if (matches.length === 0 && typeof mainGuild.members?.search !== 'function' && mainGuild.members?.cache) {
+      const needle = rawQuery.toLowerCase();
+      for (const m of mainGuild.members.cache.values()) {
+        const u = (m.user?.username || '').toLowerCase();
+        const g = (m.user?.globalName || '').toLowerCase();
+        const d = (m.displayName || '').toLowerCase();
+        if (u.includes(needle) || g.includes(needle) || d.includes(needle)) {
+          matches.push(m);
+          if (matches.length >= 5) break;
+        }
+      }
+    }
+  }
+
+  if (matches.length === 0) {
+    return interaction.editReply({
+      content: '❌ Bu üye ana sunucuda bulunamadı.',
+    });
+  }
+
+  const candidates = matches.filter((m) => !m.user?.bot);
+  if (candidates.length === 0) {
+    return interaction.editReply({
+      content: '❌ Botlara uyarı verilemez!',
+    });
+  }
+
+  if (candidates.length === 1) {
+    const target = candidates[0];
+    const disp = target.displayName || target.user?.globalName || target.user?.username || target.id;
+    const uname = target.user?.username || target.user?.tag || target.id;
+
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder()
+        .setCustomId(`btn_warn_open:${safeMode}:${target.id}`)
+        .setLabel('📝 Uyarı Formunu Aç')
+        .setStyle(ButtonStyle.Primary)
+    );
+
+    return interaction.editReply({
+      content:
+        `👤 **Hedef Üye Bulundu**\n` +
+        `<@${target.id}> • ${disp} (@${uname}) • ${target.id}\n\n` +
+        `Devam etmek ve uyarı sebebini/maddesini girmek için **📝 Uyarı Formunu Aç** düğmesine tıklayın:`,
+      components: [row],
+      allowedMentions: { parse: [] },
+    });
+  }
+
+  const topFive = candidates.slice(0, 5);
+  const selectMenu = new StringSelectMenuBuilder()
+    .setCustomId(`select_warn_pick:${safeMode}`)
+    .setPlaceholder('Uyarı verilecek üyeyi seçin...')
+    .addOptions(
+      topFive.map((m) => {
+        const disp = m.displayName || m.user?.globalName || m.user?.username || m.id;
+        const uname = m.user?.username || m.id;
+        return new StringSelectMenuOptionBuilder()
+          .setLabel(`${disp} (@${uname})`.slice(0, 100))
+          .setDescription(`ID: ${m.id}`.slice(0, 100))
+          .setValue(String(m.id));
+      })
+    );
+
+  return interaction.editReply({
+    content: `🔍 **${topFive.length} eşleşen üye bulundu.** Lütfen aşağıdan hedef üyeyi seçin:`,
+    components: [new ActionRowBuilder().addComponents(selectMenu)],
+  });
+}
+
+/**
+ * 1D. Adım: Tek sonuçta "[ 📝 Uyarı Formunu Aç ]" Düğmesine Tıklandığında Modalı Açar
+ */
+async function handleWarningOpenButton(interaction, mode, targetUserId) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
+    return interaction.reply({
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
+      ephemeral: true,
+    });
+  }
+
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  const targetMember = mainGuild
+    ? await mainGuild.members.fetch(String(targetUserId)).catch(() => null)
+    : null;
+  if (!targetMember) {
+    return interaction.reply({
+      content: '❌ Bu üye ana sunucuda bulunamadı.',
+      ephemeral: true,
+    });
+  }
+  if (targetMember.user?.bot) {
+    return interaction.reply({
+      content: '❌ Botlara uyarı verilemez!',
+      ephemeral: true,
+    });
+  }
+
+  const safeMode = mode === 'verbal' ? 'verbal' : 'official';
+  return openWarningFormModal(interaction, safeMode, targetUserId);
+}
+
+/**
+ * 1E. Adım: Çoklu Arama Sonucunda StringSelect'ten Üye Seçildiğinde Modalı Açar
+ */
+async function handleWarningPickSelect(interaction, mode) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
+    return interaction.reply({
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
+      ephemeral: true,
+    });
+  }
+
+  const targetUserId = interaction.values?.[0];
+  if (!targetUserId) {
+    return interaction.reply({
+      content: '❌ Geçerli bir üye seçilemedi.',
+      ephemeral: true,
+    });
+  }
+
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  const targetMember = mainGuild
+    ? await mainGuild.members.fetch(String(targetUserId)).catch(() => null)
+    : null;
+  if (!targetMember) {
+    return interaction.reply({
+      content: '❌ Bu üye ana sunucuda bulunamadı.',
+      ephemeral: true,
+    });
+  }
+  if (targetMember.user?.bot) {
+    return interaction.reply({
+      content: '❌ Botlara uyarı verilemez!',
+      ephemeral: true,
+    });
+  }
+
+  const safeMode = mode === 'verbal' ? 'verbal' : 'official';
+  return openWarningFormModal(interaction, safeMode, targetUserId);
+}
+
+/**
+ * 2. Adım (Geriye dönük): UserSelect ile Kullanıcı Seçildiğinde İlgili Modal'ı Aç
  */
 async function handleWarningUserSelected(interaction, mode) {
-  if (!hasWarningAuthority(interaction.member)) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
     return interaction.reply({
-      content: '❌ Bu işlemi yapmaya yetkiniz yok!',
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
 
   const targetUserId = interaction.values[0];
-  const targetUser = interaction.users.get(targetUserId);
+  const targetUser = interaction.users?.get?.(targetUserId);
 
   if (targetUser && targetUser.bot) {
     return interaction.reply({
@@ -561,39 +861,8 @@ async function handleWarningUserSelected(interaction, mode) {
     });
   }
 
-  if (mode === 'verbal') {
-    const modal = new ModalBuilder()
-      .setCustomId(`modal_warn_verbal_${targetUserId}`)
-      .setTitle('🗣️ Sözlü Uyarı Formu');
-
-    const reasonInput = new TextInputBuilder()
-      .setCustomId('warn_verbal_reason')
-      .setLabel('Uyarı Sebebini Yazın')
-      .setPlaceholder('Örn: Sohbet kanalında gereksiz tartışma uzatmak, lütfen dikkat edelim...')
-      .setStyle(TextInputStyle.Paragraph)
-      .setMinLength(3)
-      .setMaxLength(1000)
-      .setRequired(true);
-
-    modal.addComponents(new ActionRowBuilder().addComponents(reasonInput));
-    return interaction.showModal(modal);
-  } else {
-    const modal = new ModalBuilder()
-      .setCustomId(`modal_warn_official_${targetUserId}`)
-      .setTitle('⚠️ Resmi Uyarı Formu');
-
-    const codeInput = new TextInputBuilder()
-      .setCustomId('warn_rule_code')
-      .setLabel('Madde Numarası')
-      .setPlaceholder('M1 / D1 / M5 / Y2 vb.')
-      .setStyle(TextInputStyle.Short)
-      .setMinLength(2)
-      .setMaxLength(20)
-      .setRequired(true);
-
-    modal.addComponents(new ActionRowBuilder().addComponents(codeInput));
-    return interaction.showModal(modal);
-  }
+  const safeMode = mode === 'verbal' ? 'verbal' : 'official';
+  return openWarningFormModal(interaction, safeMode, targetUserId);
 }
 
 /**
@@ -1169,24 +1438,28 @@ async function attachEvidenceToWarning({
  * 3A. Adım: Sözlü Uyarı Modal Gönderimi (Discord)
  */
 async function handleVerbalWarnModalSubmit(interaction, targetUserId) {
-  if (!hasWarningAuthority(interaction.member)) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
     return interaction.reply({
-      content: '❌ Yetkiniz bulunmuyor!',
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
 
   await interaction.deferReply({ ephemeral: true });
 
-  const targetMember = await interaction.guild.members.fetch(targetUserId).catch(() => null);
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  const targetMember = mainGuild
+    ? await mainGuild.members.fetch(targetUserId).catch(() => null)
+    : null;
   if (!targetMember) {
     return interaction.editReply({
-      content: '❌ Seçilen kullanıcı sunucuda bulunamadı!',
+      content: '❌ Bu üye ana sunucuda bulunamadı.',
     });
   }
 
-  // Uyarı hiyerarşisi kontrolü
-  const hierarchy = checkWarningHierarchy(interaction.member, targetMember);
+  // Uyarı hiyerarşisi kontrolü (ana sunucu rolleriyle)
+  const hierarchy = checkWarningHierarchy(auth.mainMember || interaction.member, targetMember);
   if (!hierarchy.allowed) {
     return interaction.editReply({
       content: `❌ ${hierarchy.message}`,
@@ -1196,19 +1469,24 @@ async function handleVerbalWarnModalSubmit(interaction, targetUserId) {
   const reason = interaction.fields.getTextInputValue('warn_verbal_reason').trim();
 
   const result = await executeVerbalWarning({
-    guild: interaction.guild,
+    guild: mainGuild,
     targetMember,
     staffUser: interaction.user,
-    staffMember: interaction.member,
+    staffMember: auth.mainMember || interaction.member,
     reason,
     source: 'discord',
   });
 
+  const disp = targetMember.displayName || targetMember.user?.username || targetUserId;
+  const uname = targetMember.user?.username || targetUserId;
+  const logUrl = channelUrl(mainGuild.id, config.CHANNELS.WARNING_LOG);
+
   return interaction.editReply({
     content:
-      `✅ <@${targetUserId}> kullanıcısına **Sözlü Uyarı** (\`#${result.warnId}\`) başarıyla verildi ve <#${config.CHANNELS.WARNING_LOG}> kanalına kaydedildi!\n\n` +
+      `✅ <@${targetUserId}> (${disp} (@${uname}) • ${targetUserId}) kullanıcısına **Sözlü Uyarı** (\`#${result.warnId}\`) başarıyla verildi ve ${logUrl} kanalına kaydedildi!\n\n` +
       `📎 **Bu uyarıya kanıt görseli (ekran görüntüsü) eklemek ister misiniz?**`,
     components: [buildProofPromptRow(result.warnId)],
+    allowedMentions: { parse: [] },
   });
 }
 
@@ -1216,24 +1494,28 @@ async function handleVerbalWarnModalSubmit(interaction, targetUserId) {
  * 3B. Adım: Resmi Uyarı Modal Gönderimi (Madde Numarası ile) (Discord)
  */
 async function handleOfficialWarnModalSubmit(interaction, targetUserId) {
-  if (!hasWarningAuthority(interaction.member)) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
     return interaction.reply({
-      content: '❌ Yetkiniz bulunmuyor!',
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
 
   await interaction.deferReply({ ephemeral: true });
 
-  const targetMember = await interaction.guild.members.fetch(targetUserId).catch(() => null);
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  const targetMember = mainGuild
+    ? await mainGuild.members.fetch(targetUserId).catch(() => null)
+    : null;
   if (!targetMember) {
     return interaction.editReply({
-      content: '❌ Seçilen kullanıcı sunucuda bulunamadı!',
+      content: '❌ Bu üye ana sunucuda bulunamadı.',
     });
   }
 
-  // Uyarı hiyerarşisi kontrolü
-  const hierarchy = checkWarningHierarchy(interaction.member, targetMember);
+  // Uyarı hiyerarşisi kontrolü (ana sunucu rolleriyle)
+  const hierarchy = checkWarningHierarchy(auth.mainMember || interaction.member, targetMember);
   if (!hierarchy.allowed) {
     return interaction.editReply({
       content: `❌ ${hierarchy.message}`,
@@ -1255,10 +1537,10 @@ async function handleOfficialWarnModalSubmit(interaction, targetUserId) {
   }
 
   const result = await executeOfficialWarning({
-    guild: interaction.guild,
+    guild: mainGuild,
     targetMember,
     staffUser: interaction.user,
-    staffMember: interaction.member,
+    staffMember: auth.mainMember || interaction.member,
     ruleCode: rawCode,
     source: 'discord',
   });
@@ -1269,14 +1551,18 @@ async function handleOfficialWarnModalSubmit(interaction, targetUserId) {
     });
   }
 
+  const disp = targetMember.displayName || targetMember.user?.username || targetUserId;
+  const uname = targetMember.user?.username || targetUserId;
+
   return interaction.editReply({
     content:
       `✅ **Uyarı İşlemi Tamamlandı!** (\`#${result.warnId}\`)\n\n` +
-      `• **Ceza Alan:** <@${targetUserId}>\n` +
+      `• **Ceza Alan:** <@${targetUserId}> (${disp} (@${uname}) • ${targetUserId})\n` +
       `• **Madde:** \`${result.rule.code}\` — ${result.rule.description}\n` +
       `• **İşlem:** ${result.actionTakenText}\n\n` +
       `📎 **Kanıt görseli (ekran görüntüsü) yüklemek için aşağıdaki butonu kullanabilirsiniz (30 saniye):**`,
     components: [buildProofPromptRow(result.warnId)],
+    allowedMentions: { parse: [] },
   });
 }
 
@@ -1284,9 +1570,10 @@ async function handleOfficialWarnModalSubmit(interaction, targetUserId) {
  * 4. Adım: "[ 📎 Görsel Yükle ]" veya "[ ⏩ Pas Geç ]" Butonları
  */
 async function handleProofButton(interaction, action, warnId) {
-  if (!hasWarningAuthority(interaction.member)) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
     return interaction.reply({
-      content: '❌ Bu işlemi yapmaya yetkiniz yok!',
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
@@ -1306,12 +1593,17 @@ async function handleProofButton(interaction, action, warnId) {
     });
   }
 
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  const logUrl = mainGuild
+    ? channelUrl(mainGuild.id, config.CHANNELS.WARNING_LOG)
+    : channelUrl(config.GUILD_ID, config.CHANNELS.WARNING_LOG);
+
   // action === 'upload' -> 30 saniye boyunca bu kanalda yetkilinin atacağı görseli bekle
   await interaction.update({
     content:
       `📸 **Kanıt Görseli Bekleniyor... (30 Saniye)**\n` +
       `Lütfen **30 saniye** içinde bulunduğunuz bu kanala **ekran görüntüsünü (görsel dosyasını veya resim linkini)** gönderin.\n` +
-      `*(Gönderdiğiniz mesaj otomatik silinecek ve <#${config.CHANNELS.WARNING_LOG}> kanalındaki uyarı kartına eklenecektir).*`,
+      `*(Gönderdiğiniz mesaj otomatik silinecek ve ${logUrl} kanalındaki uyarı kartına eklenecektir).*`,
     components: [],
   });
 
@@ -1360,9 +1652,11 @@ async function handleProofButton(interaction, action, warnId) {
       // Panel kanalını temiz tutmak için yetkilinin attığı geçici görsel mesajını sil
       await msg.delete().catch(() => {});
 
-      const logChannel =
-        interaction.guild.channels.cache.get(config.CHANNELS.WARNING_LOG) ||
-        (await interaction.guild.channels.fetch(config.CHANNELS.WARNING_LOG).catch(() => null));
+      const targetGuild = mainGuild || interaction.guild;
+      const logChannel = targetGuild
+        ? targetGuild.channels.cache.get(config.CHANNELS.WARNING_LOG) ||
+          (await targetGuild.channels.fetch(config.CHANNELS.WARNING_LOG).catch(() => null))
+        : null;
 
       if (logChannel && record.logMessageId) {
         const logMsg = await logChannel.messages.fetch(record.logMessageId).catch(() => null);
@@ -1371,7 +1665,7 @@ async function handleProofButton(interaction, action, warnId) {
             record.proofAttachmentName = fileName;
             record.proofUrl = directUrl;
             const updatedPayload = buildWarningLogPayload(
-              interaction.guild,
+              targetGuild,
               record,
               record.memberRolesSnapshot
             );
@@ -1384,7 +1678,7 @@ async function handleProofButton(interaction, action, warnId) {
           } else if (directUrl) {
             record.proofUrl = directUrl;
             const updatedPayload = buildWarningLogPayload(
-              interaction.guild,
+              targetGuild,
               record,
               record.memberRolesSnapshot
             );
@@ -1421,14 +1715,22 @@ async function handleProofButton(interaction, action, warnId) {
  * /uyari-iptal Komutu: Verilen uyarıyı, puanları, rolleri, timeout veya banı geri alır
  */
 async function handleCancelWarningCommand(interaction, rawWarnId) {
-  if (!hasWarningAuthority(interaction.member)) {
+  const auth = await resolveWarningActor(interaction, config.ROLES.WARNING_AUTHORITIES);
+  if (!auth.allowed) {
     return interaction.reply({
-      content: `❌ Bu komutu yalnızca <@&${config.ROLES.DEVELOPER}> ve <@&${config.ROLES.TRYOUT_STAFF}> rollerine sahip yetkililer kullanabilir!`,
+      content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
 
   await interaction.deferReply({ ephemeral: true });
+
+  const mainGuild = auth.mainGuild || resolveMainGuildFromInteraction(interaction);
+  if (!mainGuild) {
+    return interaction.editReply({
+      content: '❌ Ana sunucuya erişilemedi.',
+    });
+  }
 
   const record = database.getWarningRecord(rawWarnId);
   if (!record) {
@@ -1443,7 +1745,7 @@ async function handleCancelWarningCommand(interaction, rawWarnId) {
     });
   }
 
-  const warningRoles = await ensureWarningRoles(interaction.guild);
+  const warningRoles = await ensureWarningRoles(mainGuild);
   const userStats = database.getUserWarningStats(record.userId);
 
   // 1. İstatistikleri Geri Sar
@@ -1474,7 +1776,7 @@ async function handleCancelWarningCommand(interaction, rawWarnId) {
   // 2. Ban Uygulandıysa Banı Kaldır
   if (record.appliedBan) {
     try {
-      await interaction.guild.members.unban(
+      await mainGuild.members.unban(
         record.userId,
         `Uyarı İptal Edildi (#${record.id}) - Yetkili: ${interaction.user.tag}`
       );
@@ -1482,8 +1784,8 @@ async function handleCancelWarningCommand(interaction, rawWarnId) {
     } catch (e) {}
   }
 
-  // 3. Üye Sunucudaysa Rolleri ve Timeout'u Geri Al
-  const targetMember = await interaction.guild.members.fetch(record.userId).catch(() => null);
+  // 3. Üye Sunucudaysa Rolleri ve Timeout'u Geri Al (ana sunucudan getir)
+  const targetMember = await mainGuild.members.fetch(record.userId).catch(() => null);
   if (targetMember) {
     // Timeout kaldır
     if (record.appliedTimeout && targetMember.isCommunicationDisabled()) {
@@ -1509,7 +1811,7 @@ async function handleCancelWarningCommand(interaction, rawWarnId) {
     // Alınan roller varsa (Y1, 4. Yetkili Uyarısı veya M9) iade et
     if (Array.isArray(record.strippedRoles) && record.strippedRoles.length > 0) {
       const validRestorable = record.strippedRoles.filter((id) =>
-        interaction.guild.roles.cache.has(id)
+        mainGuild.roles.cache.has(id)
       );
       if (validRestorable.length > 0) {
         await targetMember.roles
@@ -1572,11 +1874,11 @@ async function handleCancelWarningCommand(interaction, rawWarnId) {
     }
   }
 
-  // 4. Log Kanalındaki Mesajı İptal Edildi Olarak Güncelle
+  // 4. Log Kanalındaki Mesajı İptal Edildi Olarak Güncelle (ana sunucuda WARNING_LOG)
   if (record.logMessageId) {
     const logChannel =
-      interaction.guild.channels.cache.get(config.CHANNELS.WARNING_LOG) ||
-      (await interaction.guild.channels.fetch(config.CHANNELS.WARNING_LOG).catch(() => null));
+      mainGuild.channels.cache.get(config.CHANNELS.WARNING_LOG) ||
+      (await mainGuild.channels.fetch(config.CHANNELS.WARNING_LOG).catch(() => null));
 
     if (logChannel) {
       const logMsg = await logChannel.messages.fetch(record.logMessageId).catch(() => null);
@@ -1990,15 +2292,63 @@ async function handleWarningLogEnglishButton(interaction, rawWarnId) {
 }
 
 /**
- * Sunucu açılışında 1563923294602666125 kanalında uyarı paneli yoksa otomatik kurar veya günceller,
+ * Uyarı panelini yönetim sunucusundaki WARNING_PANEL kanalında tek kopya olacak şekilde kurar veya günceller.
+ * Mevcut panel mesajını düzenler; ikinci kopya açmaz. Kanal yoksa hata fırlatmaz (saatte 1 uyarı).
+ */
+async function upsertWarningPanelMessage(client, mainGuild) {
+  const guild = mainGuild || getMainGuild(client, config.GUILD_ID);
+  if (guild) {
+    await ensureWarningRoles(guild).catch(() => {});
+  }
+
+  const channel = await getStaffChannel(client, config, 'WARNING_PANEL');
+  if (!channel) {
+    if (Date.now() - lastMissingWarningPanelWarnAt >= STAFF_CH_WARN_INTERVAL_MS) {
+      lastMissingWarningPanelWarnAt = Date.now();
+      console.warn(
+        `[UYARI PANELİ UYARI] Yönetim sunucusundaki Uyarı Paneli kanalı (${config.STAFF_CHANNELS?.WARNING_PANEL || 'tanımsız'}) bulunamadı veya erişilemiyor.`
+      );
+    }
+    return { ok: false, reason: 'CHANNEL_MISSING', channel: null, message: null };
+  }
+
+  const payload = createWarningPanel();
+  const botId = client?.user?.id || guild?.client?.user?.id;
+
+  try {
+    const messages = await channel.messages.fetch({ limit: 25 }).catch(() => null);
+    if (messages) {
+      const existingPanel = messages.find(
+        (m) =>
+          (!botId || m.author?.id === botId) &&
+          m.embeds?.length > 0 &&
+          m.embeds[0].title &&
+          m.embeds[0].title.includes('Sunucu Uyarı Paneli')
+      );
+
+      if (existingPanel) {
+        await existingPanel.edit(payload);
+        return { ok: true, action: 'updated', channel, message: existingPanel };
+      }
+    }
+
+    const sent = await channel.send(payload);
+    console.log(`[UYARI PANELİ] Uyarı paneli ${channel.id} kanalına otomatik kuruldu.`);
+    return { ok: true, action: 'created', channel, message: sent };
+  } catch (err) {
+    console.error('[UYARI PANELİ OTOMATİK KURULUM HATASI]:', err.message);
+    return { ok: false, reason: 'SEND_ERROR', error: err, channel, message: null };
+  }
+}
+
+/**
+ * Sunucu açılışında WARNING_PANEL kanalında uyarı paneli yoksa otomatik kurar veya günceller,
  * ayrıca 1563923439121604720 (WARNING_LOG) kanalındaki mevcut uyarı loglarına "🇬🇧 English" butonunu ekler.
  */
 async function ensureWarningPanelMessage(guild) {
   if (!guild) return;
 
-  await ensureWarningRoles(guild).catch(() => {});
-
-  // 1. Uyarı Log Kanalındaki (1563923439121604720) mevcut log mesajlarına "🇬🇧 English" butonu ekle
+  // 1. Uyarı Log Kanalındaki (1563923439121604720, ana sunucu) mevcut log mesajlarına "🇬🇧 English" butonu ekle
   const logChannel =
     guild.channels.cache.get(config.CHANNELS.WARNING_LOG) ||
     (await guild.channels.fetch(config.CHANNELS.WARNING_LOG).catch(() => null));
@@ -2037,38 +2387,9 @@ async function ensureWarningPanelMessage(guild) {
     } catch (e) {}
   }
 
-  // 2. Uyarı Paneli Kanalını (1563923294602666125) kontrol et ve güncelle
-  const channel =
-    guild.channels.cache.get(config.CHANNELS.WARNING_PANEL) ||
-    (await guild.channels.fetch(config.CHANNELS.WARNING_PANEL).catch(() => null));
-
-  if (!channel) return;
-
-  const payload = createWarningPanel();
-
-  try {
-    const messages = await channel.messages.fetch({ limit: 15 }).catch(() => null);
-    if (messages) {
-      const existingPanel = messages.find(
-        (m) =>
-          m.author.id === guild.client.user.id &&
-          m.embeds.length > 0 &&
-          m.embeds[0].title &&
-          m.embeds[0].title.includes('Sunucu Uyarı Paneli')
-      );
-
-      if (existingPanel) {
-        await existingPanel.edit(payload);
-        return existingPanel;
-      }
-    }
-
-    const sent = await channel.send(payload);
-    console.log(`[UYARI PANELİ] Uyarı paneli ${channel.id} kanalına otomatik kuruldu.`);
-    return sent;
-  } catch (err) {
-    console.error('[UYARI PANELİ OTOMATİK KURULUM HATASI]:', err.message);
-  }
+  // 2. Yönetim sunucusundaki WARNING_PANEL kanalını kontrol et ve güncelle (tek kopya)
+  const res = await upsertWarningPanelMessage(guild.client, guild);
+  return res.message || null;
 }
 
 module.exports = {
@@ -2081,8 +2402,13 @@ module.exports = {
   attachEvidenceToWarning,
   ensureWarningRoles,
   createWarningPanel,
+  upsertWarningPanelMessage,
   ensureWarningPanelMessage,
   handleWarningButton,
+  handleWarningFindButton,
+  handleWarningFindModalSubmit,
+  handleWarningOpenButton,
+  handleWarningPickSelect,
   handleWarningUserSelected,
   handleVerbalWarnModalSubmit,
   handleOfficialWarnModalSubmit,
