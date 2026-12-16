@@ -413,18 +413,19 @@ test('3. Görünürlük zorlaması: yetkisize staff/management sızmaz, spoof ih
   // Yetkili ve yönetim bölümlerine ait BENZERSİZ ifadeler normal üyenin isteğinde ASLA yer almamalı!
   const forbiddenStaffTokens = [
     'Yetkili Kuralları',
-    'Kayıt Başvuru Kanalı',
+    'Kayıt Onay',
     'Uyarı Panel',
-    'Uygunsuz Kelime',
-    'Denetim Logu',
+    'Yasaklı kelime',
+    'Denetim logları',
     '/yonetim/uyari',
     '/yonetim/uyeler',
     '/yonetim/anilar',
     '1563924740710727882',
-    '1559621928187199488',
-    '1563923294602666125',
-    '1563911595590156361',
-    '1570045724580913152',
+    '1581741748294779021',
+    '1581742664708137161',
+    '1581742056806547628',
+    '1582445776217448499',
+    '1581743616634654801',
     'Direkt yetkiler alınır',
   ];
   for (const token of forbiddenStaffTokens) {
@@ -495,9 +496,9 @@ test('3. Görünürlük zorlaması: yetkisize staff/management sızmaz, spoof ih
     attachments: new Map(),
   });
   const staffPrompt = provider.calls[provider.calls.length - 1].systemPrompt;
-  assert.ok(staffPrompt.includes('1563923294602666125') || staffPrompt.includes('Uyarı Panel'), 'Yetkiliye Uyarı Panel gitmeli');
+  assert.ok(staffPrompt.includes('1581742664708137161') || staffPrompt.includes('Uyarı Panel'), 'Yetkiliye Uyarı Panel gitmeli');
   assert.ok(staffPrompt.includes('Y1'), 'Yetkiliye Y1 kuralı gitmeli');
-  assert.equal(staffPrompt.includes('1570045724580913152'), false, 'Normal yetkiliye Denetim Logu ID gitmemeli');
+  assert.equal(staffPrompt.includes('1582445776217448499'), false, 'Normal yetkiliye Denetim logları ID gitmemeli');
   assert.equal(staffPrompt.includes('/yonetim/anilar'), false, 'Normal yetkiliye /yonetim/anilar gitmemeli');
 
   const callsBeforeMgmtQ = provider.calls.length;
@@ -536,7 +537,7 @@ test('3. Görünürlük zorlaması: yetkisize staff/management sızmaz, spoof ih
     attachments: new Map(),
   });
   const mgmtPrompt = provider.calls[provider.calls.length - 1].systemPrompt;
-  assert.ok(mgmtPrompt.includes('1570045724580913152'), 'Yönetmenliğe Denetim Logu gitmeli');
+  assert.ok(mgmtPrompt.includes('1582445776217448499'), 'Yönetmenliğe Denetim logları gitmeli');
   assert.ok(mgmtPrompt.includes('/yonetim/anilar'), 'Yönetmenliğe /yonetim/anilar gitmeli');
 
   // F) Kayıt kanalı kayıtlı üyede BAĞLANTISIZ ([BAĞLANTI VERME]) ve açıklamalı; kayıtsız üyede bağlantılı!
@@ -597,8 +598,9 @@ test('4. Çıktı temizleme: geçerli <#id> & URL korunur, uydurma/görünmeyen/
     'Tam link: <https://discord.com/channels/1559313292651008040/1559316204030533722> ' +
     'Uydurma: <#999999999999999999> ' +
     'Görünmeyen: <#1577650375140446269> ' +
-    'Yetkili sızıntı etiket: <#1563923294602666125> ' +
-    'Yetkili sızıntı link: https://discord.com/channels/1559313292651008040/1563923294602666125 ' +
+    'Yetkili sızıntı etiket: <#1581742664708137161> ' +
+    'Yetkili sızıntı link: https://discord.com/channels/1581738878061256948/1581742664708137161 ' +
+    'Yönetim sızıntı link: https://discord.com/channels/1581738878061256948/1582445776217448499 ' +
     'Geçerli site: https://piyade-team-tsb.up.railway.app/kurallar ' +
     'Olmayan site: https://piyade-team-tsb.up.railway.app/uydurma-rota ' +
     'Yetkili site: https://piyade-team-tsb.up.railway.app/yonetim/uyari ' +
@@ -623,16 +625,17 @@ test('4. Çıktı temizleme: geçerli <#id> & URL korunur, uydurma/görünmeyen/
   assert.equal(outRegular.text.includes('999999999999999999'), false);
   assert.equal(outRegular.text.includes('<#1577650375140446269>'), false);
   assert.ok(outRegular.text.includes('Sayı say'), 'Görünmeyen public kanal düz adıyla değiştirilmeli');
-  assert.equal(outRegular.text.includes('1563923294602666125'), false, 'Yetkili kanal ID sızmamalı');
+  assert.equal(outRegular.text.includes('1581742664708137161'), false, 'Yetkili kanal ID sızmamalı');
+  assert.equal(outRegular.text.includes('1582445776217448499'), false, 'Yönetim kanal ID sızmamalı');
   assert.equal(outRegular.text.includes('Uyarı Panel'), false, 'Yetkili kanal adı bile yetkisize sızmamalı');
   assert.equal(outRegular.text.includes('/uydurma-rota'), false);
   assert.equal(outRegular.text.includes('/yonetim/uyari'), false);
   assert.equal(outRegular.text.includes('/yonetim/anilar'), false);
   assert.equal(outRegular.text.includes('evil.example.org'), false);
   assert.equal(/@everyone|@here|<@123|<@&156/.test(outRegular.text), false);
-  assert.ok(outRegular.linksRemovedByValidation >= 6);
+  assert.ok(outRegular.linksRemovedByValidation >= 7);
 
-  // Yetkili için /yonetim/uyari ve <#1563923294602666125> KORUNUR ama /yonetim/anilar SİLİNİR!
+  // Yetkili için /yonetim/uyari ve yönetim sunucusu Uyarı Panel TAM LİNKİ KORUNUR (<#...> kalkar), ama Denetim logları & /yonetim/anilar SİLİNİR!
   const outStaff = sanitizeAiOutput(modelOutput, {
     allowlist: config.AI.LINK_ALLOWLIST,
     registry: reg,
@@ -640,11 +643,13 @@ test('4. Çıktı temizleme: geçerli <#id> & URL korunur, uydurma/görünmeyen/
     visibilityMap: visMap,
     lang: 'tr',
   });
-  assert.ok(outStaff.text.includes('<#1563923294602666125>'));
+  assert.equal(outStaff.text.includes('<#1581742664708137161>'), false, 'Yönetim kanalında <#id> kullanılmamalı');
+  assert.ok(outStaff.text.includes('https://discord.com/channels/1581738878061256948/1581742664708137161'));
+  assert.equal(outStaff.text.includes('1582445776217448499'), false, 'Normal yetkiliye Denetim logları sızmamalı');
   assert.ok(outStaff.text.includes('/yonetim/uyari'));
   assert.equal(outStaff.text.includes('/yonetim/anilar'), false, 'Normal yetkiliye /yonetim/anilar kalmamalı');
 
-  // Yönetim için /yonetim/anilar da KORUNUR!
+  // Yönetim için /yonetim/anilar ve Denetim logları TAM LİNKİ de KORUNUR!
   const outMgmt = sanitizeAiOutput(modelOutput, {
     allowlist: config.AI.LINK_ALLOWLIST,
     registry: reg,
@@ -652,6 +657,7 @@ test('4. Çıktı temizleme: geçerli <#id> & URL korunur, uydurma/görünmeyen/
     visibilityMap: visMap,
     lang: 'tr',
   });
+  assert.ok(outMgmt.text.includes('https://discord.com/channels/1581738878061256948/1582445776217448499'));
   assert.ok(outMgmt.text.includes('/yonetim/anilar'));
 });
 
@@ -861,6 +867,7 @@ test('6. [📍 Kanal Rehberi] düğmesi: görünürlüğe göre listeler, yetkil
   assert.equal(regText.includes('1559605626198302741'), false, 'Kayıtlı üyede Kayıt kanalı olmamalı');
   assert.equal(regText.includes('1577650375140446269'), false, 'İzinsiz kanal rehberde olmamalı');
   assert.equal(regText.includes('1563923294602666125'), false, 'Yetkili kanalı sızmamalı');
+  assert.equal(regText.includes('1581742664708137161'), false, 'Yetkili kanalı sızmamalı');
 
   // B) Normal üye 25 kez bassa bile günlük istek/token/hız sınırı SIFIR harcar!
   const beforeCounters = { ...database.getAiDailyCounters(Date.now()) };
@@ -872,19 +879,20 @@ test('6. [📍 Kanal Rehberi] düğmesi: görünürlüğe göre listeler, yetkil
   assert.equal(afterCounters.tokens, beforeCounters.tokens, 'Kanal Rehberi token harcamamalı');
   assert.equal(mgr.userMessageTimestamps.has(regUser.id), false, 'Kanal Rehberi hız sınırı harcamamalı');
 
-  // C) Staff üye: Yetkili grubu VAR (Uyarı Panel + /yonetim/uyari) ama Denetim Logu & /yonetim/anilar YOK!
+  // C) Staff üye: Yetkili grubu VAR (Uyarı Panel tam URL + /yonetim/uyari) ama Denetim logları & /yonetim/anilar YOK!
   const staffGuide = await pressGuide(staffUser, 't_guide_staff');
   const staffText = staffGuide.embeds.map((e) => e.toJSON().description).join('\n');
   assert.ok(staffText.includes('🛡️ Yetkili'));
-  assert.ok(staffText.includes('1563923294602666125'));
+  assert.ok(staffText.includes('https://discord.com/channels/1581738878061256948/1581742664708137161'));
+  assert.equal(staffText.includes('<#1581742664708137161>'), false);
   assert.ok(staffText.includes('/yonetim/uyari'));
-  assert.equal(staffText.includes('1570045724580913152'), false, 'Normal yetkilide Denetim Logu olmamalı');
+  assert.equal(staffText.includes('1582445776217448499'), false, 'Normal yetkilide Denetim logları olmamalı');
   assert.equal(staffText.includes('/yonetim/anilar'), false, 'Normal yetkilide /yonetim/anilar olmamalı');
 
-  // D) Management/Developer üye: Denetim Logu ve /yonetim/anilar DAHİL!
+  // D) Management/Developer üye: Denetim logları ve /yonetim/anilar DAHİL!
   const mgmtGuide = await pressGuide(mgmtUser, 't_guide_mgmt');
   const mgmtText = mgmtGuide.embeds.map((e) => e.toJSON().description).join('\n');
-  assert.ok(mgmtText.includes('1570045724580913152'));
+  assert.ok(mgmtText.includes('https://discord.com/channels/1581738878061256948/1582445776217448499'));
   assert.ok(mgmtText.includes('/yonetim/anilar'));
 
   // Embed sınır kontrolü

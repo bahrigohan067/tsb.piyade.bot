@@ -195,6 +195,9 @@ class KnowledgeRegistry {
     this.registryDir = options.registryDir || DEFAULT_REGISTRY_DIR;
     this.getConfig = options.getConfig || (() => config.AI || {});
     this.getGuildId = options.getGuildId || (() => String(config.GUILD_ID || '1559313292651008040'));
+    this.getManagementGuildId =
+      options.getManagementGuildId ||
+      (() => String(config.MANAGEMENT_GUILD_ID || '1581738878061256948'));
     this.activityCfg = options.activityConfig || activityConfig;
     this.now = options.nowFn || (() => Date.now());
 
@@ -239,6 +242,16 @@ class KnowledgeRegistry {
     return String(this.getGuildId() || config.GUILD_ID || '1559313292651008040').trim();
   }
 
+  getManagementGuildIdValue() {
+    return String(this.getManagementGuildId() || config.MANAGEMENT_GUILD_ID || '1581738878061256948').trim();
+  }
+
+  getExpectedGuildIdForChannel(channelId) {
+    this.ensureLoaded();
+    const ch = this.channelById.get(String(channelId || '').trim());
+    return ch?.guildId ? String(ch.guildId) : this.getGuildIdValue();
+  }
+
   load() {
     const channelsPath = path.join(this.registryDir, 'channels.json');
     const sitePath = path.join(this.registryDir, 'site.json');
@@ -257,9 +270,17 @@ class KnowledgeRegistry {
       if (!ch || !ch.id) continue;
       const cid = String(ch.id).trim();
       if (byId.has(cid)) continue;
+      const rawChannelGuild = ch.guildId ? String(ch.guildId).trim() : '';
+      const resolvedChannelGuild =
+        rawChannelGuild === '{{MGMT_GUILD}}'
+          ? this.getManagementGuildIdValue()
+          : rawChannelGuild === '{{GUILD}}'
+            ? this.getGuildIdValue()
+            : rawChannelGuild || null;
       const entry = {
         ...ch,
         id: cid,
+        guildId: resolvedChannelGuild,
         audience: String(ch.audience || 'public').toLowerCase(),
         category: String(ch.category || 'genel').toLowerCase(),
         type: String(ch.type || 'text').toLowerCase(),
@@ -317,7 +338,7 @@ class KnowledgeRegistry {
   }
 
   getChannelUrl(channelId) {
-    return `https://discord.com/channels/${this.getGuildIdValue()}/${String(channelId).trim()}`;
+    return `https://discord.com/channels/${this.getExpectedGuildIdForChannel(channelId)}/${String(channelId).trim()}`;
   }
 
   getPageUrl(pagePath) {
@@ -365,17 +386,37 @@ class KnowledgeRegistry {
       return this.validationSummary;
     }
 
-    const botMember = guild.members?.me || null;
-    const cacheHasEntries =
-      guild.channels?.cache &&
-      typeof guild.channels.cache.size === 'number' &&
-      guild.channels.cache.size > 0;
+    const botUserId = guild.client?.user?.id || null;
     let validCount = 0;
 
     for (const chDef of this.channels) {
-      let liveCh = guild.channels?.cache?.get?.(chDef.id) || null;
-      if (!liveCh && !cacheHasEntries && typeof guild.channels?.fetch === 'function') {
-        liveCh = await guild.channels.fetch(chDef.id).catch(() => null);
+      const targetGuildId = this.getExpectedGuildIdForChannel(chDef.id);
+      const isCrossGuild = String(targetGuildId) !== String(guild.id);
+      let targetGuild = guild;
+      if (isCrossGuild) {
+        if (guild.client?.guilds?.cache) {
+          targetGuild = guild.client.guilds.cache.get(targetGuildId) || null;
+        } else if (!guild.channels?.cache?.get?.(chDef.id)) {
+          targetGuild = null;
+        }
+      }
+
+      if (!targetGuild) {
+        this.missingChannelIds.add(chDef.id);
+        missingChannels.push({ id: chDef.id, name: chDef.fallbackName, category: chDef.category });
+        if (chDef.category === 'oyun_ses') {
+          missingGameVoiceChannels.push({ id: chDef.id, name: chDef.fallbackName });
+        }
+        continue;
+      }
+
+      const targetCacheHasEntries =
+        targetGuild.channels?.cache &&
+        typeof targetGuild.channels.cache.size === 'number' &&
+        targetGuild.channels.cache.size > 0;
+      let liveCh = targetGuild.channels?.cache?.get?.(chDef.id) || null;
+      if (!liveCh && !targetCacheHasEntries && typeof targetGuild.channels?.fetch === 'function') {
+        liveCh = await targetGuild.channels.fetch(chDef.id).catch(() => null);
       }
 
       if (!liveCh) {
@@ -397,9 +438,13 @@ class KnowledgeRegistry {
         typeMismatches.push({ id: chDef.id, name: liveCh.name || chDef.fallbackName, expected: chDef.type, actual: liveCh.type });
       }
 
+      const targetBotMember =
+        targetGuild.members?.me ||
+        (botUserId ? targetGuild.members?.cache?.get?.(botUserId) : null) ||
+        botMember;
       let botCanView = true;
-      if (botMember && typeof liveCh.permissionsFor === 'function') {
-        const perms = liveCh.permissionsFor(botMember);
+      if (targetBotMember && typeof liveCh.permissionsFor === 'function') {
+        const perms = liveCh.permissionsFor(targetBotMember);
         if (perms && typeof perms.has === 'function' && !perms.has(PermissionFlagsBits.ViewChannel)) {
           botCanView = false;
         }
@@ -504,13 +549,30 @@ class KnowledgeRegistry {
         continue;
       }
 
+      const targetGuildId = this.getExpectedGuildIdForChannel(chDef.id);
+      const isCrossGuild = String(targetGuildId) !== String(guild.id);
+      let targetGuild = guild;
+      if (isCrossGuild) {
+        if (guild.client?.guilds?.cache) {
+          targetGuild = guild.client.guilds.cache.get(targetGuildId) || null;
+        } else if (!guild.channels?.cache?.get?.(chDef.id)) {
+          targetGuild = null;
+        }
+      }
+
+      if (!targetGuild) {
+        // Yönetim sunucusu istemci önbelleğinde yoksa ama ana sunucu yetkisi doğrulandıysa URL paylaşımı engellenmez
+        visMap.set(chDef.id, isCrossGuild);
+        continue;
+      }
+
       const cacheHasEntries =
-        guild.channels?.cache &&
-        typeof guild.channels.cache.size === 'number' &&
-        guild.channels.cache.size > 0;
-      let liveCh = guild.channels?.cache?.get?.(chDef.id) || null;
-      if (!liveCh && !cacheHasEntries && typeof guild.channels?.fetch === 'function') {
-        liveCh = await guild.channels.fetch(chDef.id).catch(() => null);
+        targetGuild.channels?.cache &&
+        typeof targetGuild.channels.cache.size === 'number' &&
+        targetGuild.channels.cache.size > 0;
+      let liveCh = targetGuild.channels?.cache?.get?.(chDef.id) || null;
+      if (!liveCh && !cacheHasEntries && typeof targetGuild.channels?.fetch === 'function') {
+        liveCh = await targetGuild.channels.fetch(chDef.id).catch(() => null);
       }
 
       if (!liveCh) {
@@ -518,8 +580,22 @@ class KnowledgeRegistry {
         continue;
       }
 
+      let permTargetMember = member;
+      if (isCrossGuild && uid && targetGuild !== guild) {
+        permTargetMember =
+          targetGuild.members?.cache?.get?.(uid) ||
+          (typeof targetGuild.members?.fetch === 'function'
+            ? await targetGuild.members.fetch(uid).catch(() => null)
+            : null);
+        if (!permTargetMember) {
+          // Ana sunucu rolüne göre yetkili üye henüz yönetim sunucusu önbelleğinde yoksa yetkili bilgisini görebilir
+          visMap.set(chDef.id, true);
+          continue;
+        }
+      }
+
       if (typeof liveCh.permissionsFor === 'function') {
-        const perms = liveCh.permissionsFor(member);
+        const perms = liveCh.permissionsFor(permTargetMember);
         if (perms && typeof perms.has === 'function') {
           visMap.set(chDef.id, Boolean(perms.has(PermissionFlagsBits.ViewChannel)));
           continue;
@@ -640,9 +716,14 @@ class KnowledgeRegistry {
         }
       }
 
+      const channelGuildId = this.getExpectedGuildIdForChannel(ch.id);
+      const isExternalGuild = String(channelGuildId) !== String(this.getGuildIdValue());
+
       scored.push({
         kind: 'channel',
         id: ch.id,
+        guildId: channelGuildId,
+        isExternalGuild,
         score,
         audience: ch.audience,
         category: ch.category,
@@ -720,7 +801,12 @@ class KnowledgeRegistry {
     for (const c of cards) {
       let line;
       if (c.kind === 'channel') {
-        const ref = c.canLink ? `<#${c.id}> (${c.url})` : `${c.name} [BAĞLANTI VERME]`;
+        // K3: Yönetim sunucusundaki kanallarda <#id> çalışmadığı için yalnızca tam bağlantı yazılır
+        const ref = c.canLink
+          ? c.isExternalGuild
+            ? `**${c.name}** (${c.url})`
+            : `<#${c.id}> (${c.url})`
+          : `${c.name} [BAĞLANTI VERME]`;
         const feat = Array.isArray(c.features) && c.features.length > 0 ? ` Özellik: ${c.features.join(' ')}` : '';
         const vis = c.visibilityNote ? ` Durum: ${c.visibilityNote}` : '';
         const note = c.notes ? ` Not: ${c.notes}` : '';
@@ -829,10 +915,14 @@ class KnowledgeRegistry {
       const check = this.validateChannelLinkForViewer(ch.id, { viewerAccess, visibilityMap });
       if (!check.allowed) continue;
       const summary = isEn ? ch.summary?.en || ch.summary?.tr : ch.summary?.tr || ch.summary?.en;
+      const isExternalGuild =
+        String(this.getExpectedGuildIdForChannel(ch.id)) !== String(this.getGuildIdValue());
+      const chUrl = this.getChannelUrl(ch.id);
       const item = {
         id: ch.id,
         name: check.name,
-        mention: `<#${ch.id}>`,
+        url: chUrl,
+        mention: isExternalGuild ? `**${check.name}** (<${chUrl}>)` : `<#${ch.id}>`,
         summary,
         audience: ch.audience,
       };

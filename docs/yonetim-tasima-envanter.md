@@ -99,3 +99,12 @@
 - `src/events/channelDelete.js` yalnızca `privateRoomManager.handleChannelDelete(channel)` çağırır; bu işlev de yalnızca `this.db.isPrivateRoomChannel(channelId)` doğruysa çalışır. Eski 5 yetkili kanalından biri silinse bile hiçbir panel yeniden kurma, kanal oluşturma veya uyarı tetiklenmez.
 - `index.js`, `config.js`, `config/` ve `src/` taramasında 5 eski kanal kimliğinin yalnızca `config.js` içindeki `LEGACY_STAFF_CHANNELS` tanımında kaldığı doğrulandı (sıfır başka eşleşme).
 - Eski kanal veya mesaj silinmiş olsa dahi `warningManager.js`, `moderationManager.js`, `auditLogger.js`, `siteApplicationService.js`, `shopier/notifier.js` ve `managementMigration.js` sessizce hata yakalayıp çökmeden çalışmaya devam eder.
+
+
+## Adım 7 — Bilgi Tabanı, Kayıt Defteri, Çıktı Temizleme ve Dokümantasyon
+
+- `knowledge/registry/channels.json`: 4 taşınmış kanal yeni yönetim sunucusu kimlikleri + `guildId: "1581738878061256948"` ile güncellendi, 5. taşınan kanal (`1581743616634654801`, `Genel — Mağaza Bildirimleri`) eklendi; **Yetkili Kuralları** (`1563924740710727882`) değiştirilmedi.
+- `knowledge/manual/{staff,management}.{tr,en}.md`: Eski `<#...>` ve eski kimlikler kaldırıldı, `https://discord.com/channels/{{MGMT_GUILD}}/<id>` tam bağlantıları ve yönetim sunucusu açıklaması yazıldı.
+- `src/ai/knowledgeBase.js`, `src/ai/registry.js`, `src/ai/security.js`, `src/ai/aiManager.js`, `scripts/scan-knowledge.js`: `{{MGMT_GUILD}}` yer tutucusu, çift sunuculu `validateWithGuild`/`resolveMemberChannelVisibility`, yönetim kanalları için `<#id>` yerine tam bağlantı zorunluluğu ve `scan-knowledge.js` çift sunucu desteği eklendi.
+- `README.md`, `.env.example`, `tests/aiKnowledgeAndVisibility.test.js` güncellendi; `npm run ai:knowledge` ve `node scripts/scan-knowledge.js` 25/25 temiz geçti.
+- Yerel web sitesi deposu (`..\piyade.team.site`) tarandı: üretim kodunda eski Discord kanal kimliği veya taşınan Discord kanal bağlantısı bulunmadığı için site reposunda değişiklik gerekmedi.

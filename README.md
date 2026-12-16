@@ -4,6 +4,28 @@ Bu bot, **Piyade** oyuncu topluluğu için geliştirilmiş; **Roblox**, **CS2**,
 
 ---
 
+## 🏛️ Yönetim Sunucusu Mimarisi (`MANAGEMENT_GUILD_ID`)
+
+Bot aynı anda **Ana Sunucu** (`1559313292651008040`) ve **Yönetim Sunucusu** (`1581738878061256948`) üzerinde tam yetkili olarak çalışır. Üyelerle ilgili tüm herkese açık kanallar, kayıt kanalı ve özel thread'ler ana sunucuda kalırken; 5 iç yetkili/yönetim/bildirim kanalı `config.STAFF_CHANNELS` üzerinden yönetim sunucusunda toplanmıştır:
+
+| Görev (`config.STAFF_CHANNELS`) | Yönetim Sunucusu Kanalı | Eski Ana Sunucu Kanalı (`LEGACY_STAFF_CHANNELS`) |
+| :--- | :--- | :--- |
+| `REGISTRATION_APPLICATIONS` | `1581741748294779021` (**Kayıt Onay**) | `1559621928187199488` *(Kayıt Başvuru)* |
+| `WARNING_PANEL` | `1581742664708137161` (**Uyarı Panel**) | `1563923294602666125` *(Uyarı Panel)* |
+| `BANNED_WORDS_LOG` | `1581742056806547628` (**Yasaklı kelime**) | `1563911595590156361` *(Uygunsuz Kelime)* |
+| `AUDIT_LOG` | `1582445776217448499` (**Denetim logları**) | `1570045724580913152` *(Denetim Logu)* |
+| `STORE_NOTIFICATIONS` | `1581743616634654801` (**Genel — Mağaza Bildirimleri**) | `1581069366231834744` *(Mağaza Bildirimi)* |
+
+### Çift Sunucu Güvenlik Kuralları (K1–K5)
+* **K1 — Ana Sunucu İşlemleri:** Yönetim sunucusundan basılan tüm onay/red, uyarı, `/kayıt-düzenle`, `/dil-sifirla`, `/ses-aktarma` ve `/veri-sifirla` işlemleri daima ana sunucu nesnesi (`getMainGuild`) üzerinden yürütülür; üye ana sunucuda yoksa işlem reddedilir.
+* **K2 — Ana Sunucu Yetki Doğrulaması:** Buton/modal ve yetkili komutlarının yetki kontrolleri tıklayan kişinin **ana sunucudaki** rolleri üzerinden (`userHasAnyMainRole` / `getMainMember`) yapılır; yönetim sunucusundaki roller veya yöneticilik tek başına sayılmaz.
+* **K3 — Cross-Guild Biçimlendirme:** Yönetim sunucusuna atılan kart ve loglarda ana sunucuya ait `<#kanal>` veya `<@&rol>` etiketleri bozuk görüneceği için bunların yerine tam kanal URL'si (`channelUrl`/`messageUrl`), düz rol adı ve üye için `<@id> (Görünen Ad (@kullanıcıadı) • ID)` yazılır. Uyarı Paneli'nde `UserSelectMenu` yerine **🔍 Üye Bul** butonu kullanılır.
+* **K4 — Tek Merkez:** Tüm yetkili kanalları `config.STAFF_CHANNELS` ve `src/utils/staffChannels.js` üzerinden okunur.
+* **K5 — Eski Kanal Güvenliği:** Eski 5 kanal silinse bile bot çökmez, kanalı yeniden açmaz ve ilk açılışta bekleyen (`pending`) Discord/Site kayıt kartlarını yedeğini (`.bak-yonetim-tasima`) alarak idempotent şekilde yeni kanala taşır.
+* **Not:** **Yetkili Kuralları** (`1563924740710727882`) ana sunucuda kalmaya devam eder. Mağaza/uyarı pingleri `config.MANAGEMENT_PING` (`STORE_MODE`, `STORE_ROLE_IDS`, `ALERT_ROLE_IDS`) üzerinden yönetilir.
+
+---
+
 ## 🚀 Başlıca Özellikler
 
 ### 1. 🎮 Oyun Bazlı Çoklu Kayıt Sistemi (TR / EN)
@@ -29,7 +51,7 @@ Bu bot, **Piyade** oyuncu topluluğu için geliştirilmiş; **Roblox**, **CS2**,
   - `/kayıt-düzenle` (İngilizce istemcide `/edit-registration`, yalnızca **Developer** rolü): Seçilen kayıtlı üyenin mevcut kayıt anketini (Ad/Takma ad + oyun kullanıcı adları) **ön dolu** olarak açar ve kaydedilen değişikliklere göre veritabanını, sunucu takma adını ve kayıt oyun rollerini günceller.
     - *5 Alan Sınırı:* Discord modal penceresi en fazla **5 alan** desteklediğinden (1 Ad/Takma ad + en fazla 4 oyun) **cinsiyet bu komutta düzenlenmez**.
     - *Oyun Alanını Boşaltmanın Etkisi:* Bir oyunun alanı tamamen boş bırakılırsa o oyun üyenin kaydından kaldırılır ve ilgili kayıt oyun rolü geri alınır (en az 1 oyun dolu kalmalıdır; Roblox boşaltılırsa `robloxId` / `robloxProfileUrl` / `robloxUsername` temizlenir ve takma ad `<Ad>` biçimine döner; oyun aktiflik rollerine dokunulmaz).
-    - *Bildirimler ve Denetim Logu:* Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (herkese açık, etiketsiz) gider; tüm detaylı değişiklikler (eski → yeni değerler, Roblox doğrulaması, rol değişiklikleri ve kısmi uyarılar) **`1570045724580913152`** (`CHANNELS.REGISTRATION_EDIT_LOG`) denetim kanalına etiketsiz mor embed olarak düşer. Hedef üyeye DM atılmaz; veritabanında düzenleme geçmişi saklanmaz (yalnızca `lastEditedAt` ve `lastEditedBy`).
+    - *Bildirimler ve Denetim Logu:* Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (herkese açık, etiketsiz) gider; tüm detaylı değişiklikler (eski → yeni değerler, Roblox doğrulaması, rol değişiklikleri ve kısmi uyarılar) yönetim sunucusundaki **`1582445776217448499`** (`STAFF_CHANNELS.AUDIT_LOG`) denetim kanalına etiketsiz mor embed olarak düşer. Hedef üyeye DM atılmaz; veritabanında düzenleme geçmişi saklanmaz (yalnızca `lastEditedAt` ve `lastEditedBy`).
   - `/kayit-sifirla`: Belirtilen üyenin kaydını ve tüm rollerini sıfırlar, Kayıtsız rolü verir.
 
 ---
@@ -231,7 +253,7 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
 | `/kayit-bilgi` | Kayıt Yetkilisi & Yönetim | Üyenin kayıt, oyun, Roblox ve (varsa) son düzenleme detaylarını sorgular. |
-| `/kayıt-düzenle` (`/edit-registration`) | Sadece Developer | Seçilen kayıtlı üyenin ad ve oyun bilgilerini ön dolu formla düzenler; takma ad ve oyun rollerini günceller, `1570045724580913152` kanalına detaylı log düşer. |
+| `/kayıt-düzenle` (`/edit-registration`) | Sadece Developer | Seçilen kayıtlı üyenin ad ve oyun bilgilerini ön dolu formla düzenler; takma ad ve oyun rollerini günceller, yönetim sunucusundaki `1582445776217448499` kanalına detaylı log düşer. |
 | `/kayit-sifirla` | Developer & Community Official | Belirtilen üyenin kaydını ve rollerini sıfırlar, Kayıtsız rolü verir. |
 | `/veri-sifirla` | Developer & Sunucu Sahibi | Güvenli yedek alarak Uyarılar, Kayıtlar veya Hepsi için verileri sıfırlar. |
 | `/uyari-panel` | Developer & Yönetim | Disiplin & Uyarı Verme Panelini kurar. |
@@ -263,7 +285,7 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
     - Başarıda `201 { applicationId, status: "pending", createdAt, expiresAt }` döner. Yetkili kanalına yazılamazsa `503 STAFF_CHANNEL_UNAVAILABLE` döner ve kayıt + yeni claim geri alınır.
   - **`GET /api/site-applications/:id`** & **`GET /api/site-applications?ids=a,b,c`** *(120/dk, toplu sorguda en çok 50 kimlik)*: Yalnızca `{ id, status, decidedAt, reason (yalnızca rejected; sanitize), expiresAt }` döndürür; yetkili Discord kimliği veya adı **asla** dönmez. Bilinmeyen kimlikte tekil uç `404 { error, code: "UNKNOWN_APPLICATION" }` verir.
   - **`POST /api/site-applications/:id/withdraw`** *(30/dk)*: `pending` durumundaki başvuruyu `withdrawn` yapar, yetkili kartını `↩️ Başvuru Geri Çekildi` durumuna günceller (butonları kaldırır) ve Roblox claim'ini bırakır. Zaten karara bağlanmışsa `409` döner.
-  - **Yetkili Kartı ve Durum Geçişleri (`1559621928187199488`):**
+  - **Yetkili Kartı ve Durum Geçişleri (Yönetim Sunucusu — `1581741748294779021`):**
     - Kart mavi tonlu (`#1D9BF0`) ve belirgin `"🌐 Bu kişi Google hesabıyla giriş yaptı; Discord hesabı YOK"` etiketiyle gönderilir; Discord rolü verilmez, DM atılmaz, thread açılmaz ve ping (`allowedMentions: { parse: [] }`) atılmaz.
     - **Kişisel veri azaltma:** Google e-postası, Google gerçek adı ve IP adresi karta konmaz ve veritabanında saklanmaz; konsola yalnızca kimliksiz sayaçlar yazılır.
     - **Durum geçişleri:** `pending` → `approved` (yeşil kart, butonlar kalkar, Roblox claim kalır) | `rejected` (kırmızı kart, `5-300` karakter zorunlu & temizlenmiş red sebebi, Roblox claim bırakılır) | `withdrawn` (geri çekildi, Roblox claim bırakılır) | `expired` (30 gün dolunca otomatik düşer, Roblox claim bırakılır). Başvuru bazlı bellek kilidi eş zamanlı çift kararı engeller; kart mesajı silinmişse karar uçları yeni kart atmadan kaydı günceller.
@@ -576,7 +598,7 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 
 ## 🛍️ Shopier Sipariş Bildirimi Sistemi (`config/integrations.config.js`, `src/integrations/shopier/`)
 
-Mağazaya (Shopier) yeni sipariş geldiği anda **`1581069366231834744`** kanalına **sarı (`#F1C40F`)** bildirim kartı gönderen ve 5 yetkili/yönetim rolünü (`1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353`) etiketleyen yüksek güvenilirlikli bildirim entegrasyonudur.
+Mağazaya (Shopier) yeni sipariş geldiği anda yönetim sunucusundaki **`1581743616634654801`** (**Genel**) kanalına **sarı (`#F1C40F`)** bildirim kartı gönderen (`MANAGEMENT_PING.STORE_MODE`: `'everyone'` veya yönetim rol listesi `'roles'`) yüksek güvenilirlikli bildirim entegrasyonudur. Buton yetkileri yine ana sunucudaki 5 rol + Developer üzerinden doğrulanır.
 
 ### 1. İki Katmanlı Mimari (Webhook + 30 sn Yoklama Yedeği)
 - **Katman 1 — Anlık Webhook (`POST /webhooks/shopier`):**
@@ -605,8 +627,8 @@ Mağazaya (Shopier) yeni sipariş geldiği anda **`1581069366231834744`** kanal�
    - *(İsteğe bağlı: özel alan adı kullanmak isterseniz tam adresi `SHOPIER_WEBHOOK_URL` değişkenine yazabilirsiniz. Genel alan adı yoksa bot çökmez; webhook devre dışı kalır ve 30 saniyelik yoklama yedeği tek başına çalışmaya devam eder.)*
 
 ### 3. Rol Etiketleme ve Kanal İzinleri
-- **Kanal (`1581069366231834744`) İzinleri:** Botun `Kanalı Görüntüle`, `Mesaj Gönder`, `Bağlantı Yerleştir (Embed Links)` ve `Harici Emoji Kullan (Use External Emojis)` izinleri açık olmalıdır.
-- **5 Rolün Etiketlenebilirliği:** `1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353` rollerinin gerçekten bildirim (ping) verebilmesi için ya her rol ayarında **"Bu rolden herkesin bahsetmesine izin ver"** seçeneği açık olmalı ya da botun bu kanalda **`@everyone`, `@here` ve tüm rollerden bahset (`MentionEveryone`)** izni bulunmalıdır. Eksik varsa açılışta uyarı loglanır ve `/entegrasyon shopier durum` ekranında `⚠️` ile gösterilir.
+- **Kanal (`1581743616634654801` — Yönetim Sunucusu) İzinleri:** Botun `Kanalı Görüntüle`, `Mesaj Gönder`, `Bağlantı Yerleştir (Embed Links)` ve `Harici Emoji Kullan (Use External Emojis)` izinleri açık olmalıdır.
+- **Yönetim Sunucusu Bildirimleri & Bot İzinleri:** `MANAGEMENT_PING.STORE_MODE` `'everyone'` iken bildirim atılabilmesi için botun yönetim sunucusundaki bu kanalda **`@everyone`, `@here` ve tüm rollerden bahset (`MentionEveryone`)** izni açık olmalıdır; `'roles'` kipinde `MANAGEMENT_PING.STORE_ROLE_IDS` içindeki roller etiketlenir. Eksik varsa açılışta uyarı loglanır ve `/entegrasyon shopier durum` ekranında `⚠️` ile gösterilir. Buton yetkilendirmesi ana sunucudaki 5 rol + Developer (`1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353`) üzerinden yapılır.
 - Kullanıcıdan gelen müşteri notu, ürün adı vb. alanlardaki tüm `@everyone`, `@here`, `<@...>`, `discord.gg`, URL ve markdown ifadeleri etkisizleştirilir (`allowedMentions` yalnızca bu 5 rolle sınırlıdır).
 
 ### 4. `/entegrasyon` (`/integrations`) Komutu Kullanımı (Sadece Developer)
@@ -688,13 +710,14 @@ Tanımlıysa hem video listesinde **birincil kaynak (`api`, `playlistItems` uç 
 | Değişken | Zorunlu mu? | Varsayılan | Açıklama |
 |---|---|---|---|
 | `DISCORD_TOKEN` / `TSB_TOKEN` | **Evet** | - | Discord Bot Tokeni |
-| `GUILD_ID` | Hayır | `1559313292651008040` | Sunucu ID'si |
+| `GUILD_ID` | Hayır | `1559313292651008040` | Ana Discord Sunucu ID'si |
+| `MANAGEMENT_GUILD_ID` | Hayır | `1581738878061256948` | Yönetim Sunucusu Discord ID'si (`config.STAFF_CHANNELS` barındırıcısı) |
 | `BRAND_NAME` | Hayır | `Piyade` | Topluluk marka adı |
 | `API_SECRET` | **Evet (API için)** | - | REST API Bearer gizli anahtarı |
 | `PORT` | Hayır | `3000` | Express REST API portu |
 | `DATA_DIR` | Hayır | `./data` | Kalıcı veritabanı klasörü |
 | `RAILWAY_VOLUME_MOUNT_PATH` / `ECONOMY_DATA_DIR` | Hayır | `${VOLUME}/economy` | Pi_COİN defter, yedek ve denetim kayıtları klasörü |
-| `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1570045724580913152` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı |
+| `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1582445776217448499` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı (yönetim sunucusu) |
 | `MARKET_NEWS_CHANNEL_ID` | Hayır | `1579253490583085076` | Kurgusal borsa haber ve küresel olay embed'lerinin gönderileceği Discord kanalı (boş bırakılırsa yalnız komut/API'de görünür) |
 | `ECONOMY_GAMES_REQUIRE_ROLE_ID` | Hayır | `null` | Doluysa şans oyunları yalnızca bu role sahip üyelere açılır |
 | `FEEDBACK_CHANNEL_ID` | Hayır | `1570061735665078392` | Web sitesi geri bildirim kanalı |

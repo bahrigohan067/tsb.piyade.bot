@@ -2363,10 +2363,12 @@ class AiManager {
       lang: userLang,
       siteBaseUrl: this.registry.getSiteBaseUrl(),
       guildId: this.registry.getGuildIdValue(),
+      managementGuildId: this.registry.getManagementGuildIdValue(),
     });
     const coreText = this.kb.getCoreContext(1400, {
       siteBaseUrl: this.registry.getSiteBaseUrl(),
       guildId: this.registry.getGuildIdValue(),
+      managementGuildId: this.registry.getManagementGuildIdValue(),
     });
 
     const renderedBasePrompt = this.systemPromptTemplate.replace(/\{\{CANARY_TOKEN\}\}/g, this.canaryToken);

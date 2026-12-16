@@ -169,6 +169,7 @@ function scanTextForSecrets(
     allowedChannelIds = null,
     forbiddenRoleIds = null,
     allowedGuildId = String(config.GUILD_ID || '1559313292651008040'),
+    allowedManagementGuildId = String(config.MANAGEMENT_GUILD_ID || '1581738878061256948'),
   } = {}
 ) {
   const findings = [];
@@ -229,8 +230,8 @@ function scanTextForSecrets(
         continue;
       }
 
-      // Sunucu kimliği (GUILD_ID) yalnızca Discord kanal URL'si veya registry JSON içinde izinli
-      if (idStr === allowedGuildId) {
+      // Sunucu kimliği (GUILD_ID veya MANAGEMENT_GUILD_ID) yalnızca Discord kanal URL'si veya registry JSON içinde izinli
+      if (idStr === allowedGuildId || idStr === allowedManagementGuildId) {
         const before = line.slice(Math.max(0, idMatch.index - 32), idMatch.index);
         const insideChannelUrl = /discord\.com\/channels\/$/i.test(before);
         if (insideChannelUrl || isRegistryJson) {
