@@ -45,6 +45,8 @@ const {
   escapeEmbedText,
   neutralizeMentions,
 } = require('../utils/inputSanitizer');
+const { channelUrl } = require('../utils/crossGuild');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 // Modal ve "Tekrar dene" önekleri / sınırları
 const MODAL_ID_PREFIX = 'ke_form:';
@@ -56,6 +58,8 @@ const MAX_EMBED_TOTAL_LEN = 6000;
 
 // Hata sonrası "Tekrar dene" için girilen modal verileri (anahtar: `${developerId}:${targetId}`)
 const editRetryDraftCache = new Map();
+const EDIT_LOG_WARN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMissingEditLogWarnAt = 0;
 
 /**
  * Kullanıcının YALNIZCA Developer rolüne (config.ROLES.DEVELOPER) sahip olup olmadığını doğrular.
@@ -590,7 +594,7 @@ function buildShortChannelEmbed({ targetPlainName, editorPlainName, lang = 'tr' 
 }
 
 /**
- * REGISTRATION_EDIT_LOG (1570045724580913152) kanalına gönderilecek DETAYLI mor denetim embed'ini üretir.
+ * Yönetim sunucusundaki AUDIT_LOG (Denetim logları) kanalına gönderilecek DETAYLI mor denetim embed'ini üretir.
  * - Asla kullanıcı/rol ping'i (<@...>, <@&...>) içermez.
  * - Tüm alanlar <= 1024 ve toplam karakter <= 6000 sınırında tutulur.
  */
@@ -600,6 +604,7 @@ function buildDetailedAuditLogEmbed({
   targetPlainName,
   targetId,
   channelId,
+  guildId = config.GUILD_ID,
   diff,
   nicknameResult,
   resolvedRobloxUser,
@@ -672,7 +677,8 @@ function buildDetailedAuditLogEmbed({
       },
       {
         name: '📍 Komut Kanalı',
-        value: channelId ? `<#${String(channelId)}>` : '`Bilinmiyor`',
+        // K3: Ana sunucu kanalı yönetim sunucusunda tıklanabilmesi için tam URL olarak yazılır
+        value: channelId ? channelUrl(guildId || config.GUILD_ID, channelId) : '`Bilinmiyor`',
         inline: true,
       },
       {
@@ -732,14 +738,14 @@ function buildDetailedAuditLogEmbed({
 }
 
 /**
- * Açılışta kayıt düzenleme denetim log kanalının (config.CHANNELS.REGISTRATION_EDIT_LOG)
+ * Açılışta kayıt düzenleme denetim log kanalının (STAFF_CHANNELS.AUDIT_LOG)
  * varlığını ve botun Mesaj Gönder + Embed Bağlantıları izinlerini doğrular.
  * Sorun varsa tek satır uyarı loglar; botu asla çökertmez.
  */
 async function checkRegistrationEditLogChannelOnStartup(guild) {
-  const channelId = config.CHANNELS?.REGISTRATION_EDIT_LOG;
+  const channelId = config.STAFF_CHANNELS?.AUDIT_LOG;
   if (!channelId) {
-    console.warn('[KAYIT DÜZENLE LOG UYARI] config.CHANNELS.REGISTRATION_EDIT_LOG tanımlı değil.');
+    console.warn('[KAYIT DÜZENLE LOG UYARI] config.STAFF_CHANNELS.AUDIT_LOG tanımlı değil.');
     return { ok: false, reason: 'MISSING_CHANNEL_ID' };
   }
 
@@ -749,19 +755,18 @@ async function checkRegistrationEditLogChannelOnStartup(guild) {
   }
 
   try {
-    const channel =
-      guild.channels?.cache?.get?.(channelId) ||
-      (await guild.channels?.fetch?.(channelId).catch(() => null));
+    const channel = await resolveAuditLogChannel(guild.client, guild, { warnIfMissing: false });
 
     if (!channel || (typeof channel.isTextBased === 'function' && !channel.isTextBased())) {
-      console.warn(`[KAYIT DÜZENLE LOG UYARI] Kayıt düzenleme log kanalı (${channelId}) sunucuda bulunamadı veya metin kanalı değil.`);
+      console.warn(`[KAYIT DÜZENLE LOG UYARI] Kayıt düzenleme log kanalı (${channelId}) bulunamadı veya metin kanalı değil.`);
       return { ok: false, reason: 'CHANNEL_NOT_FOUND' };
     }
 
+    const permGuild = channel.guild || guild;
     const me =
-      guild.members?.me ||
-      (typeof guild.members?.fetchMe === 'function'
-        ? await guild.members.fetchMe().catch(() => null)
+      permGuild.members?.me ||
+      (typeof permGuild.members?.fetchMe === 'function'
+        ? await permGuild.members.fetchMe().catch(() => null)
         : null);
 
     if (me && typeof channel.permissionsFor === 'function') {
@@ -1301,15 +1306,16 @@ async function handleEditModalSubmit(interaction) {
       neutralizeMentions(sanitizeTextInput(cleanDisplayName)) ||
       getPlainActorName(targetMember, targetMember.user);
 
-    // 7. Detaylı denetim log embed'ini REGISTRATION_EDIT_LOG (1570045724580913152) kanalına gönder
+    // 7. Detaylı denetim log embed'ini yönetim sunucusundaki AUDIT_LOG kanalına gönder
     let logFailed = false;
-    const logChannelId = config.CHANNELS?.REGISTRATION_EDIT_LOG;
+    const logChannelId = config.STAFF_CHANNELS?.AUDIT_LOG;
     const auditEmbed = buildDetailedAuditLogEmbed({
       editorPlainName,
       editorId: interaction.user.id,
       targetPlainName,
       targetId,
       channelId: interaction.channelId,
+      guildId: interaction.guildId || config.GUILD_ID,
       diff,
       nicknameResult,
       resolvedRobloxUser,
@@ -1319,19 +1325,20 @@ async function handleEditModalSubmit(interaction) {
     });
 
     try {
-      const logChannel =
-        (logChannelId && interaction.guild.channels?.cache?.get?.(logChannelId)) ||
-        (logChannelId
-          ? await interaction.guild.channels?.fetch?.(logChannelId).catch(() => null)
-          : null);
+      const logChannel = await resolveAuditLogChannel(interaction.client, interaction.guild, { warnIfMissing: false });
 
       if (!logChannel || (typeof logChannel.isTextBased === 'function' && !logChannel.isTextBased()) || typeof logChannel.send !== 'function') {
         logFailed = true;
-        console.warn(`[KAYIT DÜZENLE LOG UYARI] Log kanalı (${logChannelId}) bulunamadı veya metin kanalı değil.`);
+        if (Date.now() - lastMissingEditLogWarnAt >= EDIT_LOG_WARN_INTERVAL_MS) {
+          lastMissingEditLogWarnAt = Date.now();
+          console.warn(`[KAYIT DÜZENLE LOG UYARI] Yönetim denetim kanalı (${logChannelId}) bulunamadı veya erişilemiyor.`);
+        }
       } else {
+        const alertMentions = resolveManagementAlertMentions(config);
         await logChannel.send({
+          content: alertMentions.prefix ? alertMentions.prefix.trim() : undefined,
           embeds: [auditEmbed],
-          allowedMentions: { parse: [] },
+          allowedMentions: alertMentions.allowedMentions,
         });
       }
     } catch (logErr) {

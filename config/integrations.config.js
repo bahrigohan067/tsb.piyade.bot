@@ -95,9 +95,12 @@ function resolveShopierEnv(envObj = process.env, cfg = null) {
 
 const DEFAULT_ALERT_CHANNEL_ID =
   cleanEnvValue(process.env.SHOPIER_ALERT_CHANNEL_ID) ||
-  rootConfig.CHANNELS?.WEB_AUDIT_LOG ||
-  rootConfig.CHANNELS?.REGISTRATION_EDIT_LOG ||
-  '1581069366231834744';
+  rootConfig.STAFF_CHANNELS?.AUDIT_LOG ||
+  '';
+
+const DEFAULT_ALERT_PING_ROLE_IDS = Array.isArray(rootConfig.MANAGEMENT_PING?.ALERT_ROLE_IDS)
+  ? rootConfig.MANAGEMENT_PING.ALERT_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
+  : [];
 
 const SHOPIER = {
   // SHOPIER_TOKEN tanımlıysa otomatik aktif olur (SHOPIER_ENABLED=false ile kapatılabilir)
@@ -155,9 +158,10 @@ const SHOPIER = {
   PING_ON_UNPAID: true,    // Ödeme bekleyen sipariş de ping atar; başarısız/iptal ise ping YOK
   REFUND_PING: true,       // İade talebinde aynı 5 rol etiketlenir
 
-  // Sağlık izleme (watchdog) ve hata uyarı kanalı (mevcut denetim logu kanalı, yoksa sipariş kanalı)
+  // Sağlık izleme (watchdog) ve hata uyarı kanalı (yönetim sunucusu AUDIT_LOG)
   ALERT_CHANNEL_ID: DEFAULT_ALERT_CHANNEL_ID,
-  ALERT_PING_ROLE_ID: rootConfig.ROLES?.DEVELOPER || '1561777507223601353',
+  ALERT_PING_ROLE_IDS: DEFAULT_ALERT_PING_ROLE_IDS,
+  ALERT_PING_ROLE_ID: DEFAULT_ALERT_PING_ROLE_IDS[0] || null,
   WATCHDOG: {
     NO_POLL_ALERT_MIN: 5,  // 5 dk başarılı yoklama yoksa uyarı gönder
     ALERT_COOLDOWN_MIN: 30, // Aynı uyarı en çok 30 dk'da bir gider
@@ -214,7 +218,8 @@ const YOUTUBE = {
   SEND_BACKOFF_MS: [2000, 5000, 15000, 60000, 180000],
   FAIL_ALERT_AFTER_MIN: 180,  // 3 saat (180 dk) kesintisiz hata sonrası tek uyarı
   FAIL_ALERT_COOLDOWN_MIN: 720, // En çok 12 saatte bir uyarı
-  ALERT_CHANNEL_ID: cleanEnvValue(process.env.SHOPIER_ALERT_CHANNEL_ID) || rootConfig.CHANNELS?.WEB_AUDIT_LOG || '1570045724580913152',
+  ALERT_CHANNEL_ID: cleanEnvValue(process.env.SHOPIER_ALERT_CHANNEL_ID) || rootConfig.STAFF_CHANNELS?.AUDIT_LOG || '',
+  ALERT_PING_ROLE_IDS: DEFAULT_ALERT_PING_ROLE_IDS,
 };
 
 module.exports = {

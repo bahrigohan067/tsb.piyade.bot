@@ -344,7 +344,7 @@ function createMockGuildEnv({
   if (reportChannelId) channelsCache.set(reportChannel.id, reportChannel);
 
   const auditChannel = {
-    id: config.CHANNELS.WEB_AUDIT_LOG,
+    id: config.STAFF_CHANNELS.AUDIT_LOG,
     name: 'web-audit',
     send: async (payload) => {
       apiLog.auditMessages.push(payload);

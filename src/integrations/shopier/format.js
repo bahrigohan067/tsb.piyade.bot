@@ -588,7 +588,13 @@ function buildWatchdogAlertPayload({ reason = 'Bilinmeyen hata', isRecovered = f
     };
   }
 
-  const pingRoleId = config.ALERT_PING_ROLE_ID ? String(config.ALERT_PING_ROLE_ID) : null;
+  const pingRoles =
+    Array.isArray(config?.ALERT_PING_ROLE_IDS) && config.ALERT_PING_ROLE_IDS.length > 0
+      ? config.ALERT_PING_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
+      : config?.ALERT_PING_ROLE_ID
+        ? [String(config.ALERT_PING_ROLE_ID).trim()].filter(Boolean)
+        : [];
+  const pingPrefix = pingRoles.length > 0 ? `${pingRoles.map((r) => `<@&${r}>`).join(' ')} ` : '';
   const safeReason = sanitizeShortCode(reason, 80);
   const embed = new EmbedBuilder()
     .setColor(config.REFUND_COLOR)
@@ -600,9 +606,9 @@ function buildWatchdogAlertPayload({ reason = 'Bilinmeyen hata', isRecovered = f
     .setTimestamp();
 
   return {
-    content: `${pingRoleId ? `<@&${pingRoleId}> ` : ''}⚠️ Shopier bağlantısı bozuk: \`${safeReason}\`. Siparişler bildirilemiyor olabilir. SHOPIER_TOKEN'ı kontrol edin.`,
+    content: `${pingPrefix}⚠️ Shopier bağlantısı bozuk: \`${safeReason}\`. Siparişler bildirilemiyor olabilir. SHOPIER_TOKEN'ı kontrol edin.`,
     embeds: [embed],
-    allowedMentions: pingRoleId ? { roles: [pingRoleId], users: [], parse: [] } : { roles: [], users: [], parse: [] },
+    allowedMentions: { roles: pingRoles, users: [], parse: [] },
   };
 }
 
@@ -613,11 +619,17 @@ function buildPermanentSendErrorPayload({ orderId, total, currency, errorCode, c
   const safeId = sanitizeShortCode(orderId, 40);
   const safeCode = sanitizeShortCode(errorCode || 'DISCORD_ERROR', 40);
   const totalStr = total !== null && total !== undefined ? formatShopierMoney(total, currency || 'TRY') : '-';
-  const pingRoleId = config.ALERT_PING_ROLE_ID ? String(config.ALERT_PING_ROLE_ID) : null;
+  const pingRoles =
+    Array.isArray(config?.ALERT_PING_ROLE_IDS) && config.ALERT_PING_ROLE_IDS.length > 0
+      ? config.ALERT_PING_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
+      : config?.ALERT_PING_ROLE_ID
+        ? [String(config.ALERT_PING_ROLE_ID).trim()].filter(Boolean)
+        : [];
+  const pingPrefix = pingRoles.length > 0 ? `${pingRoles.map((r) => `<@&${r}>`).join(' ')} ` : '';
 
   return {
-    content: `${pingRoleId ? `<@&${pingRoleId}> ` : ''}⚠️ Sipariş bildirimi gönderilemedi (\`${safeCode}\`) • Sipariş: \`#${safeId}\` • Tutar: **${totalStr}** *(Kuyruk 24 saat boyunca yeniden deneyecek.)*`,
-    allowedMentions: pingRoleId ? { roles: [pingRoleId], users: [], parse: [] } : { roles: [], users: [], parse: [] },
+    content: `${pingPrefix}⚠️ Sipariş bildirimi gönderilemedi (\`${safeCode}\`) • Sipariş: \`#${safeId}\` • Tutar: **${totalStr}** *(Kuyruk 24 saat boyunca yeniden deneyecek.)*`,
+    allowedMentions: { roles: pingRoles, users: [], parse: [] },
   };
 }
 

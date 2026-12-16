@@ -9,8 +9,10 @@
  */
 
 const { PermissionFlagsBits } = require('discord.js');
+const rootConfig = require('../../../config');
 const defaultDb = require('../../utils/database');
 const { YOUTUBE: defaultConfig } = require('../../../config/integrations.config');
+const { getStaffChannel } = require('../../utils/staffChannels');
 const { classifyDiscordError } = require('../shopier/notifier');
 const rss = require('./rss');
 const { fetchLatestVideos } = require('../youtubeSource');
@@ -168,8 +170,17 @@ class YoutubeIntegrationService {
   }
 
   async _resolveChannel(guild, channelId) {
-    if (!guild || !channelId) return null;
+    if (!channelId) return null;
     const id = String(channelId);
+    const clientObj = guild?.client || this._guild?.client || null;
+    if (clientObj?.channels) {
+      let ch = clientObj.channels.cache?.get?.(id) || null;
+      if (!ch && typeof clientObj.channels.fetch === 'function') {
+        ch = await clientObj.channels.fetch(id).catch(() => null);
+      }
+      if (ch && typeof ch.send === 'function') return ch;
+    }
+    if (!guild) return null;
     let ch = guild.channels?.cache?.get?.(id) || null;
     if (!ch && typeof guild.channels?.fetch === 'function') ch = await guild.channels.fetch(id).catch(() => null);
     return ch && typeof ch.send === 'function' ? ch : null;
@@ -371,8 +382,25 @@ class YoutubeIntegrationService {
 
   async _alert(text) {
     this.logger.warn?.(`[YOUTUBE UYARI] ${text.replace(/[`*]/g, '')}`);
-    const ch = await this._resolveChannel(this._guild, this.config.ALERT_CHANNEL_ID);
-    if (ch) await ch.send({ content: text.slice(0, 1900), allowedMentions: { parse: [] } }).catch(() => {});
+    const alertId = this.config.ALERT_CHANNEL_ID;
+    const clientObj = this._guild?.client || null;
+    let ch = null;
+    if (clientObj && alertId && String(alertId) === String(rootConfig.STAFF_CHANNELS?.AUDIT_LOG || '')) {
+      ch = await getStaffChannel(clientObj, rootConfig, 'AUDIT_LOG');
+    }
+    if (!ch) {
+      ch = await this._resolveChannel(this._guild, alertId);
+    }
+    if (!ch) return;
+
+    const pingRoles = Array.isArray(this.config.ALERT_PING_ROLE_IDS)
+      ? this.config.ALERT_PING_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
+      : Array.isArray(rootConfig.MANAGEMENT_PING?.ALERT_ROLE_IDS)
+        ? rootConfig.MANAGEMENT_PING.ALERT_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
+        : [];
+    const pingPrefix = pingRoles.length > 0 ? `${pingRoles.map((r) => `<@&${r}>`).join(' ')} ` : '';
+    const content = `${pingPrefix}${text}`.slice(0, 1900);
+    await ch.send({ content, allowedMentions: { parse: [], roles: pingRoles } }).catch(() => {});
   }
 
   // ---- Gönderim kuyruğu ----

@@ -304,7 +304,7 @@ function createMockEnv({ slowThreadCreateMs = 0, slowChannelFetchMs = 0, clock =
   channelsCache.set(entryChannel.id, entryChannel);
 
   const auditChannel = {
-    id: config.CHANNELS.WEB_AUDIT_LOG,
+    id: config.STAFF_CHANNELS.AUDIT_LOG,
     name: 'web-audit',
     send: async (payload) => {
       auditMessages.push(payload);

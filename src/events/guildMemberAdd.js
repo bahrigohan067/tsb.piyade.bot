@@ -1,5 +1,6 @@
 const { Events } = require('discord.js');
 const config = require('../../config');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 const ROLE_ALERT_INTERVAL_MS = 60 * 60 * 1000; // Saatte en çok 1 kez log/uyarı
 const lastAlertAt = new Map();
@@ -27,14 +28,18 @@ function resolveRoleByIdOrName(guild, id, name) {
 }
 
 /**
- * Rol bulunamadığında config'teki denetim/yetkili log kanalına etiketsiz kısa uyarı gönderir.
+ * Rol bulunamadığında yönetim sunucusundaki AUDIT_LOG kanalına uyarı gönderir.
  */
 async function sendMissingRoleChannelNotice(guild, text) {
-  const chId = config.CHANNELS?.WEB_AUDIT_LOG || config.CHANNELS?.REGISTRATION_EDIT_LOG || null;
-  if (!guild || !chId) return;
-  const ch = guild.channels?.cache?.get?.(String(chId)) || null;
+  const ch = await resolveAuditLogChannel(guild?.client, guild, { warnIfMissing: false });
   if (!ch || typeof ch.send !== 'function') return;
-  await ch.send({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+  const alertMentions = resolveManagementAlertMentions(config);
+  await ch
+    .send({
+      content: `${alertMentions.prefix}${text}`,
+      allowedMentions: alertMentions.allowedMentions,
+    })
+    .catch(() => {});
 }
 
 module.exports = {

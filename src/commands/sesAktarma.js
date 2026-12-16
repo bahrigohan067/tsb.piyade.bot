@@ -18,6 +18,8 @@ const activityConfig = require('../../activity.config');
 const activityTracker = require('../utils/activityTracker');
 const { resolveLang } = require('../utils/i18n');
 const { neutralizeMentions, sanitizeTextInput } = require('../utils/inputSanitizer');
+const { channelUrl } = require('../utils/crossGuild');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
  * Kullanıcının YALNIZCA Developer rolüne (config.ROLES.DEVELOPER) sahip olup olmadığını doğrular.
@@ -177,6 +179,24 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
 
   const actorPlainName = getPlainActorName(interaction.member, interaction.user, interaction.user.id);
   const unixSec = Math.floor((result.state?.updatedAt || Date.now()) / 1000);
+
+  // Yönetim denetim kanalına ses-aktarma değişiklik kaydı (bulunamazsa ana akışı durdurmaz)
+  const auditChannel = await resolveAuditLogChannel(interaction.client, interaction.guild, { warnIfMissing: false });
+  if (auditChannel && typeof auditChannel.send === 'function') {
+    const uname = interaction.user.username || interaction.user.tag || interaction.user.id;
+    const chLink = interaction.channelId
+      ? channelUrl(interaction.guildId || config.GUILD_ID, interaction.channelId)
+      : '`Bilinmiyor`';
+    const alertMentions = resolveManagementAlertMentions(config);
+    await auditChannel
+      .send({
+        content:
+          `${alertMentions.prefix}🔊 **Ses Aktarma Durumu Değiştirildi (\`/ses-aktarma\`):** ` +
+          `${targetEnabled ? '✅ Açıldı' : '⏸️ Kapatıldı'} • **Yetkili:** <@${interaction.user.id}> (${actorPlainName} (@${uname}) • ${interaction.user.id}) • **Kanal:** ${chLink}`,
+        allowedMentions: alertMentions.allowedMentions,
+      })
+      .catch(() => {});
+  }
   const newStatusLabel = targetEnabled
     ? isEn
       ? '✅ On'

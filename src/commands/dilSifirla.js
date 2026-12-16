@@ -2,6 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('disc
 const config = require('../../config');
 const database = require('../utils/database');
 const { findEnglishRoleInGuild } = require('../utils/i18n');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
  * Yalnızca Developer ve Yönetmenlik (WARNING_AUTHORITIES) veya Yönetici yetkisini kontrol eder.
@@ -43,6 +44,7 @@ module.exports = {
 
     // 2. En iyi çabayla English rolünü kaldır
     let roleStatus = 'Üyede English rolü bulunmuyordu';
+    let auditRoleStatus = 'Üyede English rolü bulunmuyordu';
     const guild = interaction.guild;
     if (guild && targetUser.id) {
       const targetMember = await guild.members?.fetch?.(targetUser.id).catch(() => null);
@@ -54,8 +56,10 @@ module.exports = {
             `Dil tercihi sıfırlandı (/dil-sifirla - Yetkili: ${interaction.user.tag})`
           );
           roleStatus = `<@&${enRole.id}> rolü kaldırıldı`;
+          auditRoleStatus = `**${enRole.name || 'English'}** rolü kaldırıldı`;
         } catch (err) {
           roleStatus = `<@&${enRole.id}> rolü yetki nedeniyle kaldırılamadı (${err.message})`;
+          auditRoleStatus = `**${enRole.name || 'English'}** rolü yetki nedeniyle kaldırılamadı (${err.message})`;
         }
       }
     }
@@ -64,32 +68,41 @@ module.exports = {
       ? `\`${prevInfo.lang}\` (kaynak: \`${prevInfo.source}\`)`
       : '*Kayıtlı tercih yoktu*';
 
-    // 3. Denetim logu (mevcut yetkili log kanalına)
-    const logChannelId = config.CHANNELS.WEB_AUDIT_LOG || config.CHANNELS.WARNING_LOG;
-    if (guild && logChannelId) {
-      const logChannel =
-        guild.channels?.cache?.get?.(logChannelId) ||
-        (await guild.channels?.fetch?.(logChannelId).catch(() => null));
-      if (logChannel && typeof logChannel.send === 'function') {
-        const auditEmbed = new EmbedBuilder()
-          .setTitle('🌐 Dil Tercihi Sıfırlandı (/dil-sifirla)')
-          .setColor(config.COLORS.PRIMARY)
-          .addFields(
-            { name: '👮 Yetkili', value: `<@${interaction.user.id}> (\`${interaction.user.id}\`)`, inline: true },
-            { name: '👤 Hedef Kullanıcı', value: `<@${targetUser.id}> (\`${targetUser.id}\`)`, inline: true },
-            { name: '📄 Önceki Kayıt', value: prevText, inline: true },
-            { name: '🎭 Rol Durumu', value: roleStatus, inline: false }
-          )
-          .setFooter({ text: `${config.BRAND_NAME} • Dil Yönetimi` })
-          .setTimestamp();
+    // 3. Denetim logu (yönetim sunucusundaki AUDIT_LOG kanalına)
+    const logChannel = await resolveAuditLogChannel(interaction.client, guild);
+    if (logChannel && typeof logChannel.send === 'function') {
+      const actorDisp = interaction.member?.displayName || interaction.user.globalName || interaction.user.username || interaction.user.id;
+      const actorUname = interaction.user.username || interaction.user.tag || interaction.user.id;
+      const targetUname = targetUser.username || targetUser.tag || targetUser.id;
+      const targetDisp = targetUser.globalName || targetUname;
+      const auditEmbed = new EmbedBuilder()
+        .setTitle('🌐 Dil Tercihi Sıfırlandı (/dil-sifirla)')
+        .setColor(config.COLORS.PRIMARY)
+        .addFields(
+          {
+            name: '👮 Yetkili',
+            value: `<@${interaction.user.id}> (${actorDisp} (@${actorUname}) • ${interaction.user.id})`,
+            inline: true,
+          },
+          {
+            name: '👤 Hedef Kullanıcı',
+            value: `<@${targetUser.id}> (${targetDisp} (@${targetUname}) • ${targetUser.id})`,
+            inline: true,
+          },
+          { name: '📄 Önceki Kayıt', value: prevText, inline: true },
+          { name: '🎭 Rol Durumu', value: auditRoleStatus, inline: false }
+        )
+        .setFooter({ text: `${config.BRAND_NAME} • Dil Yönetimi` })
+        .setTimestamp();
 
-        await logChannel
-          .send({
-            embeds: [auditEmbed],
-            allowedMentions: { parse: [] },
-          })
-          .catch(() => {});
-      }
+      const alertMentions = resolveManagementAlertMentions(config);
+      await logChannel
+        .send({
+          content: alertMentions.prefix ? alertMentions.prefix.trim() : undefined,
+          embeds: [auditEmbed],
+          allowedMentions: alertMentions.allowedMentions,
+        })
+        .catch(() => {});
     }
 
     return interaction.reply({

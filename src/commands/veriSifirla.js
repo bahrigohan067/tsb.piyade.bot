@@ -12,6 +12,7 @@ const {
 
 const config = require('../../config');
 const database = require('../utils/database');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 let isResetInProgress = false;
 
@@ -341,11 +342,13 @@ module.exports = {
 
     await modalSubmit.editReply({ embeds: [successEmbed] });
 
-    // 8. Uyarı Log Kanalına Bilgi Gönder
-    if (interaction.guild && config.CHANNELS.WARNING_LOG) {
+    // 8. Yönetim sunucusundaki AUDIT_LOG kanalına güvenlik bildirimi gönder
+    if (interaction.guild) {
       try {
-        const logChannel = interaction.guild.channels.cache.get(config.CHANNELS.WARNING_LOG);
-        if (logChannel) {
+        const logChannel = await resolveAuditLogChannel(interaction.client, interaction.guild);
+        if (logChannel && typeof logChannel.send === 'function') {
+          const disp = interaction.member?.displayName || interaction.user.globalName || interaction.user.username || interaction.user.id;
+          const uname = interaction.user.username || interaction.user.tag || interaction.user.id;
           const auditEmbed = new EmbedBuilder()
             .setTitle(`🚨 [GÜVENLİK BİLDİRİMİ] Sunucu Veri Sıfırlama Gerçekleştirildi`)
             .setColor(config.COLORS.DANGER || 0xED4245)
@@ -353,7 +356,11 @@ module.exports = {
               `Developer yetkisine sahip bir kullanıcı tarafından sunucu veritabanı sıfırlama işlemi yürütüldü.`
             )
             .addFields(
-              { name: '👮 İşlemi Gerçekleştiren', value: `<@${interaction.user.id}> (\`${interaction.user.tag}\`)`, inline: true },
+              {
+                name: '👮 İşlemi Gerçekleştiren',
+                value: `<@${interaction.user.id}> (${disp} (@${uname}) • ${interaction.user.id})`,
+                inline: true,
+              },
               { name: '🎯 Kapsam', value: `\`${scopeLabel}\``, inline: true },
               { name: '💾 Otomatik Alınan Güvenlik Yedeği', value: `\`${result.backupFile}\``, inline: false },
               {
@@ -371,7 +378,12 @@ module.exports = {
             .setFooter({ text: `${config.BRAND_NAME} • Güvenlik Denetim Kaydı` })
             .setTimestamp();
 
-          await logChannel.send({ embeds: [auditEmbed] });
+          const alertMentions = resolveManagementAlertMentions(config);
+          await logChannel.send({
+            content: alertMentions.prefix ? alertMentions.prefix.trim() : undefined,
+            embeds: [auditEmbed],
+            allowedMentions: alertMentions.allowedMentions,
+          });
         }
       } catch (logErr) {
         console.warn('[VERİ SIFIRLA LOG HATASI]:', logErr.message);

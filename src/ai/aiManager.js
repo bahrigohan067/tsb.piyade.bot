@@ -34,6 +34,7 @@ const knowledgeBase = require('./knowledgeBase');
 const knowledgeRegistry = require('./registry');
 const { resolveViewerAccess } = require('./registry');
 const roleReader = require('./roleReader');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 const {
   AI_ERROR_CLASSES,
   classifyProviderError,
@@ -2293,7 +2294,7 @@ class AiManager {
   }
 
   /**
-   * AUTH_OR_CONFIG / BAD_REQUEST durumlarında saatte en çok 1 kez kimliksiz Developer/yetkili uyarısı yazar.
+   * AUTH_OR_CONFIG / BAD_REQUEST durumlarında saatte en çok 1 kez kimliksiz yönetim/Developer uyarısı yazar.
    */
   async _emitDeveloperConfigAlert(guild, { model, errorClass, status, code }) {
     const alertKey = `${errorClass}:${model || 'all'}:${status || code || 0}`;
@@ -2302,14 +2303,13 @@ class AiManager {
     const line = `⚠️ [PİYADE AI YAPILANDIRMA UYARISI] sınıf=${errorClass} model=${model || '-'} kod=${status || code || 'ERR'} (saatlik tek uyarı; içerik/kimlik yok)`;
     this.logger.warn(line);
 
-    const logChId = config.CHANNELS?.WEB_AUDIT_LOG || config.CHANNELS?.REGISTRATION_EDIT_LOG || null;
-    if (!guild || !logChId) return;
-    const ch = guild.channels?.cache?.get?.(String(logChId)) || null;
+    const ch = await resolveAuditLogChannel(this.client || guild?.client, guild, { warnIfMissing: false });
     if (!ch || typeof ch.send !== 'function') return;
+    const alertMentions = resolveManagementAlertMentions(config);
     await ch
       .send({
-        content: line,
-        allowedMentions: { parse: [] },
+        content: `${alertMentions.prefix}${line}`,
+        allowedMentions: alertMentions.allowedMentions,
       })
       .catch(() => {});
   }

@@ -351,7 +351,7 @@ test('A5-1. Kayıtsız rolü: önce ID, sonra Türkçe ad araması, fetch yenile
   let addedRole = null;
   const auditSent = [];
   const rolesCache2 = new Collection();
-  const chMap = new Collection([[rootConfig.CHANNELS.WEB_AUDIT_LOG, { send: async (p) => auditSent.push(p) }]]);
+  const chMap = new Collection([[rootConfig.STAFF_CHANNELS.AUDIT_LOG, { send: async (p) => auditSent.push(p) }]]);
   const fakeGuild2 = {
     channels: { cache: chMap },
     roles: {

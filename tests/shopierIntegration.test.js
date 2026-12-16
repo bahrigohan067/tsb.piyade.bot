@@ -1178,12 +1178,12 @@ test('18. Watchdog: 5 dk kesinti uyarısı, 30 dk cooldown ve düzelme bildirimi
     const w1 = await svc.checkWatchdog();
     assert.equal(w1.alerted, false);
 
-    // 6 dk sonra (5 dk geçti): turuncu uyarı + Developer pingi
+    // 6 dk sonra (5 dk geçti): turuncu uyarı + yönetim alert rolleri (tanımlıysa)
     fakeNow += 3 * 60 * 1000;
     const w2 = await svc.checkWatchdog();
     assert.equal(w2.alerted, true);
     assert.equal(alertCh.sent.length, 1);
-    assert.deepEqual(alertCh.sent[0].allowedMentions.roles, [integrationsConfig.SHOPIER.ALERT_PING_ROLE_ID]);
+    assert.deepEqual(alertCh.sent[0].allowedMentions.roles, integrationsConfig.SHOPIER.ALERT_PING_ROLE_IDS || []);
 
     // 10 dk sonra (30 dk cooldown içinde): ikinci uyarı GİTMEZ
     fakeNow += 10 * 60 * 1000;

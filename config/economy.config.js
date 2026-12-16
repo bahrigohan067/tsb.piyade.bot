@@ -128,9 +128,9 @@ module.exports = {
   // Yalnızca /ekonomi komutu yetkisi (sıkı Developer rolü)
   DEVELOPER_ROLE_ID: rootConfig.ROLES?.DEVELOPER || '1561777507223601353',
 
-  // Denetim ve şüpheli transfer bildirim kanalı (yönetici isterse ECONOMY_LOG_CHANNEL_ID ile ayırabilir)
+  // Denetim ve şüpheli transfer bildirim kanalı (yönetim sunucusunda AUDIT_LOG; isterse ECONOMY_LOG_CHANNEL_ID ile ayrılabilir)
   LOG_CHANNEL_ID:
-    (process.env.ECONOMY_LOG_CHANNEL_ID || rootConfig.CHANNELS?.WEB_AUDIT_LOG || '1570045724580913152').trim(),
+    (process.env.ECONOMY_LOG_CHANNEL_ID || rootConfig.STAFF_CHANNELS?.AUDIT_LOG || '').trim(),
 
   // Yönetici bakiye düzeltme sınırları
   ADMIN: {

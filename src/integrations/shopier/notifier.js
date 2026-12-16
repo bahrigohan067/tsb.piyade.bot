@@ -93,13 +93,23 @@ class ShopierNotifier {
     this._draining = false;
   }
 
-  setGuild(guild) {
+  setGuild(guild, client = null) {
     this._guild = guild || null;
+    this._client = client || guild?.client || null;
   }
 
   async _resolveChannel(channelId) {
-    if (!this._guild || !channelId) return null;
+    if (!channelId) return null;
     const id = String(channelId);
+    const clientObj = this._client || this._guild?.client || null;
+    if (clientObj?.channels) {
+      let ch = clientObj.channels.cache?.get?.(id) || null;
+      if (!ch && typeof clientObj.channels.fetch === 'function') {
+        ch = await clientObj.channels.fetch(id).catch(() => null);
+      }
+      if (ch && typeof ch.send === 'function') return ch;
+    }
+    if (!this._guild) return null;
     let ch = this._guild.channels?.cache?.get?.(id) || null;
     if (!ch && typeof this._guild.channels?.fetch === 'function') {
       ch = await this._guild.channels.fetch(id).catch(() => null);

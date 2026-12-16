@@ -212,7 +212,7 @@ function createMockGuildEnv({
 
   const logChannelMessages = [];
   const logChannel = {
-    id: config.CHANNELS.REGISTRATION_EDIT_LOG,
+    id: config.STAFF_CHANNELS.AUDIT_LOG,
     isTextBased: () => true,
     permissionsFor: () => ({
       has: (perm) => {
@@ -230,7 +230,7 @@ function createMockGuildEnv({
 
   const channelsCache = new Collection([[CMD_CHANNEL_ID, cmdChannel]]);
   if (logChannelExists) {
-    channelsCache.set(config.CHANNELS.REGISTRATION_EDIT_LOG, logChannel);
+    channelsCache.set(config.STAFF_CHANNELS.AUDIT_LOG, logChannel);
   }
 
   const guild = {
@@ -430,7 +430,7 @@ function seedTargetRegistration(overrides = {}) {
 // =========================================================================
 
 test('Yapılandırma sabitleri ve /kayıt-düzenle slash komut tanımı doğrulanır', () => {
-  assert.equal(config.CHANNELS.REGISTRATION_EDIT_LOG, '1570045724580913152');
+  assert.equal(config.STAFF_CHANNELS.AUDIT_LOG, '1582445776217448499');
   assert.equal(config.COLORS.EDIT, 0x9B59B6);
 
   const json = kayitDuzenle.data.toJSON();

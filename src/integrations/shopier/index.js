@@ -193,8 +193,17 @@ class ShopierIntegrationService {
   }
 
   async _resolveChannel(guild, channelId) {
-    if (!guild || !channelId) return null;
+    if (!channelId) return null;
     const id = String(channelId);
+    const clientObj = this._discordClient || guild?.client || null;
+    if (clientObj?.channels) {
+      let ch = clientObj.channels.cache?.get?.(id) || null;
+      if (!ch && typeof clientObj.channels.fetch === 'function') {
+        ch = await clientObj.channels.fetch(id).catch(() => null);
+      }
+      if (ch) return ch;
+    }
+    if (!guild) return null;
     let ch = guild.channels?.cache?.get?.(id) || null;
     if (!ch && typeof guild.channels?.fetch === 'function') {
       ch = await guild.channels.fetch(id).catch(() => null);
@@ -358,7 +367,7 @@ class ShopierIntegrationService {
   async initForGuild(guild, discordClient = null) {
     this._guild = guild || null;
     this._discordClient = discordClient || guild?.client || null;
-    this.notifier.setGuild(this._guild);
+    this.notifier.setGuild(this._guild, this._discordClient);
     this._startedAt = this.now();
 
     // Ortam değişkenlerini tazele (testlerde veya Railway'de başlangıç değerleri)
@@ -555,7 +564,7 @@ class ShopierIntegrationService {
 
   /**
    * Watchdog denetimi: NO_POLL_ALERT_MIN dakikadır başarılı yoklama yoksa veya AuthError oluştuysa
-   * ALERT_CHANNEL_ID'ye Developer rolünü etiketleyen turuncu uyarı gönderir (30 dk cooldown).
+   * ALERT_CHANNEL_ID (yönetim AUDIT_LOG) kanalına turuncu uyarı gönderir (30 dk cooldown).
    */
   async checkWatchdog({ forceAuthReason = null } = {}) {
     if (!this.env.enabled) return { alerted: false, reason: 'DISABLED' };
