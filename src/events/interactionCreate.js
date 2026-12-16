@@ -44,7 +44,7 @@ const {
   healLegacyLanguageOnInteraction,
 } = require('../utils/i18n');
 const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer');
-const { getMainGuild } = require('../utils/crossGuild');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
@@ -478,6 +478,34 @@ function hasRegistrationStaffPermission(member) {
     config.ROLES.COMMUNITY_OFFICIAL,
   ].filter(Boolean);
   return staffRoleIds.some((rId) => member.roles?.cache?.has?.(rId));
+}
+
+/**
+ * K2: Tıklayan kişinin yetkisini daima ANA sunucudaki rolleri üzerinden doğrular.
+ * Yönetim sunucusundaki roller veya Administrator izni tek başına sayılmaz.
+ */
+async function hasMainRegistrationStaffPermission(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    const mainMember = await getMainMember(clientObj, config.GUILD_ID, uid);
+    if (!mainMember) return false;
+    if (mainMember.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
+    const staffRoleIds = [
+      config.ROLES.STAFF,
+      config.ROLES.STAFF_GENERAL,
+      config.ROLES.TRYOUT_STAFF,
+      config.ROLES.DEVELOPER,
+      config.ROLES.FOUNDER,
+      config.ROLES.COMMUNITY_OFFICIAL,
+    ].filter(Boolean);
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, staffRoleIds);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasRegistrationStaffPermission(interaction?.member);
 }
 
 module.exports = {
@@ -1099,9 +1127,9 @@ async function handleRegistrationModalSubmit(interaction) {
  * Yetkili ✅ ONAYLA butonuna bastığında çalışan fonksiyon.
  */
 async function handleApprove(interaction, applicantId) {
-  if (!hasRegistrationStaffPermission(interaction.member)) {
+  if (!(await hasMainRegistrationStaffPermission(interaction))) {
     return interaction.reply({
-      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!',
+      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
@@ -1378,9 +1406,9 @@ async function handleApprove(interaction, applicantId) {
  * Yetkili ✖️ REDDET butonuna bastığında sebep girmesi için Modal açar.
  */
 async function handleRejectButton(interaction, applicantId) {
-  if (!hasRegistrationStaffPermission(interaction.member)) {
+  if (!(await hasMainRegistrationStaffPermission(interaction))) {
     return interaction.reply({
-      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!',
+      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
@@ -1407,6 +1435,13 @@ async function handleRejectButton(interaction, applicantId) {
  * Yetkili Reddetme Modalını onayladığında çalışan fonksiyon.
  */
 async function handleRejectModalSubmit(interaction, applicantId) {
+  if (!(await hasMainRegistrationStaffPermission(interaction))) {
+    return interaction.reply({
+      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.',
+      ephemeral: true,
+    });
+  }
+
   await interaction.deferReply({ ephemeral: true });
 
   const rejectReason = interaction.fields.getTextInputValue('reject_reason').trim();

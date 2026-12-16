@@ -17,7 +17,9 @@ const {
 } = require('discord.js');
 
 const economyConfig = require('../../config/economy.config');
+const rootConfig = require('../../config');
 const { resolveLang } = require('../utils/i18n');
+const { getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
 const { escapeEmbedText } = require('../utils/inputSanitizer');
 const { economyService, formatDiscordAcct, isStrictEconomyDeveloper } = require('../economy');
 const { formatPi, formatSignedPi, parseAmount, absBigInt } = require('../economy/money');
@@ -258,20 +260,42 @@ const data = new SlashCommandBuilder()
       )
   );
 
+/**
+ * K2: /ekonomi yetkisini ANA sunucudaki sıkı Developer rolüyle doğrular.
+ */
+async function isMainStrictEconomyDeveloper(interaction) {
+  const devRoleId = economyConfig.DEVELOPER_ROLE_ID || rootConfig.ROLES?.DEVELOPER;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, rootConfig.GUILD_ID, uid, [String(devRoleId)]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(rootConfig.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return isStrictEconomyDeveloper(interaction?.member);
+}
+
 async function execute(interaction, { service = economyService, market = defaultMarketService, games = defaultGamesService } = {}) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  // SIKI Developer rolü denetimi (Yönetmenlik / Yönetici tek başına YETMEZ)
-  if (!isStrictEconomyDeveloper(interaction.member)) {
+  // SIKI Developer rolü denetimi (K2: ana sunucudan; Yönetmenlik / Yönetici tek başına YETMEZ)
+  if (!(await isMainStrictEconomyDeveloper(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '⛔ The `/economy` command is restricted strictly to the **Developer** role.'
-        : '⛔ `/ekonomi` komutu yalnızca **Developer** rolüne özeldir.',
+        ? '⛔ The `/economy` command is restricted strictly to the **Developer** role on the main server.'
+        : '⛔ `/ekonomi` komutu yalnızca ana sunucudaki **Developer** rolüne özeldir.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
   }
+
+  const mainGuild =
+    (interaction.client?.guilds?.cache && getMainGuild(interaction.client, rootConfig.GUILD_ID)) ||
+    interaction.guild;
 
   const group = typeof interaction.options.getSubcommandGroup === 'function'
     ? interaction.options.getSubcommandGroup(false)
@@ -303,7 +327,7 @@ async function execute(interaction, { service = economyService, market = default
       const res = await market.adminSetPaused({
         paused: sub === 'duraklat',
         adminId: interaction.user.id,
-        guild: interaction.guild,
+        guild: mainGuild,
       });
       return interaction.reply({
         content: res.paused
@@ -318,7 +342,7 @@ async function execute(interaction, { service = economyService, market = default
       const res = await market.adminTriggerEvent({
         eventId,
         adminId: interaction.user.id,
-        guild: interaction.guild,
+        guild: mainGuild,
       });
       if (!res.ok) {
         return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
@@ -342,7 +366,7 @@ async function execute(interaction, { service = economyService, market = default
       const res = await market.adminAddAsset({
         rawDef: { code, name: { tr: nameStr, en: nameStr }, sector, tier, startPrice: Number(priceMilli), dailyVol },
         adminId: interaction.user.id,
-        guild: interaction.guild,
+        guild: mainGuild,
       });
       if (!res.ok) return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
       return interaction.reply({
@@ -356,7 +380,7 @@ async function execute(interaction, { service = economyService, market = default
       const res = await market.adminDelistAsset({
         code,
         adminId: interaction.user.id,
-        guild: interaction.guild,
+        guild: mainGuild,
       });
       if (!res.ok) return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
       return interaction.reply({
@@ -374,7 +398,7 @@ async function execute(interaction, { service = economyService, market = default
       if (vol !== null) patch.dailyVol = vol;
       if (div !== null) patch.weeklyYieldPct = div;
       if (beta !== null) patch.beta = beta;
-      const res = await market.adminUpdateAsset({ code, patch, adminId: interaction.user.id, guild: interaction.guild });
+      const res = await market.adminUpdateAsset({ code, patch, adminId: interaction.user.id, guild: mainGuild });
       if (!res.ok) return interaction.reply({ content: `❌ ${res.error || res.code}`, flags: MessageFlags.Ephemeral });
       return interaction.reply({
         content: `⚙️ \`${res.asset.code}\` parametreleri güncellendi (duyuru + audit.jsonl yazıldı).`,
@@ -384,7 +408,7 @@ async function execute(interaction, { service = economyService, market = default
 
     if (sub === 'sezon-kapat') {
       const period = interaction.options.getString('donem', true);
-      const res = await market.adminCloseSeason({ period, adminId: interaction.user.id, guild: interaction.guild });
+      const res = await market.adminCloseSeason({ period, adminId: interaction.user.id, guild: mainGuild });
       return interaction.reply({
         content: `🏆 \`${res.periodKey}\` (${period}) sezon kapanışı kaydedildi ve duyuruldu (audit.jsonl yazıldı).`,
         flags: MessageFlags.Ephemeral,
@@ -459,7 +483,7 @@ async function execute(interaction, { service = economyService, market = default
       status: nextStatus,
       actorId: interaction.user.id,
       reason,
-      guild: interaction.guild,
+      guild: mainGuild,
       idempotencyKey: `discord:${interaction.id}`,
     });
 
@@ -569,7 +593,7 @@ async function execute(interaction, { service = economyService, market = default
 
   // 5. /ekonomi rapor
   if (sub === 'rapor') {
-    const report = service.getAdminReport({ guild: interaction.guild });
+    const report = service.getAdminReport({ guild: mainGuild });
     const topLines =
       report.topNetWorth.length === 0
         ? [isEn ? '*Empty*' : '*Boş*']

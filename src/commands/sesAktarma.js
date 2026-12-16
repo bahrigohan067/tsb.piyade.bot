@@ -18,7 +18,7 @@ const activityConfig = require('../../activity.config');
 const activityTracker = require('../utils/activityTracker');
 const { resolveLang } = require('../utils/i18n');
 const { neutralizeMentions, sanitizeTextInput } = require('../utils/inputSanitizer');
-const { channelUrl, getMainGuild } = require('../utils/crossGuild');
+const { channelUrl, getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
@@ -31,6 +31,24 @@ function hasSesAktarmaAuthority(member) {
   const roleCache = member?.roles?.cache;
   if (!roleCache || typeof roleCache.has !== 'function') return false;
   return Boolean(roleCache.has(devRoleId));
+}
+
+/**
+ * K2: /ses-aktarma yetkisini ANA sunucudaki Developer rolüyle doğrular.
+ */
+async function hasMainSesAktarmaAuthority(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasSesAktarmaAuthority(interaction?.member);
 }
 
 /**
@@ -82,12 +100,12 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
     });
   }
 
-  // 2. Yetki kontrolü: YALNIZCA Developer rolü
-  if (!hasSesAktarmaAuthority(interaction.member)) {
+  // 2. Yetki kontrolü: YALNIZCA ANA sunucudaki Developer rolü (K2)
+  if (!(await hasMainSesAktarmaAuthority(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '❌ Only Developers can use this command.'
-        : '❌ Bu komutu sadece Developer kullanabilir.',
+        ? '❌ Only Developers on the main server can use this command.'
+        : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });

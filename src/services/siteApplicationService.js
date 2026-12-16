@@ -39,7 +39,7 @@ const {
   containsUrl,
 } = require('../utils/inputSanitizer');
 const { getStaffChannel } = require('../utils/staffChannels');
-const { getMainGuild, getMainMember } = require('../utils/crossGuild');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 
 // Sabitler
 const APPLICATION_ID_REGEX = /^ga_[0-9a-fA-F]{24}$/;
@@ -93,6 +93,33 @@ function hasSiteApplicationStaffPermission(member) {
     config.ROLES?.COMMUNITY_OFFICIAL,
   ].filter(Boolean);
   return staffRoleIds.some((rId) => member.roles?.cache?.has?.(rId));
+}
+
+/**
+ * K2: Site başvurusu buton/modal tıklamasında yetkilinin rollerini ANA sunucudan doğrular.
+ */
+async function hasMainSiteApplicationStaffPermission(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    const mainMember = await getMainMember(clientObj, config.GUILD_ID, uid);
+    if (!mainMember) return false;
+    if (mainMember.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
+    const staffRoleIds = [
+      config.ROLES?.STAFF,
+      config.ROLES?.STAFF_GENERAL,
+      config.ROLES?.TRYOUT_STAFF,
+      config.ROLES?.DEVELOPER,
+      config.ROLES?.FOUNDER,
+      config.ROLES?.COMMUNITY_OFFICIAL,
+    ].filter(Boolean);
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, staffRoleIds);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasSiteApplicationStaffPermission(interaction?.member);
 }
 
 /**
@@ -1041,8 +1068,11 @@ class SiteApplicationService {
   }
 
   async handleApproveButton(interaction, applicationId) {
-    if (!hasSiteApplicationStaffPermission(interaction.member)) {
-      return this._replyEphemeral(interaction, '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!');
+    if (!(await hasMainSiteApplicationStaffPermission(interaction))) {
+      return this._replyEphemeral(
+        interaction,
+        '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.'
+      );
     }
 
     const id = String(applicationId || '').trim();
@@ -1109,8 +1139,11 @@ class SiteApplicationService {
   }
 
   async handleRejectButton(interaction, applicationId) {
-    if (!hasSiteApplicationStaffPermission(interaction.member)) {
-      return this._replyEphemeral(interaction, '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!');
+    if (!(await hasMainSiteApplicationStaffPermission(interaction))) {
+      return this._replyEphemeral(
+        interaction,
+        '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.'
+      );
     }
 
     const id = String(applicationId || '').trim();
@@ -1130,8 +1163,11 @@ class SiteApplicationService {
     const cid = String(interaction?.customId || '');
     if (!cid.startsWith(MODAL_REJECT_PREFIX)) return;
 
-    if (!hasSiteApplicationStaffPermission(interaction.member)) {
-      return this._replyEphemeral(interaction, '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!');
+    if (!(await hasMainSiteApplicationStaffPermission(interaction))) {
+      return this._replyEphemeral(
+        interaction,
+        '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.'
+      );
     }
 
     const id = cid.slice(MODAL_REJECT_PREFIX.length).trim();

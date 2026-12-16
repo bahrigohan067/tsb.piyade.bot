@@ -2,7 +2,7 @@ const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder } = require('disc
 const config = require('../../config');
 const database = require('../utils/database');
 const { findEnglishRoleInGuild } = require('../utils/i18n');
-const { getMainGuild } = require('../utils/crossGuild');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
@@ -13,6 +13,26 @@ function hasLanguageResetAuthority(member) {
   if (member.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
   const allowedRoles = config.ROLES.WARNING_AUTHORITIES || [];
   return allowedRoles.some((roleId) => member.roles?.cache?.has?.(roleId));
+}
+
+/**
+ * K2: /dil-sifirla yetkisini ANA sunucudaki roller üzerinden doğrular.
+ */
+async function hasMainLanguageResetAuthority(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    const mainMember = await getMainMember(clientObj, config.GUILD_ID, uid);
+    if (!mainMember) return false;
+    if (mainMember.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
+    const allowedRoles = config.ROLES.WARNING_AUTHORITIES || [];
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, allowedRoles);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasLanguageResetAuthority(interaction?.member);
 }
 
 module.exports = {
@@ -30,10 +50,10 @@ module.exports = {
   hasLanguageResetAuthority,
 
   async execute(interaction) {
-    // 1. Yetki Kontrolü
-    if (!hasLanguageResetAuthority(interaction.member)) {
+    // 1. Yetki Kontrolü (K2: ana sunucudan)
+    if (!(await hasMainLanguageResetAuthority(interaction))) {
       return interaction.reply({
-        content: '❌ Bu komutu yalnızca **Developer** ve **Yönetmenlik** yetkilileri kullanabilir.',
+        content: '❌ Bu komutu yalnızca ana sunucudaki **Developer** ve **Yönetmenlik** yetkilileri kullanabilir.',
         ephemeral: true,
         allowedMentions: { parse: [] },
       });

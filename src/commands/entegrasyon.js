@@ -12,7 +12,7 @@ const config = require('../../config');
 const { shopierService: defaultShopierService } = require('../integrations/shopier');
 const { youtubeService: defaultYoutubeService } = require('../integrations/youtube');
 const { validateManagementChannelsOnStartup } = require('../events/ready');
-const { channelUrl } = require('../utils/crossGuild');
+const { channelUrl, userHasAnyMainRole } = require('../utils/crossGuild');
 const { formatShopierMoney, describePaymentStatus, describeOrderStatus } = require('../integrations/shopier/format');
 
 /**
@@ -22,6 +22,24 @@ function isStrictDeveloper(member) {
   const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
   if (!devRoleId || !member?.roles?.cache) return false;
   return Boolean(member.roles.cache.has(devRoleId));
+}
+
+/**
+ * K2: /entegrasyon yetkisini ANA sunucudaki Developer rolünden doğrular.
+ */
+async function isMainStrictDeveloper(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return isStrictDeveloper(interaction?.member);
 }
 
 const data = new SlashCommandBuilder()
@@ -442,9 +460,9 @@ const GROUP_HANDLERS = {
 };
 
 async function execute(interaction, deps = {}) {
-  if (!isStrictDeveloper(interaction.member)) {
+  if (!(await isMainStrictDeveloper(interaction))) {
     return interaction.reply({
-      content: '❌ Bu komutu yalnızca **Developer** rolüne sahip yetkililer kullanabilir.',
+      content: '❌ Bu komutu yalnızca ana sunucudaki **Developer** rolüne sahip yetkililer kullanabilir.',
       flags: MessageFlags.Ephemeral,
     });
   }

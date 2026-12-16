@@ -66,3 +66,20 @@
 | `src/services/siteApplicationService.js:112` | `interaction.member.displayName` | `getMainMember(interaction.client, config.GUILD_ID, uid)` öncelikli ad çözümleme | Site Google başvurusunu onaylayan/reddeden yetkilinin görünen adı ana sunucu üyesinden okunur |
 | `src/utils/warningManager.js:289-1885` (Adım 2b) | `interaction.guild.members`, `interaction.guild.roles`, `WARNING_LOG` | `resolveMainGuildFromInteraction`, `mainGuild.members`, `mainGuild.roles`, `mainGuild` `WARNING_LOG` | Uyarı verme, kanıt ekleme ve `/uyari-iptal` ana sunucuda işlenir |
 | `src/integrations/shopier/notifier.js:110-120` (Adım 2e) | `this._guild.members` | `getMainGuild` ile `_resolveMemberDisplayName` ve `mainMember` | Shopier kartında ilgilenen/tamamlayan üye adı ana sunucudan okunur |
+
+
+## Adım 4 — Ana Sunucu Yetki Kontrolü (K2) Değişiklikleri
+
+| Dosya | Eski Kontrol | Yeni K2 Kontrolü |
+| :--- | :--- | :--- |
+| `src/events/interactionCreate.js` | `hasRegistrationStaffPermission(interaction.member)` | `hasMainRegistrationStaffPermission` (`getMainMember` + `userHasAnyMainRole`, `handleRejectModalSubmit` dahil) |
+| `src/services/siteApplicationService.js` | `hasSiteApplicationStaffPermission(interaction.member)` | `hasMainSiteApplicationStaffPermission` (`getMainMember` + `userHasAnyMainRole`, onay/red butonları ve modal) |
+| `src/commands/kayitDuzenle.js` | `hasDeveloperRole(interaction.member)` | `hasMainDeveloperRole` (`userHasAnyMainRole` ile ana sunucudan sıkı Developer kontrolü) |
+| `src/commands/ai.js` | `isStrictDeveloper(interaction)` | `isMainStrictDeveloper` + `mainGuild` panel/kayıt defteri aktarımı |
+| `src/commands/ekonomi.js` | `isStrictEconomyDeveloper(interaction.member)` | `isMainStrictEconomyDeveloper` + `mainGuild` aktarımları |
+| `src/economy/ui.js` | `isStrictEconomyDeveloper(interaction.member)` | `userHasAnyMainRole` ile ana sunucu Developer kontrolü (`eco_adm_ok:`) |
+| `src/commands/entegrasyon.js` | `isStrictDeveloper(interaction.member)` | `isMainStrictDeveloper` (`userHasAnyMainRole` ile ana sunucu Developer kontrolü) |
+| `src/commands/sesAktarma.js` | `hasSesAktarmaAuthority(interaction.member)` | `hasMainSesAktarmaAuthority` (`userHasAnyMainRole` ile ana sunucu Developer kontrolü) |
+| `src/commands/dilSifirla.js` | `hasLanguageResetAuthority(interaction.member)` | `hasMainLanguageResetAuthority` (`getMainMember` + `userHasAnyMainRole`) |
+| `src/commands/veriSifirla.js` | `isDeveloper(interaction.member, interaction.guild)` | `isMainVeriSifirlaDeveloper` (ana sunucu sahibi veya ana sunucu Developer + `mainGuild` sıfırlama) |
+| `src/commands/kayitBilgi.js` | `interaction.member.roles.cache` / `permissions` | `getMainMember` + `userHasAnyMainRole` ile ana sunucudan yetkili kontrolü |

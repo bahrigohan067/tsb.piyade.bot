@@ -3,6 +3,7 @@ const database = require('../utils/database');
 const config = require('../../config');
 const gamesConfig = require('../../games.config');
 const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer');
+const { getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 
 module.exports = {
   data: new SlashCommandBuilder()
@@ -22,7 +23,7 @@ module.exports = {
     ),
 
   async execute(interaction) {
-    // Sadece yetkili rolleri veya yönetici kullanabilsin
+    // Sadece ana sunucudaki yetkili rolleri veya yönetici kullanabilsin (K2)
     const staffRoles = [
       config.ROLES.STAFF,
       config.ROLES.STAFF_GENERAL,
@@ -31,12 +32,25 @@ module.exports = {
       config.ROLES.FOUNDER,
       config.ROLES.COMMUNITY_OFFICIAL,
     ].filter(Boolean);
-    const hasRole = staffRoles.some((rId) => interaction.member.roles.cache.has(rId));
-    const isAdmin = interaction.member.permissions.has(PermissionFlagsBits.Administrator);
 
-    if (!hasRole && !isAdmin) {
+    const clientObj = interaction?.client || interaction?.guild?.client || null;
+    let allowed = false;
+    if (clientObj?.guilds?.cache) {
+      const uid = interaction?.user?.id || interaction?.member?.id;
+      const mainMember = uid ? await getMainMember(clientObj, config.GUILD_ID, uid) : null;
+      if (mainMember) {
+        const isAdmin = Boolean(mainMember.permissions?.has?.(PermissionFlagsBits.Administrator));
+        allowed = isAdmin || (await userHasAnyMainRole(clientObj, config.GUILD_ID, uid, staffRoles));
+      }
+    } else if (!interaction?.guild || String(interaction.guild.id) !== String(config.MANAGEMENT_GUILD_ID)) {
+      const hasRole = staffRoles.some((rId) => interaction.member?.roles?.cache?.has?.(rId));
+      const isAdmin = Boolean(interaction.member?.permissions?.has?.(PermissionFlagsBits.Administrator));
+      allowed = hasRole || isAdmin;
+    }
+
+    if (!allowed) {
       return interaction.reply({
-        content: '❌ Bu komutu sadece Kayıt Yetkilileri kullanabilir.',
+        content: '❌ Bu komutu sadece ana sunucudaki Kayıt Yetkilileri kullanabilir.',
         ephemeral: true,
       });
     }

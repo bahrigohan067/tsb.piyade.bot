@@ -45,7 +45,7 @@ const {
   escapeEmbedText,
   neutralizeMentions,
 } = require('../utils/inputSanitizer');
-const { channelUrl, getMainGuild } = require('../utils/crossGuild');
+const { channelUrl, getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
@@ -85,6 +85,24 @@ function hasDeveloperRole(member) {
   const roleCache = member?.roles?.cache;
   if (!roleCache || typeof roleCache.has !== 'function') return false;
   return Boolean(roleCache.has(devRoleId));
+}
+
+/**
+ * K2: /kayıt-düzenle ve buton/modal akışlarında Developer rolünü ANA sunucudan doğrular.
+ */
+async function hasMainDeveloperRole(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasDeveloperRole(interaction?.member);
 }
 
 /**
@@ -811,12 +829,12 @@ async function handleEditRetryButton(interaction) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  // Yetkiyi yeniden kontrol et (buton açıkken Developer rolü alınmış olabilir)
-  if (!hasDeveloperRole(interaction.member)) {
+  // Yetkiyi yeniden kontrol et (buton açıkken Developer rolü alınmış olabilir — K2: ana sunucudan)
+  if (!(await hasMainDeveloperRole(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '❌ Only Developers can use this command.'
-        : '❌ Bu komutu sadece Developer kullanabilir.',
+        ? '❌ Only Developers on the main server can use this command.'
+        : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -900,12 +918,12 @@ async function handleEditModalSubmit(interaction) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  // 1. Yetkiyi modal gönderiminde YENİDEN kontrol et (modal açıkken Developer rolü alınmış olabilir)
-  if (!hasDeveloperRole(interaction.member)) {
+  // 1. Yetkiyi modal gönderiminde YENİDEN kontrol et (K2: ana sunucudan)
+  if (!(await hasMainDeveloperRole(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '❌ Only Developers can use this command.'
-        : '❌ Bu komutu sadece Developer kullanabilir.',
+        ? '❌ Only Developers on the main server can use this command.'
+        : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -1488,12 +1506,12 @@ module.exports = {
       });
     }
 
-    // 2. Yetki kontrolü: YALNIZCA Developer rolü
-    if (!hasDeveloperRole(interaction.member)) {
+    // 2. Yetki kontrolü: YALNIZCA ANA sunucudaki Developer rolü (K2)
+    if (!(await hasMainDeveloperRole(interaction))) {
       return interaction.reply({
         content: isEn
-          ? '❌ Only Developers can use this command.'
-          : '❌ Bu komutu sadece Developer kullanabilir.',
+          ? '❌ Only Developers on the main server can use this command.'
+          : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });

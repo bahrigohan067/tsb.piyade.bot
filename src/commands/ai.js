@@ -19,6 +19,7 @@ const { resolveLang } = require('../utils/i18n');
 const aiManager = require('../ai/aiManager');
 const { safeDeferReply, safeRespond } = require('../ai/interactionSafety');
 const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
+const { getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
 
 const BAN_DURATIONS_MS = Object.freeze({
   '1h': { ms: 60 * 60 * 1000, tr: '1 saat', en: '1 hour' },
@@ -34,6 +35,24 @@ function isStrictDeveloper(interaction) {
   const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
   if (!devRoleId) return false;
   return Boolean(interaction?.member?.roles?.cache?.has?.(devRoleId));
+}
+
+/**
+ * K2: /ai komutu için Developer rolünü her zaman ANA sunucudan doğrular.
+ */
+async function isMainStrictDeveloper(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return isStrictDeveloper(interaction);
 }
 
 /**
@@ -266,13 +285,13 @@ async function execute(interaction, deps = {}) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  if (!isStrictDeveloper(interaction)) {
+  if (!(await isMainStrictDeveloper(interaction))) {
     return safeRespond(
       interaction,
       {
         content: isEn
-          ? '❌ Only **Developer** role members can use `/ai`.'
-          : '❌ `/ai` komutunu yalnızca **Developer** rolündeki yetkililer kullanabilir.',
+          ? '❌ Only **Developer** role members on the main server can use `/ai`.'
+          : '❌ `/ai` komutunu yalnızca ana sunucudaki **Developer** rolündeki yetkililer kullanabilir.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       },
@@ -282,7 +301,9 @@ async function execute(interaction, deps = {}) {
 
   const sub = interaction.options.getSubcommand();
   const actorId = String(interaction.user.id);
-  const guild = interaction.guild;
+  const guild =
+    (interaction.client?.guilds?.cache && getMainGuild(interaction.client, config.GUILD_ID)) ||
+    interaction.guild;
 
   if (sub === 'durum') {
     const st = mgr.getStatusSnapshot();
