@@ -599,6 +599,11 @@ class ResilientGenerator {
           ? AI_ERROR_CLASSES.TIMEOUT_TOTAL
           : lastErrorClass;
       finalErr.retryAfterMs = lastRetryAfterMs;
+      // Zincirde hiç kullanılabilir model kalmadıysa bu bir yapılandırma sorunudur (tek saatlik uyarı tetiklenir)
+      if (this.modelChain.getChain().length === 0) {
+        finalErr.errorClass = AI_ERROR_CLASSES.AUTH_OR_CONFIG;
+        finalErr.code = finalErr.code || 'NO_MODEL_AVAILABLE';
+      }
       finalErr.chainSummary = chainTrace.join(' -> ') || 'model yok';
       throw finalErr;
     } finally {
