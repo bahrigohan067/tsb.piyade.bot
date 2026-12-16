@@ -1498,7 +1498,7 @@ test('22. database.js shopierState init/save kalıcılık döngüsü (yeniden ba
         notifiedAt: 1730000002000,
         notifiedKind: 'notified',
         messageId: '999888777',
-        channelId: '1581069366231834744',
+        channelId: '1581743616634654801',
         status: 'unfulfilled',
         paymentStatus: 'paid',
         total: '450.00',

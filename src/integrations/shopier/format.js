@@ -706,6 +706,7 @@ function buildSampleTestOrder(nowMs = Date.now()) {
 
 module.exports = {
   FOOTER_TEXT,
+  resolveStorePing,
   sanitizeShopierUserText,
   sanitizeShortCode,
   formatShopierMoney,

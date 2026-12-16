@@ -441,7 +441,8 @@ class KnowledgeRegistry {
       const targetBotMember =
         targetGuild.members?.me ||
         (botUserId ? targetGuild.members?.cache?.get?.(botUserId) : null) ||
-        botMember;
+        guild.members?.me ||
+        null;
       let botCanView = true;
       if (targetBotMember && typeof liveCh.permissionsFor === 'function') {
         const perms = liveCh.permissionsFor(targetBotMember);

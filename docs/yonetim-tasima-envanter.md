@@ -108,3 +108,16 @@
 - `src/ai/knowledgeBase.js`, `src/ai/registry.js`, `src/ai/security.js`, `src/ai/aiManager.js`, `scripts/scan-knowledge.js`: `{{MGMT_GUILD}}` yer tutucusu, çift sunuculu `validateWithGuild`/`resolveMemberChannelVisibility`, yönetim kanalları için `<#id>` yerine tam bağlantı zorunluluğu ve `scan-knowledge.js` çift sunucu desteği eklendi.
 - `README.md`, `.env.example`, `tests/aiKnowledgeAndVisibility.test.js` güncellendi; `npm run ai:knowledge` ve `node scripts/scan-knowledge.js` 25/25 temiz geçti.
 - Yerel web sitesi deposu (`..\piyade.team.site`) tarandı: üretim kodunda eski Discord kanal kimliği veya taşınan Discord kanal bağlantısı bulunmadığı için site reposunda değişiklik gerekmedi.
+
+
+## Adım 8 — Çift Sunucu Testleri (`tests/managementGuild.test.js`)
+
+- `tests/managementGuild.test.js`: Ana sunucu (`1559313292651008040`) + Yönetim sunucusu (`1581738878061256948`) sahte ortamlarıyla 8 uçtan uca test eklendi:
+  1. `config.MANAGEMENT_GUILD_ID`, 5 `STAFF_CHANNELS` kimliği, kaldırılan `CHANNELS` anahtarları, `crossGuild.js` / `staffChannels.js` SHA-256 doğrulaması ve kod taraması (`index.js`, `config/`, `src/`).
+  2. `validateManagementChannelsOnStartup` ve eksik kanal uyarı sınırı (saatte 1).
+  3. Discord ve Google Site kayıt onay/red K1 + K2 + K3 + ana sunucudan çıkan üye durumu.
+  4. `/uyari-panel` tek kopya, `🔍 Üye Bul` modalı (tek eşleşme + çoklu `StringSelect`), K2 reddi.
+  5. `moderationManager` yönetim sunucusu muafiyeti + K3 tam URL logu, `resolveManagementAlertMentions`, `/ses-aktarma`, `/dil-sifirla`, `/kayıt-düzenle` K1/K2 doğrulaması.
+  6. Shopier `STORE_MODE` (`everyone`/`roles`/`none`), ana sunucu buton yetkisi ve silinmiş eski kanal toleransı.
+  7. `migratePendingCardsToManagement` tek seferlik `.bak-yonetim-tasima` yedeği ve idempotent taşıma.
+  8. `channelDelete` koruması ve Piyade AI çift sunucu görünürlük + URL/tag temizliği.
