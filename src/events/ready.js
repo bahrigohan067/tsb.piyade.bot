@@ -1,5 +1,6 @@
-const { Events, ActivityType } = require('discord.js');
+const { Events, ActivityType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
+const { getStaffChannel } = require('../utils/staffChannels');
 const { validateGamesConfig } = require('../../games.config');
 const { ensureColorPanelMessage } = require('../utils/colorManager');
 const { ensureRegisterPanelMessage } = require('../utils/panel');
@@ -68,8 +69,94 @@ async function deploySlashCommandsWithFallback(commandsManager, commandsData, cl
   }
 }
 
+const MANAGEMENT_CHANNEL_PERMS = [
+  [PermissionFlagsBits.ViewChannel, 'Kanalı Görüntüle'],
+  [PermissionFlagsBits.SendMessages, 'Mesaj Gönder'],
+  [PermissionFlagsBits.EmbedLinks, 'Bağlantı Yerleştir'],
+  [PermissionFlagsBits.UseExternalEmojis, 'Harici Emojileri Kullan'],
+  [PermissionFlagsBits.ReadMessageHistory, 'Mesaj Geçmişini Oku'],
+];
+
+/**
+ * Yönetim sunucusundaki 5 yetkili kanalının erişilebilirliğini, sunucu kimliğini ve bot izinlerini doğrular.
+ */
+async function validateManagementChannelsOnStartup(client, cfg = config, logger = console) {
+  const entries = Object.entries(cfg?.STAFF_CHANNELS || {});
+  const results = [];
+  let okCount = 0;
+
+  const storeRoleIds = Array.isArray(cfg?.MANAGEMENT_PING?.STORE_ROLE_IDS) ? cfg.MANAGEMENT_PING.STORE_ROLE_IDS : [];
+  const effectiveStoreMode =
+    cfg?.MANAGEMENT_PING?.STORE_MODE === 'none'
+      ? 'none'
+      : storeRoleIds.length > 0
+        ? 'roles'
+        : cfg?.MANAGEMENT_PING?.STORE_MODE || 'everyone';
+
+  for (const [key, channelId] of entries) {
+    const ch = await getStaffChannel(client, cfg, key);
+    if (!ch) {
+      results.push({ key, channelId: String(channelId), ok: false, reason: 'Kanal erişilemez veya bulunamadı', missingPermissions: [] });
+      logger.warn?.(`[YÖNETİM SUNUCUSU UYARI] ${key} (${channelId}) kanalı erişilebilir değil.`);
+      continue;
+    }
+
+    const chGuildId = String(ch.guildId || ch.guild?.id || '');
+    if (cfg?.MANAGEMENT_GUILD_ID && chGuildId && chGuildId !== String(cfg.MANAGEMENT_GUILD_ID)) {
+      results.push({
+        key,
+        channelId: String(channelId),
+        ok: false,
+        reason: `Yanlış sunucu (${chGuildId} ≠ ${cfg.MANAGEMENT_GUILD_ID})`,
+        missingPermissions: [],
+      });
+      logger.warn?.(
+        `[YÖNETİM SUNUCUSU UYARI] ${key} (${channelId}) farklı bir sunucuda (${chGuildId}); beklenen: ${cfg.MANAGEMENT_GUILD_ID}.`
+      );
+      continue;
+    }
+
+    const missing = [];
+    const botId = client?.user?.id;
+    let botMember = ch.guild?.members?.me || null;
+    if (!botMember && botId && ch.guild?.members?.cache?.get) {
+      botMember = ch.guild.members.cache.get(botId) || null;
+    }
+
+    if (botMember && typeof ch.permissionsFor === 'function') {
+      const perms = ch.permissionsFor(botMember);
+      for (const [flag, label] of MANAGEMENT_CHANNEL_PERMS) {
+        if (!perms || !perms.has?.(flag)) missing.push(label);
+      }
+      if (key === 'STORE_NOTIFICATIONS' && effectiveStoreMode === 'everyone') {
+        if (!perms || !perms.has?.(PermissionFlagsBits.MentionEveryone)) {
+          missing.push('@everyone, @here ve Tüm Rolleri Etiketle');
+        }
+      }
+    }
+
+    const ok = missing.length === 0;
+    if (ok) okCount += 1;
+    else {
+      logger.warn?.(`[YÖNETİM SUNUCUSU UYARI] ${key} (${channelId}) eksik izinler: ${missing.join(', ')}`);
+    }
+    results.push({ key, channelId: String(channelId), ok, reason: ok ? null : `Eksik izin: ${missing.join(', ')}`, missingPermissions: missing });
+  }
+
+  const summary = {
+    total: entries.length,
+    okCount,
+    summaryText: `${okCount}/${entries.length} kanal erişilebilir`,
+    results,
+  };
+  if (client) client.managementChannelStatus = summary;
+  logger.log?.(`[YÖNETİM SUNUCUSU] ${summary.summaryText}`);
+  return summary;
+}
+
 module.exports = {
   deploySlashCommandsWithFallback,
+  validateManagementChannelsOnStartup,
   name: Events.ClientReady,
   once: true,
   async execute(client) {
@@ -143,6 +230,9 @@ module.exports = {
             });
             youtubeService.initForGuild(guild).catch((err) => {
               console.error('[YOUTUBE BAŞLATMA HATASI]:', err.message);
+            });
+            validateManagementChannelsOnStartup(client, config, console).catch((err) => {
+              console.error('[YÖNETİM SUNUCUSU DOĞRULAMA HATASI]:', err.message);
             });
           }, 5000);
         } else {

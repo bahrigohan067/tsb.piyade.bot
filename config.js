@@ -1,5 +1,8 @@
 require('dotenv').config();
 
+// Yönetim sunucusundaki mağaza bildirim rol kimlikleri (doluysa otomatik 'roles', boşsa 'everyone')
+const STORE_ROLE_IDS = [];
+
 module.exports = {
   // Marka Adı (Piyade Topluluğu)
   BRAND_NAME: (process.env.BRAND_NAME || 'Piyade').trim(),
@@ -7,8 +10,32 @@ module.exports = {
   // Bot Tokeni (Tırnak işaretleri ve boşluklar otomatik temizlenir)
   TOKEN: (process.env.TSB_TOKEN || process.env.DISCORD_TOKEN || '').trim().replace(/^['"]+|['"]+$/g, ''),
 
-  // Sunucu (Guild) ID
+  // Ana Sunucu (Guild) ID — Üye/rol/kayıt/uyarı işlemleri her zaman burada yapılır
   GUILD_ID: (process.env.GUILD_ID || '1559313292651008040').trim().replace(/^['"]+|['"]+$/g, ''),
+
+  // ---- YÖNETİM SUNUCUSU (yetkili kanalları) ----
+  MANAGEMENT_GUILD_ID: '1581738878061256948',
+  STAFF_CHANNELS: {
+    REGISTRATION_APPLICATIONS: '1581741748294779021', // Kayıt Onay
+    BANNED_WORDS_LOG: '1581742056806547628',          // Yasaklı kelime
+    WARNING_PANEL: '1581742664708137161',             // Uyarı Panel
+    STORE_NOTIFICATIONS: '1581743616634654801',       // Genel (mağaza bildirimleri)
+    AUDIT_LOG: '1582445776217448499',                 // Denetim logları
+  },
+  // Yalnızca eski mesajları yeni kanala taşımak ve temizlemek için (eski kanal silinirse sorun çıkmaz)
+  LEGACY_STAFF_CHANNELS: {
+    REGISTRATION_APPLICATIONS: '1559621928187199488',
+    WARNING_PANEL: '1563923294602666125',
+    BANNED_WORDS_LOG: '1563911595590156361',
+    AUDIT_LOG: '1570045724580913152',
+    STORE_NOTIFICATIONS: '1581069366231834744',
+  },
+  // Yönetim sunucusunda kimin etiketleneceği (ana sunucu rolleri orada ÇALIŞMAZ)
+  MANAGEMENT_PING: {
+    STORE_MODE: STORE_ROLE_IDS.length > 0 ? 'roles' : 'everyone', // 'roles' | 'everyone' | 'none'
+    STORE_ROLE_IDS,                                               // yönetim sunucusundaki rol kimlikleri
+    ALERT_ROLE_IDS: [],                                           // sistem uyarılarında etiketlenecek yönetim rolleri
+  },
 
   // REST API Port ve Gizli Anahtar (Authorization: Bearer <API_SECRET>)
   PORT: process.env.PORT || 3000,

@@ -11,6 +11,7 @@ const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js'
 const config = require('../../config');
 const { shopierService: defaultShopierService } = require('../integrations/shopier');
 const { youtubeService: defaultYoutubeService } = require('../integrations/youtube');
+const { validateManagementChannelsOnStartup } = require('../events/ready');
 const { formatShopierMoney, describePaymentStatus, describeOrderStatus } = require('../integrations/shopier/format');
 
 /**
@@ -212,9 +213,12 @@ function buildShopierStatusEmbed(report) {
       inline: false,
     },
     { name: '📢 Kanal & İzinler', value: channelText, inline: false },
+    report.managementSummary
+      ? { name: '🏛️ Yönetim Sunucusu', value: report.managementSummary, inline: false }
+      : null,
     { name: '🏷️ Bildirim Rolleri (Etiketlenebilirlik)', value: rolesText, inline: false },
     { name: '🧾 Son 5 Sipariş Özeti (Kişisel Verisiz)', value: recentText, inline: false },
-  ];
+  ].filter(Boolean);
 
   if (hasWarn) {
     fields.push({
@@ -252,6 +256,10 @@ async function handleShopierGroup(interaction, { shopierService }) {
   if (sub === 'durum') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const report = await shopierService.getStatusReport(interaction.guild);
+    if (!report.managementSummary && interaction.client) {
+      const mgmt = interaction.client.managementChannelStatus || (await validateManagementChannelsOnStartup(interaction.client, config, { log: () => {}, warn: () => {} }));
+      report.managementSummary = mgmt.summaryText;
+    }
     const embed = buildShopierStatusEmbed(report);
     return interaction.editReply({
       embeds: [embed],
@@ -369,6 +377,10 @@ async function handleYoutubeGroup(interaction, { youtubeService }) {
       .setTimestamp();
     if (r.warnings.length) {
       embed.addFields({ name: '⚠️ Uyarılar', value: r.warnings.slice(0, 6).map((w) => `• ${w}`).join('\n').slice(0, 1024) });
+    }
+    if (interaction.client) {
+      const mgmt = interaction.client.managementChannelStatus || (await validateManagementChannelsOnStartup(interaction.client, config, { log: () => {}, warn: () => {} }));
+      embed.addFields({ name: '🏛️ Yönetim Sunucusu', value: mgmt.summaryText });
     }
     return interaction.editReply({ embeds: [embed], allowedMentions: noMentions });
   }
