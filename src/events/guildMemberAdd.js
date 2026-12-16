@@ -1,22 +1,72 @@
 const { Events } = require('discord.js');
 const config = require('../../config');
 
+const ROLE_ALERT_INTERVAL_MS = 60 * 60 * 1000; // Saatte en çok 1 kez log/uyarı
+const lastAlertAt = new Map();
+
+function canEmitHourlyAlert(key, now = Date.now()) {
+  const prev = lastAlertAt.get(key) || 0;
+  if (now - prev < ROLE_ALERT_INTERVAL_MS) return false;
+  lastAlertAt.set(key, now);
+  return true;
+}
+
+function _resetRoleAlertStateForTests() {
+  lastAlertAt.clear();
+}
+
+/**
+ * Rolü önce kimliğiyle, bulunamazsa adı ("Kayıtsız", Türkçe/küçük-büyük harf duyarsız) ile arar.
+ */
+function resolveRoleByIdOrName(guild, id, name) {
+  const byId = guild.roles.cache.get(String(id));
+  if (byId) return { role: byId, changed: false };
+  const norm = (s) => String(s || '').trim().toLocaleLowerCase('tr-TR');
+  const byName = guild.roles.cache.find((r) => norm(r.name) === norm(name));
+  return byName ? { role: byName, changed: true } : { role: null, changed: false };
+}
+
+/**
+ * Rol bulunamadığında config'teki denetim/yetkili log kanalına etiketsiz kısa uyarı gönderir.
+ */
+async function sendMissingRoleChannelNotice(guild, text) {
+  const chId = config.CHANNELS?.WEB_AUDIT_LOG || config.CHANNELS?.REGISTRATION_EDIT_LOG || null;
+  if (!guild || !chId) return;
+  const ch = guild.channels?.cache?.get?.(String(chId)) || null;
+  if (!ch || typeof ch.send !== 'function') return;
+  await ch.send({ content: text, allowedMentions: { parse: [] } }).catch(() => {});
+}
+
 module.exports = {
   name: Events.GuildMemberAdd,
+  resolveRoleByIdOrName,
+  _resetRoleAlertStateForTests,
   async execute(member) {
     try {
       const unregisteredRoleId = config.ROLES.UNREGISTERED;
-      if (!unregisteredRoleId) return;
+      if (!unregisteredRoleId || !member?.guild?.roles?.cache) return;
 
-      const role = member.guild.roles.cache.get(unregisteredRoleId);
-      if (role) {
-        await member.roles.add(role, 'Yeni üye - Otomatik Kayıtsız rolü verildi.');
+      let res = resolveRoleByIdOrName(member.guild, unregisteredRoleId, 'Kayıtsız');
+      if (!res.role && typeof member.guild.roles.fetch === 'function') {
+        await member.guild.roles.fetch().catch(() => {});
+        res = resolveRoleByIdOrName(member.guild, unregisteredRoleId, 'Kayıtsız');
+      }
+
+      if (res.role) {
+        if (res.changed && canEmitHourlyAlert(`changed:${unregisteredRoleId}`)) {
+          console.warn(
+            `[OTOMATİK ROL] 'Kayıtsız' rolünün kimliği değişmiş: eski ${unregisteredRoleId} yeni ${res.role.id}. config.js içindeki kimliği güncelle.`
+          );
+        }
+        await member.roles.add(res.role, 'Yeni üye - Otomatik Kayıtsız rolü verildi.');
         console.log(`[OTOMATİK ROL] ${member.user.tag} kullanıcısına Kayıtsız rolü verildi.`);
-      } else {
-        console.warn(`[OTOMATİK ROL] Kayıtsız rolü (${unregisteredRoleId}) sunucuda bulunamadı!`);
+      } else if (canEmitHourlyAlert(`missing:${unregisteredRoleId}`)) {
+        const msg = `[OTOMATİK ROL] Kayıtsız rolü (${unregisteredRoleId}) sunucuda ve ad aramasında bulunamadı (rol otomatik oluşturulmadı).`;
+        console.error(msg);
+        await sendMissingRoleChannelNotice(member.guild, `⚠️ ${msg}`);
       }
     } catch (err) {
-      console.error(`[OTOMATİK ROL] Rol verilirken hata (${member.user.tag}):`, err.message);
+      console.error(`[OTOMATİK ROL] Rol verilirken hata (${member?.user?.tag || 'üye'}):`, err.message);
     }
   },
 };

@@ -3313,7 +3313,7 @@ class ActivityTracker {
           return { ok: true, changed: true, failed: false };
         } catch (err) {
           this.counters.roleFailed += 1;
-          this._handleRoleApiError(err, familyKey, 'eklenemedi');
+          this._handleRoleApiError(err, familyKey, 'eklenemedi', roleId);
           return { ok: false, changed: false, failed: true, code: err?.code || err?.status || 'ERR' };
         }
       },
@@ -3341,7 +3341,7 @@ class ActivityTracker {
           return { ok: true, changed: true, failed: false };
         } catch (err) {
           this.counters.roleFailed += 1;
-          this._handleRoleApiError(err, familyKey, 'kaldırılamadı');
+          this._handleRoleApiError(err, familyKey, 'kaldırılamadı', roleId);
           return { ok: false, changed: false, failed: true, code: err?.code || err?.status || 'ERR' };
         }
       },
@@ -3361,8 +3361,14 @@ class ActivityTracker {
     );
   }
 
-  _handleRoleApiError(err, familyKey, actionText) {
-    const code = err?.code || err?.status;
+  _handleRoleApiError(err, familyKey, actionText, roleId = null) {
+    const rawCode = err?.code ?? err?.status;
+    const code = Number.isFinite(Number(rawCode)) && rawCode !== '' ? Number(rawCode) : rawCode;
+    const rid = roleId ? String(roleId) : String(familyKey || 'bilinmiyor');
+
+    // 10007 (Unknown Member): üye sunucudan ayrılmış -> sessiz geç
+    if (code === 10007) return;
+
     if (code === 429) {
       const retryMs = Number(err?.retryAfter || err?.data?.retry_after * 1000) || 2000;
       this.roleQueue.pauseFor(retryMs);
@@ -3372,23 +3378,23 @@ class ActivityTracker {
       );
       return;
     }
-    if (code === 50013) {
+    if (code === 50001 || code === 50013) {
       this.logErrorThrottled(
-        `role:50013:${familyKey}`,
-        `[OYUN ETKİNLİĞİ ROL HATASI] '${familyKey}' aktiflik rolü ${actionText} (50013: yetki veya rol hiyerarşisi yetersiz).`
+        `role:${code}:${rid}`,
+        `[OYUN ETKİNLİĞİ ROL HATASI] Bot bu rolü yönetemiyor: bot rolünü bu rolün ÜSTÜNE taşıyıp 'Rolleri Yönet' iznini kontrol et (rol: ${rid}, kod: ${code}, aile: ${familyKey}).`
       );
       return;
     }
     if (code === 10011) {
       this.logErrorThrottled(
-        `role:10011:${familyKey}`,
-        `[OYUN ETKİNLİĞİ ROL HATASI] '${familyKey}' aktiflik rolü sunucuda bulunamadı (10011).`
+        `role:10011:${rid}`,
+        `[OYUN ETKİNLİĞİ ROL HATASI] '${familyKey}' aktiflik rolü sunucuda bulunamadı (10011, rol: ${rid}).`
       );
       return;
     }
     this.logErrorThrottled(
-      `role:other:${familyKey}:${code || 'err'}`,
-      `[OYUN ETKİNLİĞİ ROL HATASI] '${familyKey}' rol işlemi başarısız (${code || err?.message || 'bilinmeyen hata'}).`
+      `role:other:${rid}:${code || 'err'}`,
+      `[OYUN ETKİNLİĞİ ROL HATASI] '${familyKey}' rol işlemi başarısız (${code || err?.message || 'bilinmeyen hata'}, rol: ${rid}).`
     );
   }
 

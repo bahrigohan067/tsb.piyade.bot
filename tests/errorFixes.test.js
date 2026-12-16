@@ -332,3 +332,107 @@ test('A4-2. YouTube: API anahtarı varken api kullanılır, 403 verirse RSS e d�
   assert.equal(alerts.length, 1);
   assert.match(alerts[0].content, /api=HTTP_403,channel-rss=HTTP_503,playlist-rss=HTTP_503/);
 });
+
+// ================================================================ ADIM 5: ROL SORUNLARI
+const guildMemberAdd = require('../src/events/guildMemberAdd');
+const { KnowledgeRegistry } = require('../src/ai/registry');
+const activityTracker = require('../src/utils/activityTracker');
+
+test('A5-1. Kayıtsız rolü: önce ID, sonra Türkçe ad araması, fetch yenileme ve yoksa log kanalına etiketsiz saatlik uyarı', async () => {
+  guildMemberAdd._resetRoleAlertStateForTests();
+  // Adıyla bulma (Türkçe İ/ı/I duyarlılığı)
+  const roles = new Collection([['999888777', { id: '999888777', name: 'KAYITSIZ' }]]);
+  const rFound = guildMemberAdd.resolveRoleByIdOrName({ roles: { cache: roles } }, '111', 'Kayıtsız');
+  assert.equal(rFound.role.id, '999888777');
+  assert.equal(rFound.changed, true);
+
+  // Önbellekte yok -> fetch yenileme sonrası bulunur ve üye rol alır
+  let fetched = false;
+  let addedRole = null;
+  const auditSent = [];
+  const rolesCache2 = new Collection();
+  const chMap = new Collection([[rootConfig.CHANNELS.WEB_AUDIT_LOG, { send: async (p) => auditSent.push(p) }]]);
+  const fakeGuild2 = {
+    channels: { cache: chMap },
+    roles: {
+      cache: rolesCache2,
+      fetch: async () => {
+        fetched = true;
+        rolesCache2.set('777', { id: '777', name: 'Kayıtsız' });
+      },
+    },
+  };
+  await guildMemberAdd.execute({
+    user: { tag: 'Test#1' },
+    guild: fakeGuild2,
+    roles: { add: async (role) => { addedRole = role; } },
+  });
+  assert.equal(fetched, true);
+  assert.equal(addedRole.id, '777');
+
+  // Hiç bulunamazsa rol oluşturulmaz, saatte 1 kez denetim kanalına etiketsiz uyarı gider
+  guildMemberAdd._resetRoleAlertStateForTests();
+  const emptyGuild = {
+    channels: { cache: chMap },
+    roles: { cache: new Collection(), fetch: async () => {} },
+  };
+  await guildMemberAdd.execute({ user: { tag: 'A#1' }, guild: emptyGuild, roles: { add: async () => {} } });
+  await guildMemberAdd.execute({ user: { tag: 'B#2' }, guild: emptyGuild, roles: { add: async () => {} } });
+  assert.equal(auditSent.length, 1, 'Saatte en fazla 1 uyarı gönderilmeli');
+  assert.deepEqual(auditSent[0].allowedMentions, { parse: [] });
+});
+
+test('A5-2. Piyade AI eksik rol uyarısında config sabit adı ve rol kimliği yazar', async () => {
+  const reg = new KnowledgeRegistry({
+    getConfig: () => ({
+      SITE_BASE_URL: 'https://example.com',
+      STAFF_ROLE_IDS: ['111', '1559614111128490044'],
+      MANAGEMENT_ROLE_IDS: [],
+      DEVELOPER_ROLE_IDS: [],
+    }),
+  });
+  const warns = [];
+  const roles = new Collection([['111', { id: '111', name: 'Var' }]]);
+  const summary = await reg.validateWithGuild(
+    { channels: { cache: new Collection() }, roles: { cache: roles }, members: { me: null } },
+    { logger: { warn: (m) => warns.push(String(m)) } }
+  );
+  assert.deepEqual(summary.missingRoleIds, ['1559614111128490044']);
+  assert.ok(warns.some((w) => w.includes('Bulunamayan rol: AI.STAFF_ROLE_IDS[1] = 1559614111128490044')));
+});
+
+test('A5-3. Oyun etkinliği rol hataları: 10007 sessiz, 10011 rol kimlikli saatlik, 50001/50013 rol+kod bazlı saatlik uyarı', () => {
+  const prevLogger = activityTracker.logger;
+  const prevNow = activityTracker.now;
+  const warns = [];
+  let now = 5_000_000;
+  activityTracker.logger = { warn: (m) => warns.push(String(m)) };
+  activityTracker.now = () => now;
+  activityTracker.errorLogTimestamps.clear();
+
+  try {
+    // 10007 -> sessiz geç
+    activityTracker._handleRoleApiError({ code: 10007 }, 'roblox', 'eklenemedi', '9001');
+    assert.equal(warns.length, 0);
+
+    // 10011 -> saatlik ve rol kimliğiyle
+    activityTracker._handleRoleApiError({ code: 10011 }, 'roblox', 'eklenemedi', '9001');
+    activityTracker._handleRoleApiError({ code: 10011 }, 'roblox', 'eklenemedi', '9001');
+    assert.equal(warns.length, 1);
+    assert.ok(warns[0].includes('10011') && warns[0].includes('9001'));
+
+    // 50001 -> saatlik, rol+kod bazlı
+    activityTracker._handleRoleApiError({ code: 50001 }, 'roblox', 'eklenemedi', '9001');
+    activityTracker._handleRoleApiError({ code: 50001 }, 'roblox', 'eklenemedi', '9001');
+    assert.equal(warns.length, 2);
+    assert.ok(warns[1].includes('Bot bu rolü yönetemiyor') && warns[1].includes('9001'));
+
+    // Farklı kod (50013) aynı rolde ayrı saatlik anahtardır
+    activityTracker._handleRoleApiError({ code: 50013 }, 'roblox', 'eklenemedi', '9001');
+    assert.equal(warns.length, 3);
+  } finally {
+    activityTracker.logger = prevLogger;
+    activityTracker.now = prevNow;
+    activityTracker.errorLogTimestamps.clear();
+  }
+});

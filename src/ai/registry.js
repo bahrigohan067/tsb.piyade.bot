@@ -414,17 +414,22 @@ class KnowledgeRegistry {
       if (typeOk) validCount += 1;
     }
 
-    // Audience rollerinin (STAFF / MANAGEMENT / DEVELOPER) sunucuda varlığını doğrula
-    const roleIdsToCheck = new Set([
-      ...(aiCfg.STAFF_ROLE_IDS || []),
-      ...(aiCfg.MANAGEMENT_ROLE_IDS || []),
-      ...(aiCfg.DEVELOPER_ROLE_IDS || []),
-    ]);
+    // Audience rollerinin (STAFF / MANAGEMENT / DEVELOPER) sunucuda varlığını doğrula (sabit adı + kimliğiyle)
+    const roleGroups = [
+      ['AI.STAFF_ROLE_IDS', aiCfg.STAFF_ROLE_IDS || []],
+      ['AI.MANAGEMENT_ROLE_IDS', aiCfg.MANAGEMENT_ROLE_IDS || []],
+      ['AI.DEVELOPER_ROLE_IDS', aiCfg.DEVELOPER_ROLE_IDS || []],
+    ];
+    const missingRoleDetails = [];
     if (guild.roles?.cache) {
-      for (const rid of roleIdsToCheck) {
-        if (!guild.roles.cache.has(String(rid))) {
-          missingRoleIds.push(String(rid));
-        }
+      for (const [keyName, list] of roleGroups) {
+        list.forEach((rid, idx) => {
+          const cleanId = String(rid);
+          if (!guild.roles.cache.has(cleanId)) {
+            if (!missingRoleIds.includes(cleanId)) missingRoleIds.push(cleanId);
+            missingRoleDetails.push(`Bulunamayan rol: ${keyName}[${idx}] = ${cleanId}`);
+          }
+        });
       }
     }
 
@@ -438,6 +443,7 @@ class KnowledgeRegistry {
       inaccessibleChannels,
       missingGameVoiceChannels,
       missingRoleIds,
+      missingRoleDetails,
     };
 
     if (logger && (missingChannels.length > 0 || typeMismatches.length > 0 || inaccessibleChannels.length > 0)) {
@@ -447,7 +453,7 @@ class KnowledgeRegistry {
     }
     if (logger && missingRoleIds.length > 0) {
       logger.warn(
-        `[PİYADE AI ROL UYARI] Yapılandırılmış ${missingRoleIds.length} yetkili/yönetim rolü sunucuda bulunamadı.`
+        `[PİYADE AI ROL UYARI] Yapılandırılmış ${missingRoleIds.length} yetkili/yönetim rolü sunucuda bulunamadı: ${missingRoleDetails.join(' | ')}`
       );
     }
 
