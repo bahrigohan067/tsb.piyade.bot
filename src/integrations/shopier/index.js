@@ -10,7 +10,10 @@
  */
 
 const { PermissionFlagsBits } = require('discord.js');
+const rootConfig = require('../../../config');
 const defaultDb = require('../../utils/database');
+const { getStaffChannel } = require('../../utils/staffChannels');
+const { getMainGuild } = require('../../utils/crossGuild');
 const { SHOPIER: defaultShopierConfig, resolveShopierEnv } = require('../../../config/integrations.config');
 const { ShopierClient } = require('./client');
 const { getOrder } = require('./orders');
@@ -193,8 +196,17 @@ class ShopierIntegrationService {
   }
 
   async _resolveChannel(guild, channelId) {
-    if (!guild || !channelId) return null;
+    if (!channelId) return null;
     const id = String(channelId);
+    const clientObj = this._discordClient || guild?.client || null;
+    if (clientObj?.channels) {
+      let ch = clientObj.channels.cache?.get?.(id) || null;
+      if (!ch && typeof clientObj.channels.fetch === 'function') {
+        ch = await clientObj.channels.fetch(id).catch(() => null);
+      }
+      if (ch) return ch;
+    }
+    if (!guild) return null;
     let ch = guild.channels?.cache?.get?.(id) || null;
     if (!ch && typeof guild.channels?.fetch === 'function') {
       ch = await guild.channels.fetch(id).catch(() => null);
@@ -217,11 +229,31 @@ class ShopierIntegrationService {
   }
 
   /**
+   * Para emojisi aramasında hem yönetim sunucusunu (öncelikli) hem ana sunucuyu döndürür.
+   */
+  _collectEmojiGuilds(primaryGuild = this._guild) {
+    const clientObj = this._discordClient || primaryGuild?.client || this._guild?.client || null;
+    const mgmtGuild = clientObj?.guilds?.cache?.get?.(String(rootConfig.MANAGEMENT_GUILD_ID)) || null;
+    const mainGuild = (clientObj && getMainGuild(clientObj, rootConfig.GUILD_ID)) || primaryGuild || this._guild || null;
+    const out = [];
+    if (mgmtGuild) out.push(mgmtGuild);
+    if (mainGuild && !out.includes(mainGuild)) out.push(mainGuild);
+    return out;
+  }
+
+  /**
    * Kanal erişimi ve 4 zorunlu bot iznini (Görüntüle, Mesaj Gönder, Bağlantı Yerleştir, Harici Emoji) denetler.
    */
   async inspectChannelPermissions(guild) {
     const channelId = String(this.config.CHANNEL_ID);
-    const channel = await this._resolveChannel(guild, channelId);
+    const clientObj = this._discordClient || guild?.client || this._guild?.client || null;
+    let channel = null;
+    if (clientObj && channelId === String(rootConfig.STAFF_CHANNELS?.STORE_NOTIFICATIONS || '')) {
+      channel = await getStaffChannel(clientObj, rootConfig, 'STORE_NOTIFICATIONS');
+    }
+    if (!channel) {
+      channel = await this._resolveChannel(guild, channelId);
+    }
     if (!channel) {
       const res = {
         found: false,
@@ -233,7 +265,8 @@ class ShopierIntegrationService {
       return res;
     }
 
-    const botMember = await this._resolveBotMember(guild);
+    const channelGuild = channel.guild || clientObj?.guilds?.cache?.get?.(String(rootConfig.MANAGEMENT_GUILD_ID)) || guild;
+    const botMember = await this._resolveBotMember(channelGuild);
     const missing = [];
     if (botMember && typeof channel.permissionsFor === 'function') {
       const perms = channel.permissionsFor(botMember);
@@ -241,6 +274,11 @@ class ShopierIntegrationService {
         if (!perms || !perms.has?.(req.flag)) {
           missing.push(req.label);
         }
+      }
+      const mp = this.config.MANAGEMENT_PING || rootConfig.MANAGEMENT_PING || {};
+      const storeMode = String(mp.STORE_MODE || 'everyone').toLowerCase();
+      if (storeMode === 'everyone' && !perms?.has?.(PermissionFlagsBits.MentionEveryone)) {
+        missing.push('@everyone, @here ve Tüm Rolleri Etiketle');
       }
     }
 
@@ -255,43 +293,95 @@ class ShopierIntegrationService {
   }
 
   /**
-   * 5 sipariş bildirim rolünün varlığını ve etiketlenebilirliğini denetler.
+   * Ana sunucudaki düğme yetki rollerini ve yönetim sunucusundaki STORE_MODE etiket hedefini denetler.
    */
   async inspectPingRoles(guild) {
-    const roleIds = Array.isArray(this.config.PING_ROLE_IDS) ? this.config.PING_ROLE_IDS.map(String) : [];
-    const botMember = await this._resolveBotMember(guild);
+    const clientObj = this._discordClient || guild?.client || this._guild?.client || null;
+    const mainGuild = (clientObj && getMainGuild(clientObj, rootConfig.GUILD_ID)) || guild;
     const channel = await this._resolveChannel(guild, this.config.CHANNEL_ID);
+    const mgmtGuild =
+      channel?.guild ||
+      clientObj?.guilds?.cache?.get?.(String(rootConfig.MANAGEMENT_GUILD_ID)) ||
+      guild;
 
-    let botCanMentionAll = Boolean(botMember?.permissions?.has?.(PermissionFlagsBits.MentionEveryone));
-    if (!botCanMentionAll && botMember && channel && typeof channel.permissionsFor === 'function') {
-      const chPerms = channel.permissionsFor(botMember);
+    const pingGuildBotMember = await this._resolveBotMember(mgmtGuild);
+    let botCanMentionAll = Boolean(pingGuildBotMember?.permissions?.has?.(PermissionFlagsBits.MentionEveryone));
+    if (!botCanMentionAll && pingGuildBotMember && channel && typeof channel.permissionsFor === 'function') {
+      const chPerms = channel.permissionsFor(pingGuildBotMember);
       botCanMentionAll = Boolean(chPerms?.has?.(PermissionFlagsBits.MentionEveryone));
     }
 
     const results = [];
     const warnings = [];
 
+    // 1. Ana sunucudaki düğme yetki rolleri (PING_ROLE_IDS)
+    const roleIds = Array.isArray(this.config.PING_ROLE_IDS) ? this.config.PING_ROLE_IDS.map(String) : [];
     for (const rId of roleIds) {
-      let role = guild?.roles?.cache?.get?.(rId) || null;
-      if (!role && typeof guild?.roles?.fetch === 'function') {
-        role = await guild.roles.fetch(rId).catch(() => null);
+      let role = mainGuild?.roles?.cache?.get?.(rId) || null;
+      if (!role && typeof mainGuild?.roles?.fetch === 'function') {
+        role = await mainGuild.roles.fetch(rId).catch(() => null);
       }
       if (!role) {
-        results.push({ id: rId, exists: false, name: null, mentionable: false, canPing: false });
-        warnings.push(`Rol bulunamadı: ${rId}`);
+        results.push({ id: rId, exists: false, name: null, mentionable: false, canPing: false, scope: 'main_button' });
+        warnings.push(`Ana sunucuda düğme yetki rolü bulunamadı: ${rId}`);
         continue;
       }
-      const mentionable = Boolean(role.mentionable);
-      const canPing = mentionable || botCanMentionAll;
       results.push({
         id: rId,
         exists: true,
         name: role.name || rId,
-        mentionable,
-        canPing,
+        mentionable: Boolean(role.mentionable),
+        canPing: true, // Ana sunucu rolleri yalnızca düğme yetkisi içindir
+        scope: 'main_button',
       });
-      if (!canPing) {
-        warnings.push(`Rol etiketlenemiyor: ${role.name || rId} (${rId}) — role.mentionable kapalı ve botta MentionEveryone yok`);
+    }
+
+    // 2. Yönetim sunucusunda kullanılacak mağaza bildirimi etiketi (MANAGEMENT_PING.STORE_MODE)
+    const mp = this.config.MANAGEMENT_PING || rootConfig.MANAGEMENT_PING || {};
+    const storeRoles = Array.isArray(mp.STORE_ROLE_IDS) ? mp.STORE_ROLE_IDS.map(String).filter(Boolean) : [];
+    const rawMode = String(mp.STORE_MODE || 'everyone').toLowerCase();
+    const storeMode =
+      rawMode === 'none'
+        ? 'none'
+        : rawMode === 'roles' || (storeRoles.length > 0 && rawMode !== 'everyone')
+          ? 'roles'
+          : 'everyone';
+
+    if (storeMode === 'everyone') {
+      if (!botCanMentionAll) {
+        warnings.push('Yönetim mağaza kanalında @everyone etiketi atılamıyor — Etiketlenemiyor! (MentionEveryone izni eksik)');
+      }
+      results.push({
+        id: '@everyone',
+        exists: true,
+        name: '@everyone (Yönetim)',
+        mentionable: true,
+        canPing: botCanMentionAll,
+        scope: 'management_ping',
+      });
+    } else if (storeMode === 'roles') {
+      for (const srId of storeRoles) {
+        let mRole = mgmtGuild?.roles?.cache?.get?.(srId) || null;
+        if (!mRole && typeof mgmtGuild?.roles?.fetch === 'function') {
+          mRole = await mgmtGuild.roles.fetch(srId).catch(() => null);
+        }
+        if (!mRole) {
+          results.push({ id: srId, exists: false, name: null, mentionable: false, canPing: false, scope: 'management_ping' });
+          warnings.push(`Yönetim sunucusunda mağaza rolü bulunamadı: ${srId}`);
+          continue;
+        }
+        const canPing = Boolean(mRole.mentionable) || botCanMentionAll;
+        results.push({
+          id: srId,
+          exists: true,
+          name: `${mRole.name || srId} (Yönetim)`,
+          mentionable: Boolean(mRole.mentionable),
+          canPing,
+          scope: 'management_ping',
+        });
+        if (!canPing) {
+          warnings.push(`Yönetim mağaza rolü etiketlenemiyor: ${mRole.name || srId} (${srId}) — Etiketlenemiyor!`);
+        }
       }
     }
 
@@ -358,14 +448,14 @@ class ShopierIntegrationService {
   async initForGuild(guild, discordClient = null) {
     this._guild = guild || null;
     this._discordClient = discordClient || guild?.client || null;
-    this.notifier.setGuild(this._guild);
+    this.notifier.setGuild(this._guild, this._discordClient);
     this._startedAt = this.now();
 
     // Ortam değişkenlerini tazele (testlerde veya Railway'de başlangıç değerleri)
     this.refreshEnv(this.envObj);
 
     // Kanal, rol ve emoji kontrollerini her durumda yap (/entegrasyon shopier durum için hazır olsun)
-    await this.emojiResolver.resolve(this._guild);
+    await this.emojiResolver.resolve(this._collectEmojiGuilds(this._guild));
     const chCheck = await this.inspectChannelPermissions(this._guild);
     const roleCheck = await this.inspectPingRoles(this._guild);
 
@@ -440,11 +530,12 @@ class ShopierIntegrationService {
     }, whInterval);
     if (typeof this._timers.webhookRefresh.unref === 'function') this._timers.webhookRefresh.unref();
 
-    // Para emojisi saatlik yenileme
+    // Para emojisi saatlik yenileme (yönetim + ana sunucu emojilerinden arar)
     const emojiInterval = this.config.EMOJI_REFRESH_MS || 60 * 60 * 1000;
     this._timers.emojiRefresh = setInterval(() => {
-      if (this._guild) {
-        this.emojiResolver.resolve(this._guild).catch(() => {});
+      const guilds = this._collectEmojiGuilds(this._guild);
+      if (guilds.length > 0) {
+        this.emojiResolver.resolve(guilds).catch(() => {});
       }
     }, emojiInterval);
     if (typeof this._timers.emojiRefresh.unref === 'function') this._timers.emojiRefresh.unref();
@@ -555,7 +646,7 @@ class ShopierIntegrationService {
 
   /**
    * Watchdog denetimi: NO_POLL_ALERT_MIN dakikadır başarılı yoklama yoksa veya AuthError oluştuysa
-   * ALERT_CHANNEL_ID'ye Developer rolünü etiketleyen turuncu uyarı gönderir (30 dk cooldown).
+   * ALERT_CHANNEL_ID (yönetim AUDIT_LOG) kanalına turuncu uyarı gönderir (30 dk cooldown).
    */
   async checkWatchdog({ forceAuthReason = null } = {}) {
     if (!this.env.enabled) return { alerted: false, reason: 'DISABLED' };
@@ -641,7 +732,7 @@ class ShopierIntegrationService {
   async getStatusReport(guild = this._guild) {
     const targetGuild = guild || this._guild;
     if (targetGuild) {
-      await this.emojiResolver.resolve(targetGuild);
+      await this.emojiResolver.resolve(this._collectEmojiGuilds(targetGuild));
       await this.inspectChannelPermissions(targetGuild);
       await this.inspectPingRoles(targetGuild);
     }
@@ -710,7 +801,7 @@ class ShopierIntegrationService {
     }
 
     if (targetGuild) {
-      await this.emojiResolver.resolve(targetGuild);
+      await this.emojiResolver.resolve(this._collectEmojiGuilds(targetGuild));
     }
 
     const sampleOrder = buildSampleTestOrder(this.now());

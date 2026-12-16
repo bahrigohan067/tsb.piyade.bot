@@ -11,6 +11,8 @@ const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js'
 const config = require('../../config');
 const { shopierService: defaultShopierService } = require('../integrations/shopier');
 const { youtubeService: defaultYoutubeService } = require('../integrations/youtube');
+const { validateManagementChannelsOnStartup } = require('../events/ready');
+const { channelUrl, userHasAnyMainRole } = require('../utils/crossGuild');
 const { formatShopierMoney, describePaymentStatus, describeOrderStatus } = require('../integrations/shopier/format');
 
 /**
@@ -20,6 +22,24 @@ function isStrictDeveloper(member) {
   const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
   if (!devRoleId || !member?.roles?.cache) return false;
   return Boolean(member.roles.cache.has(devRoleId));
+}
+
+/**
+ * K2: /entegrasyon yetkisini ANA sunucudaki Developer rolünden doğrular.
+ */
+async function isMainStrictDeveloper(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return isStrictDeveloper(interaction?.member);
 }
 
 const data = new SlashCommandBuilder()
@@ -176,10 +196,11 @@ function buildShopierStatusEmbed(report) {
     ? `✅ Bulundu: ${report.emoji.formatted} (\`${report.emoji.name}\`${report.emoji.animated ? ', animasyonlu' : ''})`
     : `⚠️ Bulunamadı (\`${report.emoji?.name || '808643flyingmoney'}\`) → yedek: ${report.emoji?.formatted || '💸'}`;
 
+  const storeChannelUrl = channelUrl(config.MANAGEMENT_GUILD_ID, report.channel?.channelId);
   const channelText = report.channel?.found
     ? report.channel.ok
-      ? `✅ <#${report.channel.channelId}> (4/4 izin tam)`
-      : `⚠️ <#${report.channel.channelId}> — Eksik izin: ${report.channel.missingPermissions.join(', ')}`
+      ? `✅ ${storeChannelUrl} (4/4 izin tam)`
+      : `⚠️ ${storeChannelUrl} — Eksik izin: ${report.channel.missingPermissions.join(', ')}`
     : `❌ Kanal bulunamadı (\`${report.channel?.channelId}\`)`;
 
   // 5 Rolün Etiketlenebilirlik Durumu
@@ -212,9 +233,12 @@ function buildShopierStatusEmbed(report) {
       inline: false,
     },
     { name: '📢 Kanal & İzinler', value: channelText, inline: false },
+    report.managementSummary
+      ? { name: '🏛️ Yönetim Sunucusu', value: report.managementSummary, inline: false }
+      : null,
     { name: '🏷️ Bildirim Rolleri (Etiketlenebilirlik)', value: rolesText, inline: false },
     { name: '🧾 Son 5 Sipariş Özeti (Kişisel Verisiz)', value: recentText, inline: false },
-  ];
+  ].filter(Boolean);
 
   if (hasWarn) {
     fields.push({
@@ -252,6 +276,10 @@ async function handleShopierGroup(interaction, { shopierService }) {
   if (sub === 'durum') {
     await interaction.deferReply({ flags: MessageFlags.Ephemeral });
     const report = await shopierService.getStatusReport(interaction.guild);
+    if (!report.managementSummary && interaction.client) {
+      const mgmt = interaction.client.managementChannelStatus || (await validateManagementChannelsOnStartup(interaction.client, config, { log: () => {}, warn: () => {} }));
+      report.managementSummary = mgmt.summaryText;
+    }
     const embed = buildShopierStatusEmbed(report);
     return interaction.editReply({
       embeds: [embed],
@@ -269,8 +297,9 @@ async function handleShopierGroup(interaction, { shopierService }) {
         allowedMentions: { parse: [] },
       });
     }
+    const storeChanUrl = channelUrl(config.MANAGEMENT_GUILD_ID, res.channelId);
     return interaction.editReply({
-      content: `✅ <#${res.channelId}> kanalına sarı **🧪 TEST** bildirimi gönderildi (${pingRoles ? '5 rol etiketlendi' : 'etiketsiz'}, düğmeler devre dışı, gerçek sipariş kaydı oluşturulmadı).`,
+      content: `✅ ${storeChanUrl} kanalına sarı **🧪 TEST** bildirimi gönderildi (${pingRoles ? 'yönetim etiketi atıldı' : 'etiketsiz'}, düğmeler devre dışı, gerçek sipariş kaydı oluşturulmadı).`,
       allowedMentions: { parse: [] },
     });
   }
@@ -337,9 +366,13 @@ async function handleYoutubeGroup(interaction, { youtubeService }) {
           : `⚠️ UYUŞMAZLIK: yapılandırılan \`${v.configured}\` ≠ sayfa \`${v.resolved}\` → sayfadaki kimlik kullanılıyor`
         : `⚠️ Sayfadan okunamadı; kullanılan: \`${r.channelId}\``;
     const emo = (e) => (e ? (e.ok ? `✅ ${e.formatted}` : `⚠️ yedek ${e.formatted} (${e.reason})`) : '—');
-    const pollText = r.poll.lastPollAt
-      ? `${r.poll.lastPollOk ? '✅ Başarılı' : `⚠️ Hatalı (\`${r.poll.lastError || 'HATA'}\`)`} • ${ts(r.poll.lastPollAt)} • her ${r.poll.intervalSec} sn`
-      : '⏳ Henüz yoklama yapılmadı';
+    const pollText = [
+      r.poll.lastPollAt
+        ? `${r.poll.lastPollOk ? '✅ Başarılı' : `⚠️ Hatalı`} • ${ts(r.poll.lastPollAt)} • her ${r.poll.intervalSec} sn (±%20)`
+        : '⏳ Henüz yoklama yapılmadı',
+      `Son kaynak: \`${r.lastSource || 'henüz yok'}\``,
+      r.poll.lastError ? `Son hata: \`${r.poll.lastError.slice(0, 120)}\`` : null,
+    ].filter(Boolean).join('\n');
     const last = r.lastAnnounced
       ? `${String(r.lastAnnounced.title || '-').replace(/[`*_~|>\[\]\\@]/g, '')} • ${ts(r.lastAnnounced.at)}`
       : 'Henüz duyuru yok';
@@ -365,6 +398,10 @@ async function handleYoutubeGroup(interaction, { youtubeService }) {
       .setTimestamp();
     if (r.warnings.length) {
       embed.addFields({ name: '⚠️ Uyarılar', value: r.warnings.slice(0, 6).map((w) => `• ${w}`).join('\n').slice(0, 1024) });
+    }
+    if (interaction.client) {
+      const mgmt = interaction.client.managementChannelStatus || (await validateManagementChannelsOnStartup(interaction.client, config, { log: () => {}, warn: () => {} }));
+      embed.addFields({ name: '🏛️ Yönetim Sunucusu', value: mgmt.summaryText });
     }
     return interaction.editReply({ embeds: [embed], allowedMentions: noMentions });
   }
@@ -423,9 +460,9 @@ const GROUP_HANDLERS = {
 };
 
 async function execute(interaction, deps = {}) {
-  if (!isStrictDeveloper(interaction.member)) {
+  if (!(await isMainStrictDeveloper(interaction))) {
     return interaction.reply({
-      content: '❌ Bu komutu yalnızca **Developer** rolüne sahip yetkililer kullanabilir.',
+      content: '❌ Bu komutu yalnızca ana sunucudaki **Developer** rolüne sahip yetkililer kullanabilir.',
       flags: MessageFlags.Ephemeral,
     });
   }

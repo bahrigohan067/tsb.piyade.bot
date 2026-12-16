@@ -1,6 +1,8 @@
 {
-  "version": "1.0.0",
+  "version": "1.1.0",
   "guildPlaceholder": "{{GUILD}}",
+  "managementGuildPlaceholder": "{{MGMT_GUILD}}",
+  "managementGuildId": "1581738878061256948",
   "channelUrlTemplate": "https://discord.com/channels/{{GUILD}}/{id}",
   "channels": [
     {
@@ -622,44 +624,46 @@
       "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
     },
     {
-      "id": "1559621928187199488",
-      "fallbackName": "Kayıt Başvuru Kanalı",
+      "id": "1581741748294779021",
+      "guildId": "1581738878061256948",
+      "fallbackName": "Kayıt Onay",
       "type": "text",
       "category": "yetkili",
       "audience": "staff",
       "summary": {
-        "tr": "Kayıt formu istekleri buraya gelir; bilgiler doldurulduğunda onaylanır, reddedilirse yetkili sebebini yazar.",
-        "en": "Incoming member registration applications arrive here for staff approval or rejection with a reason."
+        "tr": "Yönetim sunucusundadır. Kayıt formu istekleri buraya gelir; bilgiler doldurulduğunda onaylanır, reddedilirse yetkili sebebini yazar.",
+        "en": "Located on the management server. Incoming member registration applications arrive here for staff approval or rejection with a reason."
       },
       "features": {
-        "tr": ["Yeni kayıt başvuruları onay/red butonlarıyla buraya düşer.", "Reddedilirse yetkili red sebebini girer."],
-        "en": ["Displays pending registration requests with approve/reject actions.", "Staff enter a reason when rejecting."]
+        "tr": ["Yeni Discord ve Google (site) kayıt başvuruları onay/red butonlarıyla buraya düşer.", "Reddedilirse yetkili red sebebini girer."],
+        "en": ["Displays pending Discord and Google (site) registration requests with approve/reject actions.", "Staff enter a reason when rejecting."]
       },
       "whenToUse": {
-        "tr": "Yetkililer bekleyen kayıt başvurularını inceleyip onaylayacağı veya reddedeceği zaman.",
-        "en": "When staff review and approve or reject registration applications."
+        "tr": "Yetkililer bekleyen kayıt başvurularını yönetim sunucusundaki Kayıt Onay kanalından inceleyip onaylayacağı veya reddedeceği zaman.",
+        "en": "When staff review and approve or reject registration applications in the Kayıt Onay channel on the management server."
       },
       "keywords": {
-        "tr": ["kayit basvuru", "kayıt başvuru", "basvuru onay", "başvuru onay", "kayit onay", "yetkili kayit"],
-        "en": ["registration applications", "approve registration", "staff registration queue"]
+        "tr": ["kayit onay", "kayıt onay", "kayit basvuru", "kayıt başvuru", "basvuru onay", "başvuru onay", "yetkili kayit"],
+        "en": ["registration approval", "registration applications", "approve registration", "staff registration queue"]
       },
       "relatedCommands": ["/kayit-bilgi"],
       "relatedPages": ["/yonetim/uyeler"],
-      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+      "notes": { "tr": "Yönetim sunucusundadır; yalnızca yetkili rolüne sahip üyelere tam bağlantı olarak gösterilir.", "en": "On the management server; shown as a full link only to staff members." }
     },
     {
-      "id": "1563923294602666125",
+      "id": "1581742664708137161",
+      "guildId": "1581738878061256948",
       "fallbackName": "Uyarı Panel",
       "type": "text",
       "category": "yetkili",
       "audience": "staff",
       "summary": {
-        "tr": "Discord üzerinden sözlü ve resmi uyarılar bu kanaldan verilir (web üzerinden /yonetim/uyari kullanımı önerilir).",
-        "en": "Discord channel for issuing verbal and official warnings (using /yonetim/uyari on the website is recommended)."
+        "tr": "Yönetim sunucusundadır. Discord üzerinden sözlü ve resmi uyarılar bu panel kanalından verilir (web üzerinden /yonetim/uyari kullanımı önerilir).",
+        "en": "Located on the management server. Discord channel for issuing verbal and official warnings (using /yonetim/uyari on the website is recommended)."
       },
       "features": {
-        "tr": ["Discord içi uyarı verme buton paneli bu kanaldadır."],
-        "en": ["Hosts the Discord warning issuance button panel."]
+        "tr": ["Yönetim sunucusundaki Discord içi uyarı verme buton paneli bu kanaldadır."],
+        "en": ["Hosts the Discord warning issuance button panel on the management server."]
       },
       "whenToUse": {
         "tr": "Yetkililer bir üyeye Discord içinden uyarı vereceği zaman.",
@@ -671,59 +675,88 @@
       },
       "relatedCommands": ["/uyari-panel", "/uyari-iptal"],
       "relatedPages": ["/yonetim/uyari"],
-      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+      "notes": { "tr": "Yönetim sunucusundadır; yalnızca yetkili rolüne sahip üyelere tam bağlantı olarak gösterilir.", "en": "On the management server; shown as a full link only to staff members." }
     },
     {
-      "id": "1563911595590156361",
-      "fallbackName": "Uygunsuz Kelime",
+      "id": "1581742056806547628",
+      "guildId": "1581738878061256948",
+      "fallbackName": "Yasaklı kelime",
       "type": "text",
       "category": "yetkili",
       "audience": "staff",
       "summary": {
-        "tr": "Sunucuda herhangi bir yerde uygunsuz kelime kullanılınca otomatik log buraya düşer.",
-        "en": "Automated profanity/inappropriate language detection logs are sent here."
+        "tr": "Yönetim sunucusundadır. Ana sunucuda herhangi bir yerde uygunsuz/yasaklı kelime kullanılınca otomatik log buraya düşer.",
+        "en": "Located on the management server. Automated profanity/banned-word detection logs from the main server are sent here."
       },
       "features": {
-        "tr": ["Küfür/argo filtresi tespit kayıtları buraya düşer."],
-        "en": ["Receives automated profanity filter alert logs."]
+        "tr": ["Küfür/argo filtresi tespit kayıtları yönetim sunucusundaki bu kanala düşer."],
+        "en": ["Receives automated profanity filter alert logs on the management server."]
       },
       "whenToUse": {
-        "tr": "Yetkililer uygunsuz kelime tespit kayıtlarını inceleyeceği zaman.",
-        "en": "When staff inspect inappropriate language alerts."
+        "tr": "Yetkililer uygunsuz/yasaklı kelime tespit kayıtlarını inceleyeceği zaman.",
+        "en": "When staff inspect inappropriate/banned word alert logs."
       },
       "keywords": {
-        "tr": ["uygunsuz kelime", "kufur log", "küfür log", "argo log", "filtre log", "moderasyon log"],
-        "en": ["profanity log", "inappropriate language log", "filter log"]
+        "tr": ["yasakli kelime", "yasaklı kelime", "uygunsuz kelime", "kufur log", "küfür log", "argo log", "filtre log", "moderasyon log"],
+        "en": ["banned words log", "profanity log", "inappropriate language log", "filter log"]
       },
       "relatedCommands": [],
       "relatedPages": [],
-      "notes": { "tr": "Yalnızca yetkili rolüne sahip üyelere gösterilir.", "en": "Visible only to staff members." }
+      "notes": { "tr": "Yönetim sunucusundadır; yalnızca yetkili rolüne sahip üyelere tam bağlantı olarak gösterilir.", "en": "On the management server; shown as a full link only to staff members." }
     },
     {
-      "id": "1570045724580913152",
-      "fallbackName": "Denetim Logu",
+      "id": "1581743616634654801",
+      "guildId": "1581738878061256948",
+      "fallbackName": "Genel (Mağaza Bildirimleri)",
+      "type": "text",
+      "category": "yetkili",
+      "audience": "staff",
+      "summary": {
+        "tr": "Yönetim sunucusundadır. Mağazamıza (Shopier) gelen yeni sipariş ve iade bildirimleri buraya düşer.",
+        "en": "Located on the management server. Shopier store new order and refund notifications are posted here."
+      },
+      "features": {
+        "tr": ["Anlık webhook ve düzenli yoklama ile gelen Shopier sipariş bildirimleri bu kanala gider."],
+        "en": ["Receives real-time and polled Shopier store order notifications."]
+      },
+      "whenToUse": {
+        "tr": "Yetkililer Shopier mağaza sipariş bildirimlerini ve sipariş durumunu takip edeceği zaman.",
+        "en": "When staff track incoming Shopier store order notifications."
+      },
+      "keywords": {
+        "tr": ["magaza bildirimi", "mağaza bildirimi", "shopier", "siparis bildirimi", "sipariş bildirimi", "genel magaza"],
+        "en": ["store notifications", "shopier orders", "order notifications"]
+      },
+      "relatedCommands": ["/entegrasyon"],
+      "relatedPages": [],
+      "notes": { "tr": "Yönetim sunucusundadır; yalnızca yetkili rolüne sahip üyelere tam bağlantı olarak gösterilir.", "en": "On the management server; shown as a full link only to staff members." }
+    },
+    {
+      "id": "1582445776217448499",
+      "guildId": "1581738878061256948",
+      "fallbackName": "Denetim logları",
       "type": "text",
       "category": "yetkili",
       "audience": "management",
       "summary": {
-        "tr": "Sistem ve yönetim denetim logları buraya düşer; normal yetkilileri ilgilendirmez, yalnızca yönetim (Yönetmenlik/Developer) içindir.",
-        "en": "System and management audit logs; intended strictly for management (Yönetmenlik/Developer), not regular staff."
+        "tr": "Yönetim sunucusundadır. Sistem ve yönetim denetim logları buraya düşer; normal yetkilileri ilgilendirmez, yalnızca yönetim (Yönetmenlik/Developer) içindir.",
+        "en": "Located on the management server. System and management audit logs; intended strictly for management (Yönetmenlik/Developer), not regular staff."
       },
       "features": {
-        "tr": ["Web paneli denetim logları ve kayıt düzenleme logları buraya düşer.", "Yalnızca üst yönetim (Yönetmenlik / Developer) kullanımı içindir."],
-        "en": ["Receives web panel audit logs and registration edit logs.", "Restricted to management (Yönetmenlik / Developer) only."]
+        "tr": ["Web paneli denetim logları, sistem uyarıları ve kayıt düzenleme logları buraya düşer.", "Yalnızca üst yönetim (Yönetmenlik / Developer) kullanımı içindir."],
+        "en": ["Receives web panel audit logs, system alerts, and registration edit logs.", "Restricted to management (Yönetmenlik / Developer) only."]
       },
       "whenToUse": {
         "tr": "Yönetmenlik veya Developer sistem denetim kayıtlarını inceleyeceği zaman.",
         "en": "When management (Yönetmenlik/Developer) inspects audit records."
       },
       "keywords": {
-        "tr": ["denetim logu", "audit log", "yonetim log", "yönetim log", "kayit duzenleme log"],
-        "en": ["audit log", "management log", "admin audit"]
+        "tr": ["denetim loglari", "denetim logları", "denetim logu", "audit log", "yonetim log", "yönetim log", "kayit duzenleme log"],
+        "en": ["audit logs", "audit log", "management log", "admin audit"]
       },
       "relatedCommands": [],
       "relatedPages": ["/yonetim/uyeler", "/yonetim/anilar"],
-      "notes": { "tr": "Yetkilileri ilgilendirmez; yalnızca Yönetmenlik ve Developer erişir.", "en": "Management/Developer only; not for regular staff." }
+      "notes": { "tr": "Yönetim sunucusundadır. Yetkilileri ilgilendirmez; yalnızca Yönetmenlik ve Developer erişir.", "en": "Located on the management server. Management/Developer only; not for regular staff." }
     }
   ]
 }

@@ -18,6 +18,8 @@ const activityConfig = require('../../activity.config');
 const activityTracker = require('../utils/activityTracker');
 const { resolveLang } = require('../utils/i18n');
 const { neutralizeMentions, sanitizeTextInput } = require('../utils/inputSanitizer');
+const { channelUrl, getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
 
 /**
  * Kullanıcının YALNIZCA Developer rolüne (config.ROLES.DEVELOPER) sahip olup olmadığını doğrular.
@@ -29,6 +31,24 @@ function hasSesAktarmaAuthority(member) {
   const roleCache = member?.roles?.cache;
   if (!roleCache || typeof roleCache.has !== 'function') return false;
   return Boolean(roleCache.has(devRoleId));
+}
+
+/**
+ * K2: /ses-aktarma yetkisini ANA sunucudaki Developer rolüyle doğrular.
+ */
+async function hasMainSesAktarmaAuthority(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasSesAktarmaAuthority(interaction?.member);
 }
 
 /**
@@ -80,12 +100,12 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
     });
   }
 
-  // 2. Yetki kontrolü: YALNIZCA Developer rolü
-  if (!hasSesAktarmaAuthority(interaction.member)) {
+  // 2. Yetki kontrolü: YALNIZCA ANA sunucudaki Developer rolü (K2)
+  if (!(await hasMainSesAktarmaAuthority(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '❌ Only Developers can use this command.'
-        : '❌ Bu komutu sadece Developer kullanabilir.',
+        ? '❌ Only Developers on the main server can use this command.'
+        : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -139,11 +159,14 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
     });
   }
 
-  // 4. "Aç / On" veya "Kapat / Off"
+  // 4. "Aç / On" veya "Kapat / Off" (K1: hedef sunucu daima ana sunucu)
+  const mainGuild =
+    (interaction.client?.guilds?.cache && getMainGuild(interaction.client, config.GUILD_ID)) ||
+    (interaction.guild && String(interaction.guild.id) === String(config.GUILD_ID) ? interaction.guild : null);
   const targetEnabled = choice === 'on';
   const result = await tracker.setGlobalTransferEnabled(targetEnabled, {
     updatedBy: interaction.user.id,
-    guild: interaction.guild,
+    guild: mainGuild,
   });
 
   // Aynı durum tekrar seçildiyse komut kanalına duyuru ATMA
@@ -163,9 +186,9 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
     });
   }
 
-  // Durum DEĞİŞTİ: COMMAND_CHANNEL_ID kanalına kimseyi etiketlemeyen kısa, herkese açık tek satır mesaj gönder
+  // Durum DEĞİŞTİ: ana sunucudaki COMMAND_CHANNEL_ID kanalına kimseyi etiketlemeyen kısa, herkese açık tek satır mesaj gönder
   const cmdChannelId = tracker.config?.COMMAND_CHANNEL_ID || activityConfig.COMMAND_CHANNEL_ID;
-  const cmdChannel = cmdChannelId ? interaction.guild.channels?.cache?.get?.(cmdChannelId) || null : null;
+  const cmdChannel = cmdChannelId ? mainGuild?.channels?.cache?.get?.(cmdChannelId) || null : null;
   if (cmdChannel && typeof cmdChannel.send === 'function') {
     await cmdChannel
       .send({
@@ -177,6 +200,24 @@ async function executeSesAktarma(interaction, { tracker = activityTracker } = {}
 
   const actorPlainName = getPlainActorName(interaction.member, interaction.user, interaction.user.id);
   const unixSec = Math.floor((result.state?.updatedAt || Date.now()) / 1000);
+
+  // Yönetim denetim kanalına ses-aktarma değişiklik kaydı (bulunamazsa ana akışı durdurmaz)
+  const auditChannel = await resolveAuditLogChannel(interaction.client, interaction.guild, { warnIfMissing: false });
+  if (auditChannel && typeof auditChannel.send === 'function') {
+    const uname = interaction.user.username || interaction.user.tag || interaction.user.id;
+    const chLink = interaction.channelId
+      ? channelUrl(interaction.guildId || config.GUILD_ID, interaction.channelId)
+      : '`Bilinmiyor`';
+    const alertMentions = resolveManagementAlertMentions(config);
+    await auditChannel
+      .send({
+        content:
+          `${alertMentions.prefix}🔊 **Ses Aktarma Durumu Değiştirildi (\`/ses-aktarma\`):** ` +
+          `${targetEnabled ? '✅ Açıldı' : '⏸️ Kapatıldı'} • **Yetkili:** <@${interaction.user.id}> (${actorPlainName} (@${uname}) • ${interaction.user.id}) • **Kanal:** ${chLink}`,
+        allowedMentions: alertMentions.allowedMentions,
+      })
+      .catch(() => {});
+  }
   const newStatusLabel = targetEnabled
     ? isEn
       ? '✅ On'

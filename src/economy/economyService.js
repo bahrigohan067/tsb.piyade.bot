@@ -21,6 +21,11 @@ const crypto = require('crypto');
 const rootConfig = require('../../config');
 const economyConfig = require('../../config/economy.config');
 const database = require('../utils/database');
+const { getStaffChannel } = require('../utils/staffChannels');
+
+// Yönetim sunucusundaki denetim log kanalı eksik uyarısı için saatlik sınır
+const AUDIT_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMissingEcoLogWarnAt = 0;
 const { EconomyFileStore, isUserAccountId } = require('./store/fileStore');
 const {
   parseAmount,
@@ -373,18 +378,44 @@ class EconomyService {
 
   async _sendStaffLog(guild, text) {
     const targetGuild = guild || this._guild;
-    if (!targetGuild || !text) return false;
+    if (!text) return false;
     const chId = this.config.LOG_CHANNEL_ID;
     if (!chId) return false;
-    let ch = targetGuild.channels?.cache?.get?.(String(chId)) || null;
-    if (!ch && typeof targetGuild.channels?.fetch === 'function') {
-      ch = await targetGuild.channels.fetch(String(chId)).catch(() => null);
+
+    const clientObj = this._client || targetGuild?.client || this._guild?.client || null;
+    let ch = null;
+    if (clientObj && String(chId) === String(rootConfig.STAFF_CHANNELS?.AUDIT_LOG || '')) {
+      ch = await getStaffChannel(clientObj, rootConfig, 'AUDIT_LOG');
     }
-    if (!ch || typeof ch.send !== 'function') return false;
+    if (!ch && clientObj?.channels) {
+      ch = clientObj.channels.cache?.get?.(String(chId)) || null;
+      if (!ch && typeof clientObj.channels.fetch === 'function') {
+        ch = await clientObj.channels.fetch(String(chId)).catch(() => null);
+      }
+    }
+    if (!ch && targetGuild) {
+      ch = targetGuild.channels?.cache?.get?.(String(chId)) || null;
+      if (!ch && typeof targetGuild.channels?.fetch === 'function') {
+        ch = await targetGuild.channels.fetch(String(chId)).catch(() => null);
+      }
+    }
+    if (!ch || typeof ch.send !== 'function') {
+      if (Date.now() - lastMissingEcoLogWarnAt >= AUDIT_CH_WARN_INTERVAL_MS) {
+        lastMissingEcoLogWarnAt = Date.now();
+        console.warn(`[EKONOMİ LOG UYARI] Yönetim denetim kanalı (${chId}) bulunamadı; bildirim atlandı.`);
+      }
+      return false;
+    }
+
+    const alertRoles = Array.isArray(rootConfig.MANAGEMENT_PING?.ALERT_ROLE_IDS)
+      ? rootConfig.MANAGEMENT_PING.ALERT_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
+      : [];
+    const pingPrefix = alertRoles.length > 0 ? `${alertRoles.map((r) => `<@&${r}>`).join(' ')} ` : '';
+
     try {
       await ch.send({
-        content: String(text).slice(0, 1950),
-        allowedMentions: { parse: [] },
+        content: `${pingPrefix}${String(text)}`.slice(0, 1950),
+        allowedMentions: { parse: [], roles: alertRoles },
       });
       return true;
     } catch {

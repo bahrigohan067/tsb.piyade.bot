@@ -258,7 +258,8 @@ function getErrorPolicy(errClass, err = null) {
         nextModelAction: modelMissing ? 'drop_model_and_next' : 'stop',
         affectsModelHealth: true,
         countsForBreaker: false,
-        needsDeveloperAlert: true,
+        // 404 (model yok) sessizce zincirden çıkarılır; yalnızca anahtar/yetki (401/403) sorunlarında uyarı gerekir
+        needsDeveloperAlert: !modelMissing,
       };
     }
     case AI_ERROR_CLASSES.BAD_REQUEST:

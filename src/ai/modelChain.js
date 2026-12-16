@@ -261,6 +261,8 @@ class ModelChainManager {
 
     this.chain = [];
     this.removedModels = new Set(); // 404 / model yok yüzünden zincirden çıkarılanlar
+    this.removedAt = new Map();     // model -> çıkarılma zamanı (yaklaşık 6 saat sonra tekrar denenir)
+    this.lastMissingLogKey = '';    // "Google'da yok" bilgi logunu tekrarlamamak için
     this.health = new Map();        // Map<modelName, HealthRecord>
     this.lastDiscoveryAt = null;
     this.lastDiscoveryOk = false;
@@ -355,6 +357,8 @@ class ModelChainManager {
     }
 
     try {
+      // 404 nedeniyle çıkarılan modeller yaklaşık 6 saat sonra (bir sonraki keşifte) yeniden denenir
+      this._pruneRemovedModels();
       const rawList = await provider.listModels({ timeoutMs: 12000, includeMetadata: true });
       const ranked = rankDiscoveredModels(rawList, {
         explicitChain,
@@ -367,6 +371,7 @@ class ModelChainManager {
       });
 
       if (ranked.length > 0) {
+        this._logMissingConfiguredModels(rawList, cfg, explicitChain);
         this.chain = ranked;
         this.lastDiscoveryAt = this.now();
         this.lastDiscoveryOk = true;
@@ -413,21 +418,60 @@ class ModelChainManager {
     }
   }
 
+  /**
+   * 404 nedeniyle çıkarılan modelleri 5,5 saat sonra listeden siler (keşif 6 saatte bir çalışır).
+   */
+  _pruneRemovedModels() {
+    const ttlMs = 5.5 * 60 * 60 * 1000;
+    const now = this.now();
+    for (const [name, at] of this.removedAt) {
+      if (now - at >= ttlMs) {
+        this.removedAt.delete(name);
+        this.removedModels.delete(name);
+      }
+    }
+  }
+
+  /**
+   * Yapılandırmada (env/önbellek/mevcut zincir) geçen ama Google'ın model listesinde olmayan modelleri
+   * zincirden SESSİZCE çıkarır; yalnızca tek satır bilgi logu yazar (Discord uyarısı YOK).
+   */
+  _logMissingConfiguredModels(rawList, cfg, explicitChain) {
+    const available = new Set();
+    for (const raw of Array.isArray(rawList) ? rawList : []) {
+      const n = normalizeDiscoveredEntry(raw);
+      if (n) available.add(n.name);
+    }
+    const configured = parseModelChainEnv([
+      ...explicitChain,
+      cfg.CHAT_MODEL,
+      cfg.FALLBACK_MODEL,
+      ...this.chain,
+    ].filter(Boolean));
+    const missing = configured.filter((m) => !available.has(m));
+    const key = missing.join(',');
+    if (missing.length > 0 && key !== this.lastMissingLogKey) {
+      this.logger.info?.(`[PİYADE AI] Zincirden çıkarıldı (Google'da yok): ${missing.join(', ')}`);
+    }
+    this.lastMissingLogKey = key;
+  }
+
   getChain() {
     return [...this.chain];
   }
 
   /**
-   * 404 / bulunamayan modeli zincirden derhal çıkarır.
+   * 404 / bulunamayan modeli zincirden derhal çıkarır (yaklaşık 6 saat sonra keşifte tekrar denenir; uyarı YOK).
    */
   removeModel(modelName, reason = 'AUTH_OR_CONFIG') {
     const clean = String(modelName || '').trim().replace(/^models\//, '');
     if (!clean) return false;
     this.removedModels.add(clean);
+    this.removedAt.set(clean, this.now());
     const before = this.chain.length;
     this.chain = this.chain.filter((m) => m !== clean);
     if (this.chain.length !== before) {
-      this.logger.warn(`[PİYADE AI MODEL] '${clean}' zincirden çıkarıldı (${reason}).`);
+      this.logger.info?.(`[PİYADE AI] '${clean}' zincirden çıkarıldı (${reason}).`);
       this.db?.setAiModelChainCache?.(this.chain, { updatedAt: this.now(), immediate: false });
       return true;
     }

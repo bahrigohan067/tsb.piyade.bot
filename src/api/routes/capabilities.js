@@ -15,6 +15,7 @@ const pkg = require('../../../package.json');
 const config = require('../../../config');
 const gamesConfig = require('../../../games.config');
 const database = require('../../utils/database');
+const { getStaffChannel } = require('../../utils/staffChannels');
 const robloxService = require('../../services/roblox');
 const { economyService } = require('../../economy');
 const { marketService } = require('../../economy/market');
@@ -75,8 +76,10 @@ async function evaluateCapabilities({
     disabledReasons.directory = guild ? 'BOT_NOT_READY' : 'GUILD_UNAVAILABLE';
   }
 
-  // 6. site-applications (gerçek yapılandırma, kanal varlığı, izin ve DB yazılabilirliği denetimi)
-  const staffChannelId = cfg?.CHANNELS?.STAFF_APPROVAL ? String(cfg.CHANNELS.STAFF_APPROVAL).trim() : '';
+  // 6. site-applications (yönetim/yetkili kanal varlığı, izin ve DB yazılabilirliği denetimi)
+  const staffChannelId = cfg?.STAFF_CHANNELS?.REGISTRATION_APPLICATIONS
+    ? String(cfg.STAFF_CHANNELS.REGISTRATION_APPLICATIONS).trim()
+    : '';
   if (!staffChannelId) {
     disabledReasons['site-applications'] = 'STAFF_CHANNEL_NOT_CONFIGURED';
   } else if (db && db.lastSaveOk === false) {
@@ -84,15 +87,18 @@ async function evaluateCapabilities({
   } else if (!guild || !clientReady) {
     disabledReasons['site-applications'] = guild ? 'BOT_NOT_READY' : 'GUILD_UNAVAILABLE';
   } else {
-    let staffChannel = guild.channels?.cache?.get?.(staffChannelId) || null;
-    if (!staffChannel && typeof guild.channels?.fetch === 'function') {
-      staffChannel = await guild.channels.fetch(staffChannelId).catch(() => null);
+    let staffChannel = client ? await getStaffChannel(client, cfg, 'REGISTRATION_APPLICATIONS') : null;
+    if (!staffChannel && guild) {
+      staffChannel = guild.channels?.cache?.get?.(staffChannelId) || null;
+      if (!staffChannel && typeof guild.channels?.fetch === 'function') {
+        staffChannel = await guild.channels.fetch(staffChannelId).catch(() => null);
+      }
     }
 
     if (!staffChannel || typeof staffChannel.send !== 'function') {
       disabledReasons['site-applications'] = 'STAFF_CHANNEL_NOT_FOUND';
     } else {
-      const botMember = guild.members?.me || null;
+      const botMember = staffChannel.guild?.members?.me || guild.members?.me || null;
       const perms =
         botMember && typeof staffChannel.permissionsFor === 'function'
           ? staffChannel.permissionsFor(botMember)

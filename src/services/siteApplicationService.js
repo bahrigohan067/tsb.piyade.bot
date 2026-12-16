@@ -2,7 +2,7 @@
  * Site Google Üyeleri Başvuru ve Yetkili Onay-Red Servisi (src/services/siteApplicationService.js)
  *
  * - Discord hesabı olmayan, web sitesine Google ile üye olan kişilerin başvurularını yönetir.
- * - Mevcut kayıt onay kanalına (config.CHANNELS.STAFF_APPROVAL) mavi tonlu, "Google ile Giriş"
+ * - Yönetim sunucusundaki kayıt onay kanalına (STAFF_CHANNELS.REGISTRATION_APPLICATIONS) mavi tonlu, "Google ile Giriş"
  *   etiketli, Onayla/Reddet butonlu yetkili kartı atar (thread açmaz, rol vermez, DM atmaz, ping atmaz).
  * - Kişisel veri azaltma: Google e-postası, Google gerçek adı ve IP adresi ASLA saklanmaz veya karta konmaz.
  * - Saatlik temizlik + açılış temizliği: 30 günden eski 'pending' başvurular 'expired' yapılır ve
@@ -38,6 +38,8 @@ const {
   containsDiscordInvite,
   containsUrl,
 } = require('../utils/inputSanitizer');
+const { getStaffChannel } = require('../utils/staffChannels');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 
 // Sabitler
 const APPLICATION_ID_REGEX = /^ga_[0-9a-fA-F]{24}$/;
@@ -94,6 +96,33 @@ function hasSiteApplicationStaffPermission(member) {
 }
 
 /**
+ * K2: Site başvurusu buton/modal tıklamasında yetkilinin rollerini ANA sunucudan doğrular.
+ */
+async function hasMainSiteApplicationStaffPermission(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    const mainMember = await getMainMember(clientObj, config.GUILD_ID, uid);
+    if (!mainMember) return false;
+    if (mainMember.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
+    const staffRoleIds = [
+      config.ROLES?.STAFF,
+      config.ROLES?.STAFF_GENERAL,
+      config.ROLES?.TRYOUT_STAFF,
+      config.ROLES?.DEVELOPER,
+      config.ROLES?.FOUNDER,
+      config.ROLES?.COMMUNITY_OFFICIAL,
+    ].filter(Boolean);
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, staffRoleIds);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasSiteApplicationStaffPermission(interaction?.member);
+}
+
+/**
  * CustomId'nin site başvurusu buton/modalına ait olup olmadığını kontrol eder.
  */
 function isSiteApplicationCustomId(customId) {
@@ -108,8 +137,14 @@ function isSiteApplicationCustomId(customId) {
 /**
  * Yetkilinin adını etiketsiz (ping atmadan) ve güvenli düz metin olarak döndürür.
  */
-function getSafeStaffDisplayName(interaction) {
+async function getSafeStaffDisplayName(interaction, mainMember = null) {
+  const uid = String(interaction?.user?.id || '');
+  let resolvedMember = mainMember;
+  if (!resolvedMember && uid && interaction?.client?.guilds?.cache) {
+    resolvedMember = await getMainMember(interaction.client, config.GUILD_ID, uid);
+  }
   const raw =
+    resolvedMember?.displayName ||
     interaction?.member?.displayName ||
     interaction?.user?.globalName ||
     interaction?.user?.username ||
@@ -405,22 +440,27 @@ class SiteApplicationService {
   }
 
   /**
-   * Yetkili onay kanalını (config.CHANNELS.STAFF_APPROVAL) önbellek veya fetch ile bulur ve gönderim iznini kontrol eder.
+   * Yetkili onay kanalını (STAFF_CHANNELS.REGISTRATION_APPLICATIONS) bulur ve gönderim iznini kontrol eder.
    */
   async _resolveStaffApprovalChannel(guild = this.guild) {
     const targetGuild = guild || this.guild;
-    const channelId = this.cfg?.CHANNELS?.STAFF_APPROVAL
-      ? String(this.cfg.CHANNELS.STAFF_APPROVAL).trim()
+    const channelId = this.cfg?.STAFF_CHANNELS?.REGISTRATION_APPLICATIONS
+      ? String(this.cfg.STAFF_CHANNELS.REGISTRATION_APPLICATIONS).trim()
       : '';
-    if (!targetGuild || !channelId) return null;
+    if (!channelId) return null;
 
-    let ch = targetGuild.channels?.cache?.get?.(channelId) || null;
-    if (!ch && typeof targetGuild.channels?.fetch === 'function') {
-      ch = await targetGuild.channels.fetch(channelId).catch(() => null);
+    const clientObj = this.client || targetGuild?.client || null;
+    let ch = clientObj ? await getStaffChannel(clientObj, this.cfg, 'REGISTRATION_APPLICATIONS') : null;
+    if (!ch && targetGuild) {
+      ch = targetGuild.channels?.cache?.get?.(channelId) || null;
+      if (!ch && typeof targetGuild.channels?.fetch === 'function') {
+        ch = await targetGuild.channels.fetch(channelId).catch(() => null);
+      }
     }
     if (!ch || typeof ch.send !== 'function') return null;
 
-    const botMember = targetGuild.members?.me || null;
+    const permGuild = ch.guild || targetGuild;
+    const botMember = permGuild?.members?.me || null;
     if (botMember && typeof ch.permissionsFor === 'function') {
       const perms = ch.permissionsFor(botMember);
       if (
@@ -445,14 +485,19 @@ class SiteApplicationService {
 
     if (!msg && app?.cardChannelId && app?.cardMessageId) {
       const targetGuild = guild || this.guild;
-      if (targetGuild) {
-        let ch = targetGuild.channels?.cache?.get?.(app.cardChannelId) || null;
+      const clientObj = this.client || targetGuild?.client || null;
+      let ch = null;
+      if (clientObj && typeof clientObj.channels?.fetch === 'function') {
+        ch = await clientObj.channels.fetch(String(app.cardChannelId)).catch(() => null);
+      }
+      if (!ch && targetGuild) {
+        ch = targetGuild.channels?.cache?.get?.(app.cardChannelId) || null;
         if (!ch && typeof targetGuild.channels?.fetch === 'function') {
           ch = await targetGuild.channels.fetch(app.cardChannelId).catch(() => null);
         }
-        if (ch?.messages && typeof ch.messages.fetch === 'function') {
-          msg = await ch.messages.fetch(app.cardMessageId).catch(() => null);
-        }
+      }
+      if (ch?.messages && typeof ch.messages.fetch === 'function') {
+        msg = await ch.messages.fetch(app.cardMessageId).catch(() => null);
       }
     }
 
@@ -1023,8 +1068,11 @@ class SiteApplicationService {
   }
 
   async handleApproveButton(interaction, applicationId) {
-    if (!hasSiteApplicationStaffPermission(interaction.member)) {
-      return this._replyEphemeral(interaction, '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!');
+    if (!(await hasMainSiteApplicationStaffPermission(interaction))) {
+      return this._replyEphemeral(
+        interaction,
+        '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.'
+      );
     }
 
     const id = String(applicationId || '').trim();
@@ -1051,7 +1099,7 @@ class SiteApplicationService {
 
       const now = this.now();
       const decidedUnix = Math.floor(now / 1000);
-      const staffName = getSafeStaffDisplayName(interaction);
+      const staffName = await getSafeStaffDisplayName(interaction);
 
       const updated = this.db.updateSiteApplication(
         id,
@@ -1091,8 +1139,11 @@ class SiteApplicationService {
   }
 
   async handleRejectButton(interaction, applicationId) {
-    if (!hasSiteApplicationStaffPermission(interaction.member)) {
-      return this._replyEphemeral(interaction, '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!');
+    if (!(await hasMainSiteApplicationStaffPermission(interaction))) {
+      return this._replyEphemeral(
+        interaction,
+        '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.'
+      );
     }
 
     const id = String(applicationId || '').trim();
@@ -1112,8 +1163,11 @@ class SiteApplicationService {
     const cid = String(interaction?.customId || '');
     if (!cid.startsWith(MODAL_REJECT_PREFIX)) return;
 
-    if (!hasSiteApplicationStaffPermission(interaction.member)) {
-      return this._replyEphemeral(interaction, '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!');
+    if (!(await hasMainSiteApplicationStaffPermission(interaction))) {
+      return this._replyEphemeral(
+        interaction,
+        '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.'
+      );
     }
 
     const id = cid.slice(MODAL_REJECT_PREFIX.length).trim();
@@ -1164,7 +1218,7 @@ class SiteApplicationService {
 
       const now = this.now();
       const decidedUnix = Math.floor(now / 1000);
-      const staffName = getSafeStaffDisplayName(interaction);
+      const staffName = await getSafeStaffDisplayName(interaction);
       const safeEmbedReason = escapeEmbedText(cleanReason, 300);
 
       const updated = this.db.updateSiteApplication(

@@ -1,5 +1,8 @@
 require('dotenv').config();
 
+// Yönetim sunucusundaki mağaza bildirim rol kimlikleri (doluysa otomatik 'roles', boşsa 'everyone')
+const STORE_ROLE_IDS = [];
+
 module.exports = {
   // Marka Adı (Piyade Topluluğu)
   BRAND_NAME: (process.env.BRAND_NAME || 'Piyade').trim(),
@@ -7,8 +10,32 @@ module.exports = {
   // Bot Tokeni (Tırnak işaretleri ve boşluklar otomatik temizlenir)
   TOKEN: (process.env.TSB_TOKEN || process.env.DISCORD_TOKEN || '').trim().replace(/^['"]+|['"]+$/g, ''),
 
-  // Sunucu (Guild) ID
+  // Ana Sunucu (Guild) ID — Üye/rol/kayıt/uyarı işlemleri her zaman burada yapılır
   GUILD_ID: (process.env.GUILD_ID || '1559313292651008040').trim().replace(/^['"]+|['"]+$/g, ''),
+
+  // ---- YÖNETİM SUNUCUSU (yetkili kanalları) ----
+  MANAGEMENT_GUILD_ID: '1581738878061256948',
+  STAFF_CHANNELS: {
+    REGISTRATION_APPLICATIONS: '1581741748294779021', // Kayıt Onay
+    BANNED_WORDS_LOG: '1581742056806547628',          // Yasaklı kelime
+    WARNING_PANEL: '1581742664708137161',             // Uyarı Panel
+    STORE_NOTIFICATIONS: '1581743616634654801',       // Genel (mağaza bildirimleri)
+    AUDIT_LOG: '1582445776217448499',                 // Denetim logları
+  },
+  // Yalnızca eski mesajları yeni kanala taşımak ve temizlemek için (eski kanal silinirse sorun çıkmaz)
+  LEGACY_STAFF_CHANNELS: {
+    REGISTRATION_APPLICATIONS: '1559621928187199488',
+    WARNING_PANEL: '1563923294602666125',
+    BANNED_WORDS_LOG: '1563911595590156361',
+    AUDIT_LOG: '1570045724580913152',
+    STORE_NOTIFICATIONS: '1581069366231834744',
+  },
+  // Yönetim sunucusunda kimin etiketleneceği (ana sunucu rolleri orada ÇALIŞMAZ)
+  MANAGEMENT_PING: {
+    STORE_MODE: STORE_ROLE_IDS.length > 0 ? 'roles' : 'everyone', // 'roles' | 'everyone' | 'none'
+    STORE_ROLE_IDS,                                               // yönetim sunucusundaki rol kimlikleri
+    ALERT_ROLE_IDS: [],                                           // sistem uyarılarında etiketlenecek yönetim rolleri
+  },
 
   // REST API Port ve Gizli Anahtar (Authorization: Bearer <API_SECRET>)
   PORT: process.env.PORT || 3000,
@@ -17,24 +44,14 @@ module.exports = {
   // Web Sitesi Geri Bildirim Kanalı ID'si
   FEEDBACK_CHANNEL_ID: (process.env.FEEDBACK_CHANNEL_ID || '1570061735665078392').trim().replace(/^['"]+|['"]+$/g, ''),
 
-  // Kanal ID'leri
+  // Kanal ID'leri (ana sunucuda kalan kanallar; taşınan 5 yetkili kanalı yukarıdaki STAFF_CHANNELS içindedir)
   CHANNELS: {
     // Kayıt Paneli ve Başvuruların Yapıldığı Kanal
     REGISTER: '1559605626198302741',
-    // Yetkililerin Başvuruları Onaylayıp/Reddettiği Kanal
-    STAFF_APPROVAL: '1559621928187199488',
     // İsim Rengi Seçim Paneli Kanalı
     COLOR_PANEL: '1559605214690934854',
-    // Küfür / Uygunsuz İçerik Log Kanalı
-    PROFANITY_LOG: '1563911595590156361',
-    // Uyarı Verme Paneli Kanalı
-    WARNING_PANEL: '1563923294602666125',
-    // Uyarıların Düşeceği Bildirim / Log Kanalı
+    // Uyarıların Düşeceği Bildirim / Log Kanalı (herkese açık, ana sunucuda kalır)
     WARNING_LOG: '1563923439121604720',
-    // Web Paneli Denetim Loglarının Gönderileceği Kanal
-    WEB_AUDIT_LOG: (process.env.WEB_AUDIT_LOG_CHANNEL_ID || '1570045724580913152').trim(),
-    // Kayıt Düzenleme (/kayıt-düzenle) Detaylı Denetim Log Kanalı
-    REGISTRATION_EDIT_LOG: '1570045724580913152',
     // Web Sitesi Geri Bildirim (Feedback Pill) Kanalı
     FEEDBACK_CHANNEL: (process.env.FEEDBACK_CHANNEL_ID || '1570061735665078392').trim(),
     // Sadece Medya Paylaşım Kanalı

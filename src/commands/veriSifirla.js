@@ -12,6 +12,8 @@ const {
 
 const config = require('../../config');
 const database = require('../utils/database');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 
 let isResetInProgress = false;
 
@@ -23,6 +25,29 @@ function isDeveloper(member, guild) {
   if (guild && guild.ownerId === member.id) return true;
   if (config.ROLES.DEVELOPER && member.roles?.cache?.has(config.ROLES.DEVELOPER)) return true;
   return false;
+}
+
+/**
+ * K2: /veri-sifirla yetkisini ANA sunucu sahibi veya ANA sunucu Developer rolü üzerinden doğrular.
+ */
+async function isMainVeriSifirlaDeveloper(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    const mainGuild = getMainGuild(clientObj, config.GUILD_ID);
+    if (!mainGuild) return false;
+    if (String(mainGuild.ownerId || '') === String(uid)) return true;
+    const mainMember = await getMainMember(clientObj, config.GUILD_ID, uid);
+    if (!mainMember) return false;
+    return config.ROLES.DEVELOPER
+      ? userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [config.ROLES.DEVELOPER])
+      : false;
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return isDeveloper(interaction?.member, interaction?.guild);
 }
 
 /**
@@ -151,10 +176,10 @@ module.exports = {
   getResetLockStatus: () => isResetInProgress,
 
   async execute(interaction) {
-    // 1. Yetki Kontrolü: Yalnızca Developer veya Sunucu Sahibi
-    if (!isDeveloper(interaction.member, interaction.guild)) {
+    // 1. Yetki Kontrolü: Yalnızca ANA sunucu Developer veya Ana Sunucu Sahibi (K2)
+    if (!(await isMainVeriSifirlaDeveloper(interaction))) {
       return interaction.reply({
-        content: `❌ Bu komutu yalnızca Sunucu Sahibi veya <@&${config.ROLES.DEVELOPER}> rolüne sahip Developer kullanabilir!`,
+        content: `❌ Bu komutu yalnızca ana sunucudaki Sunucu Sahibi veya **Developer** kullanabilir!`,
         ephemeral: true,
       });
     }
@@ -297,11 +322,15 @@ module.exports = {
       });
     }
 
-    // 6. Sıfırlamayı Yürüt
+    // 6. Sıfırlamayı Yürüt (K1: hedef sunucu ana sunucudur)
     await modalSubmit.deferReply({ ephemeral: true });
 
+    const mainGuild =
+      (interaction.client?.guilds?.cache && getMainGuild(interaction.client, config.GUILD_ID)) ||
+      interaction.guild;
+
     const result = await performReset({
-      guild: interaction.guild,
+      guild: mainGuild,
       scope,
       executorId: interaction.user.id,
       executorTag: interaction.user.tag,
@@ -341,11 +370,13 @@ module.exports = {
 
     await modalSubmit.editReply({ embeds: [successEmbed] });
 
-    // 8. Uyarı Log Kanalına Bilgi Gönder
-    if (interaction.guild && config.CHANNELS.WARNING_LOG) {
+    // 8. Yönetim sunucusundaki AUDIT_LOG kanalına güvenlik bildirimi gönder
+    if (interaction.guild) {
       try {
-        const logChannel = interaction.guild.channels.cache.get(config.CHANNELS.WARNING_LOG);
-        if (logChannel) {
+        const logChannel = await resolveAuditLogChannel(interaction.client, interaction.guild);
+        if (logChannel && typeof logChannel.send === 'function') {
+          const disp = interaction.member?.displayName || interaction.user.globalName || interaction.user.username || interaction.user.id;
+          const uname = interaction.user.username || interaction.user.tag || interaction.user.id;
           const auditEmbed = new EmbedBuilder()
             .setTitle(`🚨 [GÜVENLİK BİLDİRİMİ] Sunucu Veri Sıfırlama Gerçekleştirildi`)
             .setColor(config.COLORS.DANGER || 0xED4245)
@@ -353,7 +384,11 @@ module.exports = {
               `Developer yetkisine sahip bir kullanıcı tarafından sunucu veritabanı sıfırlama işlemi yürütüldü.`
             )
             .addFields(
-              { name: '👮 İşlemi Gerçekleştiren', value: `<@${interaction.user.id}> (\`${interaction.user.tag}\`)`, inline: true },
+              {
+                name: '👮 İşlemi Gerçekleştiren',
+                value: `<@${interaction.user.id}> (${disp} (@${uname}) • ${interaction.user.id})`,
+                inline: true,
+              },
               { name: '🎯 Kapsam', value: `\`${scopeLabel}\``, inline: true },
               { name: '💾 Otomatik Alınan Güvenlik Yedeği', value: `\`${result.backupFile}\``, inline: false },
               {
@@ -371,7 +406,12 @@ module.exports = {
             .setFooter({ text: `${config.BRAND_NAME} • Güvenlik Denetim Kaydı` })
             .setTimestamp();
 
-          await logChannel.send({ embeds: [auditEmbed] });
+          const alertMentions = resolveManagementAlertMentions(config);
+          await logChannel.send({
+            content: alertMentions.prefix ? alertMentions.prefix.trim() : undefined,
+            embeds: [auditEmbed],
+            allowedMentions: alertMentions.allowedMentions,
+          });
         }
       } catch (logErr) {
         console.warn('[VERİ SIFIRLA LOG HATASI]:', logErr.message);

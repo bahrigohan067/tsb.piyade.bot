@@ -9,6 +9,12 @@ const config = require('../../config');
 const database = require('./database');
 const { analyzeMessage } = require('./profanityFilter');
 const { resolveLang } = require('./i18n');
+const { channelUrl, messageUrl } = require('./crossGuild');
+const { getStaffChannel, isStaffChannelId } = require('./staffChannels');
+
+// Yönetim sunucusundaki yasaklı kelime log kanalı bulunamazsa saatlik uyarı sınırı
+const STAFF_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMissingBannedLogWarnAt = 0;
 
 // Kullanıcıya DM spam'ini önlemek için bekleme süresi (aynı kişiye en fazla 15 sn'de bir DM)
 const dmCooldowns = new Map();
@@ -28,14 +34,14 @@ function toCodeBlock(content, max = 1000) {
   return `\`\`\`\n${trimmed}\n\`\`\``;
 }
 
-/** Üyenin en yüksek 5 rolünü etiket olarak döndürür */
+/** K3: Üyenin en yüksek 5 rolünün adını düz metin olarak döndürür (yönetim sunucusunda rol etiketi çalışmaz) */
 function getTopRoles(member) {
   if (!member) return '`Bilinmiyor`';
   const roles = member.roles.cache
     .filter((r) => r.id !== member.guild.id)
     .sort((a, b) => b.position - a.position)
     .first(5);
-  return roles.length > 0 ? roles.map((r) => `<@&${r.id}>`).join(' ') : '`Rol yok`';
+  return roles.length > 0 ? roles.map((r) => r.name).join(', ') : '`Rol yok`';
 }
 
 /**
@@ -105,24 +111,29 @@ function buildWarningDm(message, result, violationCount) {
 function buildLogMessage(message, result, violationCount, dmStatus) {
   const member = message.member;
   const author = message.author;
+  const disp = member?.displayName || author.globalName || author.username || author.id;
+  const uname = author.username || author.tag || author.id;
+  const chanId = message.channel?.id || message.channelId;
+  const fullChannelUrl = channelUrl(message.guild.id, chanId);
+  const fullMsgUrl = messageUrl(message.guild.id, chanId, message.id);
 
   const embed = new EmbedBuilder()
     .setTitle('🚨 Uygunsuz İçerik Tespit Edildi')
     .setColor(config.COLORS.DANGER)
     .setThumbnail(author.displayAvatarURL({ size: 256 }))
     .setDescription(
-      `<@${author.id}> adlı kullanıcının mesajında **${result.category}** tespit edildi.\n` +
+      `<@${author.id}> (${disp} (@${uname}) • ${author.id}) adlı kullanıcının mesajında **${result.category}** tespit edildi.\n` +
       `-# Mesaj silinmedi, yerinde duruyor. Kullanıcıya uyarı gönderildi.`
     )
     .addFields(
       {
         name: '👤 Kullanıcı',
-        value: `<@${author.id}>\n\`${author.tag}\`\n\`${author.id}\``,
+        value: `<@${author.id}>\n${disp} (@${uname}) • ${author.id}`,
         inline: true,
       },
       {
-        name: '📍 Kanal',
-        value: `<#${message.channel.id}>\n\`#${message.channel.name}\``,
+        name: '📍 Kanal & Mesaj',
+        value: `\`#${message.channel?.name || chanId}\`\n${fullChannelUrl}\n${fullMsgUrl}`,
         inline: true,
       },
       {
@@ -209,25 +220,31 @@ function buildLogMessage(message, result, violationCount, dmStatus) {
       .setLabel('Mesaja Git')
       .setEmoji('🔗')
       .setStyle(ButtonStyle.Link)
-      .setURL(message.url)
+      .setURL(message.url || fullMsgUrl)
   );
 
+  // K3: Ana sunucunun <@&rol> etiketi yönetim sunucusunda çalışmaz; yönetim alert rolleri varsa etiketle
+  const alertRoles = Array.isArray(config.MANAGEMENT_PING?.ALERT_ROLE_IDS)
+    ? config.MANAGEMENT_PING.ALERT_ROLE_IDS.map(String).filter(Boolean)
+    : [];
+  const pingPrefix = alertRoles.length > 0 ? `${alertRoles.map((r) => `<@&${r}>`).join(' ')} ` : '';
+
   return {
-    content: `<@&${config.ROLES.MESSAGE_MODERATOR}> 🚨 **Uygunsuz içerik bildirimi!**`,
+    content: `${pingPrefix}🚨 **Uygunsuz içerik bildirimi!** (Mesaj Denetimcisi)`,
     embeds: [embed],
     components: [row],
-    // Sadece Mesaj Denetimcisi rolü etiketlenir; kullanıcı vb. etiketler bildirim atmaz
-    allowedMentions: { parse: [], roles: [config.ROLES.MESSAGE_MODERATOR] },
+    allowedMentions: { parse: [], roles: alertRoles },
   };
 }
 
 /**
- * Bir mesajı inceler; uygunsuz içerik varsa kullanıcıya DM atar ve log kanalına detaylı kart gönderir.
+ * Bir mesajı inceler; uygunsuz içerik varsa kullanıcıya DM atar ve yönetim log kanalına detaylı kart gönderir.
  * Mesaj SİLİNMEZ.
  */
 async function moderateMessage(message) {
   if (!message || !message.guild || !message.author || message.author.bot) return;
-  if (message.channelId === config.CHANNELS.PROFANITY_LOG) return;
+  if (config.MANAGEMENT_GUILD_ID && String(message.guild.id) === String(config.MANAGEMENT_GUILD_ID)) return;
+  if (isStaffChannelId(config, message.channelId)) return;
 
   // Kayıtlı Piyade AI özel alt başlıkları küfür filtresi taramasından muaftır (AI kendi güvenlik katmanıyla çalışır)
   if (config.AI?.EXEMPT_FROM_PROFANITY_FILTER !== false && database.isAiThread(message.channelId)) {
@@ -266,13 +283,17 @@ async function moderateMessage(message) {
     }
   }
 
-  // 2. Yetkili Log Kanalı (Kırmızı detaylı kart)
-  const logChannel =
-    message.guild.channels.cache.get(config.CHANNELS.PROFANITY_LOG) ||
-    (await message.guild.channels.fetch(config.CHANNELS.PROFANITY_LOG).catch(() => null));
+  // 2. Yetkili Log Kanalı (Yönetim sunucusunda BANNED_WORDS_LOG)
+  const clientObj = message.client || message.guild?.client;
+  const logChannel = clientObj ? await getStaffChannel(clientObj, config, 'BANNED_WORDS_LOG') : null;
 
   if (!logChannel) {
-    console.warn(`[KÜFÜR FİLTRESİ] Log kanalı (${config.CHANNELS.PROFANITY_LOG}) bulunamadı!`);
+    if (Date.now() - lastMissingBannedLogWarnAt >= STAFF_CH_WARN_INTERVAL_MS) {
+      lastMissingBannedLogWarnAt = Date.now();
+      console.warn(
+        `[KÜFÜR FİLTRESİ] Yönetim sunucusu log kanalı (${config.STAFF_CHANNELS?.BANNED_WORDS_LOG || 'tanımsız'}) bulunamadı; bildirim atlandı.`
+      );
+    }
     return;
   }
 

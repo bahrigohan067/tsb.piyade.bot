@@ -162,17 +162,21 @@ function detectLocal(rawText) {
 // YAPAY ZEKA KATMANI (GEMINI)
 // ==========================================
 
+const { AiGate } = require('./aiGate');
+const aiGate = new AiGate({ name: 'YZ FİLTRE', maxConcurrent: 2, maxQueue: 30, cacheTtlMs: 10 * 60 * 1000 });
+const aiKey = (text) => require('crypto').createHash('sha1').update(String(text).toLowerCase().replace(/\s+/g, ' ').trim()).digest('hex');
+
 const GEMINI_API_KEY = (process.env.GEMINI_API_KEY || '').trim();
 const GEMINI_MODEL = (process.env.GEMINI_MODEL || 'gemini-3.8-flash').trim();
 const GEMINI_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
 
-const aiCache = new Map();           // normalize edilmiş mesaj -> sonuç
 const aiUserLast = new Map();        // userId -> son çağrı zamanı
 let aiCallTimes = [];                // Son 1 dakikadaki çağrılar
 let aiBackoffUntil = 0;              // 429 durumunda bekleme
 
 const AI_MAX_PER_MINUTE = 20;
 const AI_USER_GAP_MS = 4000;
+const AI_TIMEOUT_MS = 8000;
 
 const SYSTEM_PROMPT = `Sen Piyade adlı çok oyunlu oyuncu topluluğunun (Roblox, CS2, Zula, Minecraft vb.) Türkçe/İngilizce içerik moderasyon sınıflandırıcısısın.
 Görevin: Kullanıcı mesajında küfür, hakaret, argo, cinsel içerikli küfür, nefret söylemi veya tehdit olup olmadığını belirlemek.
@@ -193,25 +197,92 @@ function aiAvailable() {
 }
 
 /**
- * Yapay zeka ile mesajı sınıflandırır. Hata/limit durumunda null döner (mesaj geçer).
+ * 429 yanıtındaki Retry-After başlığından bekleme süresini (sn) hesaplar: en az 30, en çok 300 sn; yoksa 60 sn.
  */
-async function detectWithAI(rawText, userId) {
-  if (!aiAvailable()) return null;
+function parseRetryAfterMs(headers) {
+  const raw = headers && typeof headers.get === 'function' ? headers.get('retry-after') : headers?.['retry-after'];
+  const sec = Number(raw);
+  if (Number.isFinite(sec) && sec > 0) {
+    return Math.min(300, Math.max(30, Math.ceil(sec))) * 1000;
+  }
+  return 60 * 1000;
+}
 
+/**
+ * Tekil Gemini HTTP çağrısı. Hata/limit durumunda Error fırlatır (aiGate sayacına düşer, konsol spam olmaz).
+ * Küfür yoksa önbelleğe yazılabilmesi için { flagged: false } döner.
+ */
+async function callGeminiProfanityRaw(cleaned, { fetchImpl = globalThis.fetch, apiKey = GEMINI_API_KEY, model = GEMINI_MODEL, timeoutMs = AI_TIMEOUT_MS, nowFn = () => Date.now() } = {}) {
+  const response = await fetchImpl(GEMINI_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify({
+      model,
+      temperature: 0,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: SYSTEM_PROMPT },
+        { role: 'user', content: `Sınıflandırılacak mesaj:\n"""\n${cleaned.slice(0, 800)}\n"""` },
+      ],
+    }),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+
+  if (response.status === 429) {
+    aiBackoffUntil = nowFn() + parseRetryAfterMs(response.headers);
+    const err = new Error('HTTP_429');
+    err.status = 429;
+    throw err;
+  }
+  if (!response.ok) {
+    const err = new Error(`HTTP_${response.status}`);
+    err.status = response.status;
+    throw err;
+  }
+
+  const data = await response.json();
+  const text = data?.choices?.[0]?.message?.content || '';
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) return { flagged: false };
+
+  const parsed = JSON.parse(jsonMatch[0]);
+  if (parsed.violation === true) {
+    return {
+      flagged: true,
+      matches: Array.isArray(parsed.matched_words) ? parsed.matched_words.slice(0, 10).map(String) : [],
+      category: parsed.category && parsed.category !== 'Yok' ? String(parsed.category) : 'Küfür / Argo',
+      severity: ['Düşük', 'Orta', 'Yüksek'].includes(parsed.severity) ? parsed.severity : 'Orta',
+      reason: parsed.reason ? String(parsed.reason).slice(0, 300) : null,
+    };
+  }
+  return { flagged: false };
+}
+
+/**
+ * Yapay zeka ile mesajı sınıflandırır. Hata/limit/eleme durumunda null döner (yerel filtre çalışmaya devam eder).
+ */
+async function detectWithAI(rawText, userId, options = {}) {
+  const apiKey = options.apiKey !== undefined ? options.apiKey : GEMINI_API_KEY;
+  if (!apiKey) return null;
+  if (options.isBot) return null; // Yazar bot ise gereksiz AI çağrısını ele
+
+  // Not: "/" ile başlayan metin sohbet mesajlarını elemiyoruz; kötü niyetli kişi başına "/" koyarak AI katmanını atlatabilir.
   const cleaned = String(rawText || '')
-    .replace(/<a?:\w+:\d+>|<@[!&]?\d+>|<#\d+>|https?:\/\/\S+/gi, ' ')
+    .replace(/<a?:\w+:\d+>|<@[!&]?\d+>|<#\d+>/gi, ' ') // özel emojiler ve etiketler
+    .replace(/(?:https?:\/\/|www\.|discord\.gg\/|discord(?:app)?\.com\/invite\/)\S+/gi, ' ') // yalnızca bağlantıları temizle
     .replace(/\b(a+m+k+|a+q+|a+w+q*|a+m+q+)\b/gi, ' ') // Serbest kelimeleri YZ'ye göndermeden önce temizle
     .replace(/\s+/g, ' ')
     .trim();
 
-  // Çok kısa veya harf içermeyen mesajları atla
-  if (cleaned.length < 4 || !/[a-zçğıöşü]{2,}/i.test(cleaned)) return null;
+  // Çok kısa (< 3 karakter) veya yalnızca emoji/noktalama/sayı/bağlantı olan mesajları ele
+  if (cleaned.length < 3 || !/[a-zçğıöşü]{2,}/i.test(cleaned)) return null;
 
-  const now = Date.now();
+  const nowFn = options.nowFn || (() => Date.now());
+  const now = nowFn();
   if (now < aiBackoffUntil) return null;
-
-  const cacheKey = cleaned.toLowerCase().slice(0, 500);
-  if (aiCache.has(cacheKey)) return aiCache.get(cacheKey);
 
   // Kullanıcı başına ve dakika başına limit
   const lastUser = aiUserLast.get(userId) || 0;
@@ -222,72 +293,29 @@ async function detectWithAI(rawText, userId) {
   aiUserLast.set(userId, now);
   aiCallTimes.push(now);
 
-  try {
-    const response = await fetch(GEMINI_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${GEMINI_API_KEY}`,
-      },
-      body: JSON.stringify({
-        model: GEMINI_MODEL,
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT },
-          { role: 'user', content: `Sınıflandırılacak mesaj:\n"""\n${cleaned.slice(0, 800)}\n"""` },
-        ],
-      }),
-      signal: AbortSignal.timeout(7000),
-    });
-
-    if (response.status === 429) {
-      aiBackoffUntil = Date.now() + 60000;
-      console.warn('[YZ FİLTRE] Gemini kota sınırı (429). 60 sn boyunca yapay zeka katmanı beklemede.');
-      return null;
-    }
-    if (!response.ok) {
-      console.warn(`[YZ FİLTRE] Gemini API hatası: HTTP ${response.status}`);
-      return null;
-    }
-
-    const data = await response.json();
-    const text = data?.choices?.[0]?.message?.content || '';
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) return null;
-
-    const parsed = JSON.parse(jsonMatch[0]);
-    const result = parsed.violation === true
-      ? {
-          flagged: true,
-          matches: Array.isArray(parsed.matched_words) ? parsed.matched_words.slice(0, 10).map(String) : [],
-          category: parsed.category && parsed.category !== 'Yok' ? String(parsed.category) : 'Küfür / Argo',
-          severity: ['Düşük', 'Orta', 'Yüksek'].includes(parsed.severity) ? parsed.severity : 'Orta',
-          reason: parsed.reason ? String(parsed.reason).slice(0, 300) : null,
-        }
-      : null;
-
-    aiCache.set(cacheKey, result);
-    if (aiCache.size > 500) aiCache.delete(aiCache.keys().next().value);
-    return result;
-  } catch (err) {
-    console.warn('[YZ FİLTRE] Yapay zeka sorgusu başarısız:', err.message);
-    return null;
-  }
+  const gate = options.gate || aiGate;
+  const sonuc = await gate.run(aiKey(cleaned), () => callGeminiProfanityRaw(cleaned, { ...options, apiKey, nowFn }));
+  return sonuc && sonuc.flagged ? sonuc : null;
 }
 
 /**
  * Mesajı önce yerel filtre, ardından (gerekirse) yapay zeka ile inceler.
  * @returns {Promise<null | { method: string, matches: string[], category: string, severity: string, reason?: string }>}
  */
-async function analyzeMessage(rawText, userId) {
+async function analyzeMessage(rawText, userId, options = {}) {
   const local = detectLocal(rawText);
   if (local) return { ...local, method: 'Yerel Akıllı Filtre' };
 
-  const ai = await detectWithAI(rawText, userId);
+  const ai = await detectWithAI(rawText, userId, options);
   if (ai) return { ...ai, method: `Yapay Zeka (${GEMINI_MODEL})` };
 
   return null;
+}
+
+function _resetAiStateForTests() {
+  aiBackoffUntil = 0;
+  aiUserLast.clear();
+  aiCallTimes = [];
 }
 
 module.exports = {
@@ -296,4 +324,7 @@ module.exports = {
   detectWithAI,
   aiAvailable,
   tokenize,
+  aiGate,
+  aiKey,
+  _resetAiStateForTests,
 };

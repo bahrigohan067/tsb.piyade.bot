@@ -19,6 +19,10 @@ const database = require('../utils/database');
 const { handleColorButton, createEnglishColorGuideEmbed } = require('../utils/colorManager');
 const {
   handleWarningButton,
+  handleWarningFindButton,
+  handleWarningFindModalSubmit,
+  handleWarningOpenButton,
+  handleWarningPickSelect,
   handleWarningUserSelected,
   handleVerbalWarnModalSubmit,
   handleOfficialWarnModalSubmit,
@@ -40,6 +44,7 @@ const {
   healLegacyLanguageOnInteraction,
 } = require('../utils/i18n');
 const { sanitizeInlineCode, escapeEmbedText } = require('../utils/inputSanitizer');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../utils/crossGuild');
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
@@ -431,6 +436,34 @@ function buildModalErrorPayload({ mask, genderCode, lang = 'tr', message = '', c
 }
 
 /**
+ * K1: Etkileşim yönetim sunucusundan gelse bile üye/rol/thread işlemleri için ANA sunucuyu çözümler.
+ */
+function resolveMainGuildForInteraction(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  const cachedMain = clientObj?.guilds?.cache ? getMainGuild(clientObj, config.GUILD_ID) : null;
+  if (cachedMain) return cachedMain;
+  if (interaction?.guild && String(interaction.guild.id) === String(config.GUILD_ID)) {
+    return interaction.guild;
+  }
+  return null;
+}
+
+/**
+ * K3: Yönetim sunucusundaki onay/red kartı alanlarında yetkili adını standart biçimde yazar.
+ */
+function formatStaffCardActor(interaction, mainMember = null) {
+  const uid = String(interaction?.user?.id || '');
+  const disp =
+    mainMember?.displayName ||
+    interaction?.member?.displayName ||
+    interaction?.user?.globalName ||
+    interaction?.user?.username ||
+    uid;
+  const uname = interaction?.user?.username || interaction?.user?.tag || uid;
+  return `<@${uid}> (${disp} (@${uname}) • ${uid})`;
+}
+
+/**
  * Kayıt yetkilisi yetkisi kontrolü (Onayla & Reddet butonları için).
  */
 function hasRegistrationStaffPermission(member) {
@@ -445,6 +478,34 @@ function hasRegistrationStaffPermission(member) {
     config.ROLES.COMMUNITY_OFFICIAL,
   ].filter(Boolean);
   return staffRoleIds.some((rId) => member.roles?.cache?.has?.(rId));
+}
+
+/**
+ * K2: Tıklayan kişinin yetkisini daima ANA sunucudaki rolleri üzerinden doğrular.
+ * Yönetim sunucusundaki roller veya Administrator izni tek başına sayılmaz.
+ */
+async function hasMainRegistrationStaffPermission(interaction) {
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    const mainMember = await getMainMember(clientObj, config.GUILD_ID, uid);
+    if (!mainMember) return false;
+    if (mainMember.permissions?.has?.(PermissionFlagsBits.Administrator)) return true;
+    const staffRoleIds = [
+      config.ROLES.STAFF,
+      config.ROLES.STAFF_GENERAL,
+      config.ROLES.TRYOUT_STAFF,
+      config.ROLES.DEVELOPER,
+      config.ROLES.FOUNDER,
+      config.ROLES.COMMUNITY_OFFICIAL,
+    ].filter(Boolean);
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, staffRoleIds);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasRegistrationStaffPermission(interaction?.member);
 }
 
 module.exports = {
@@ -750,12 +811,20 @@ module.exports = {
           return handleColorButton(interaction, roleId);
         }
 
-        // [F] UYARI SİSTEMİ: SÖZLÜ UYARI & RESMİ UYARI BUTONLARI
+        // [F] UYARI SİSTEMİ: SÖZLÜ UYARI & RESMİ UYARI & ÜYE BUL BUTONLARI
         if (interaction.customId === 'btn_warn_verbal') {
           return handleWarningButton(interaction, 'verbal');
         }
         if (interaction.customId === 'btn_warn_official') {
           return handleWarningButton(interaction, 'official');
+        }
+        if (interaction.customId.startsWith('btn_warn_find:')) {
+          const mode = interaction.customId.split(':')[1] === 'verbal' ? 'verbal' : 'official';
+          return handleWarningFindButton(interaction, mode);
+        }
+        if (interaction.customId.startsWith('btn_warn_open:')) {
+          const [, mode, targetUserId] = interaction.customId.split(':');
+          return handleWarningOpenButton(interaction, mode === 'verbal' ? 'verbal' : 'official', targetUserId);
         }
 
         // [G] UYARI SİSTEMİ: KANIT GÖRSELİ YÜKLE / PAS GEÇ BUTONLARI
@@ -837,6 +906,12 @@ module.exports = {
 
       // 4. AÇILIR MENÜ (STRING SELECT MENU) ETKİLEŞİMLERİ
       if (interaction.isStringSelectMenu()) {
+        // Uyarı Sistemi çoklu arama sonucu seçimi: select_warn_pick:<mode>
+        if (interaction.customId.startsWith('select_warn_pick:')) {
+          const mode = interaction.customId.split(':')[1] === 'verbal' ? 'verbal' : 'official';
+          return handleWarningPickSelect(interaction, mode);
+        }
+
         // Özel Oda seçme menüsü: pr_pick:<userId>
         if (privateRoomManager.isPrivateRoomCustomId(interaction.customId)) {
           return privateRoomManager.handleSelectMenu(interaction);
@@ -908,6 +983,12 @@ module.exports = {
         // [B2] Site Google Başvurusu Yetkili Red Sebebi Formu (sapp_no_modal:<id>)
         if (siteApplicationService.isSiteApplicationCustomId(interaction.customId)) {
           return siteApplicationService.handleModalSubmit(interaction);
+        }
+
+        // [B3] Uyarı Sistemi Ana Sunucuda Üye Bul Modal Gönderimi (modal_warn_find:<mode>)
+        if (interaction.customId.startsWith('modal_warn_find:')) {
+          const mode = interaction.customId.split(':')[1] === 'verbal' ? 'verbal' : 'official';
+          return handleWarningFindModalSubmit(interaction, mode);
         }
 
         // [C] Sözlü Uyarı Formu Gönderimi
@@ -1046,9 +1127,9 @@ async function handleRegistrationModalSubmit(interaction) {
  * Yetkili ✅ ONAYLA butonuna bastığında çalışan fonksiyon.
  */
 async function handleApprove(interaction, applicantId) {
-  if (!hasRegistrationStaffPermission(interaction.member)) {
+  if (!(await hasMainRegistrationStaffPermission(interaction))) {
     return interaction.reply({
-      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!',
+      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
@@ -1070,10 +1151,17 @@ async function handleApprove(interaction, applicantId) {
       });
     }
 
-    const applicantMember = await interaction.guild.members.fetch(applicantId).catch(() => null);
+    const mainGuild = resolveMainGuildForInteraction(interaction);
+    if (!mainGuild) {
+      return interaction.editReply({
+        content: '❌ Ana sunucuya ulaşılamadı.',
+      });
+    }
+
+    const applicantMember = await mainGuild.members.fetch(applicantId).catch(() => null);
     if (!applicantMember) {
       return interaction.editReply({
-        content: '❌ Başvuru sahibi kullanıcı sunucuda bulunamadı!',
+        content: '❌ Bu üye ana sunucuda bulunamadı.',
       });
     }
 
@@ -1106,7 +1194,7 @@ async function handleApprove(interaction, applicantId) {
     // Hata durumunda başvuru AKTİF kalır, tekrar basınca kaldığı yerden güvenle devam eder (idempotent).
     for (const roleId of config.ROLES.APPROVED_ROLES || []) {
       if (!roleId) continue;
-      const guildRole = interaction.guild.roles.cache.get(roleId);
+      const guildRole = mainGuild.roles.cache.get(roleId);
       if (!guildRole) {
         nonBlockingWarnings.push(`⚠️ Genel rol (\`${roleId}\`) sunucuda bulunamadı.`);
         continue;
@@ -1123,7 +1211,7 @@ async function handleApprove(interaction, applicantId) {
       } catch (roleErr) {
         console.error(`[ROL EKLEME HATASI] Rol (${roleId}) verilemedi:`, roleErr);
         return interaction.editReply({
-          content: `❌ <@&${roleId}> rolü verilirken hata oluştu: ${roleErr.message}. Lütfen botun yetki ve rol sırasını kontrol ediniz. Başvuru aktif tutuldu, düzelttikten sonra tekrar Onayla butonuna basabilirsiniz.`,
+          content: `❌ **${guildRole.name}** (\`${roleId}\`) rolü verilirken hata oluştu: ${roleErr.message}. Lütfen botun yetki ve rol sırasını kontrol ediniz. Başvuru aktif tutuldu, düzelttikten sonra tekrar Onayla butonuna basabilirsiniz.`,
         });
       }
     }
@@ -1131,8 +1219,8 @@ async function handleApprove(interaction, applicantId) {
     // 2. Cinsiyet Rolünü Ver (Idempotent)
     const { isFemale } = parseGenderInput(activeApp?.gender);
     const genderRoleId = isFemale ? config.ROLES.FEMALE : config.ROLES.MALE;
-    if (genderRoleId && interaction.guild.roles.cache.has(genderRoleId)) {
-      const genderRole = interaction.guild.roles.cache.get(genderRoleId);
+    if (genderRoleId && mainGuild.roles.cache.has(genderRoleId)) {
+      const genderRole = mainGuild.roles.cache.get(genderRoleId);
       try {
         if (!applicantMember.roles.cache.has(genderRoleId)) {
           await applicantMember.roles.add(
@@ -1162,7 +1250,7 @@ async function handleApprove(interaction, applicantId) {
         continue;
       }
 
-      const gameRole = interaction.guild.roles.cache.get(roleId);
+      const gameRole = mainGuild.roles.cache.get(roleId);
       if (!gameRole) {
         nonBlockingWarnings.push(
           `⚠️ ${gameCfg.emoji} **${gameLabelTr}** rolü (\`${roleId}\`) sunucuda bulunamadı.`
@@ -1242,7 +1330,7 @@ async function handleApprove(interaction, applicantId) {
             .setTitle('✅ Kayıt Başvurusu Onaylandı')
             .addFields({
               name: '👮 Onaylayan Yetkili',
-              value: `<@${interaction.user.id}> (\`${interaction.user.tag}\`)`,
+              value: formatStaffCardActor(interaction),
               inline: false,
             });
 
@@ -1283,10 +1371,10 @@ async function handleApprove(interaction, applicantId) {
       });
     } catch (dmErr) {}
 
-    // 9. Özel Kayıt Odasını Sil
+    // 9. Özel Kayıt Odasını Sil (özel oda ana sunucudadır)
     if (activeApp.threadId) {
       try {
-        const thread = await interaction.guild.channels.fetch(activeApp.threadId).catch(() => null);
+        const thread = await mainGuild.channels.fetch(activeApp.threadId).catch(() => null);
         if (thread) {
           await thread.delete('Kayıt işlemi tamamlandı - Özel oda silindi.');
         }
@@ -1318,9 +1406,9 @@ async function handleApprove(interaction, applicantId) {
  * Yetkili ✖️ REDDET butonuna bastığında sebep girmesi için Modal açar.
  */
 async function handleRejectButton(interaction, applicantId) {
-  if (!hasRegistrationStaffPermission(interaction.member)) {
+  if (!(await hasMainRegistrationStaffPermission(interaction))) {
     return interaction.reply({
-      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir!',
+      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.',
       ephemeral: true,
     });
   }
@@ -1347,12 +1435,22 @@ async function handleRejectButton(interaction, applicantId) {
  * Yetkili Reddetme Modalını onayladığında çalışan fonksiyon.
  */
 async function handleRejectModalSubmit(interaction, applicantId) {
+  if (!(await hasMainRegistrationStaffPermission(interaction))) {
+    return interaction.reply({
+      content: '❌ Bu işlemi sadece Kayıt Yetkilileri yapabilir! Ana sunucuda yetkili rolüne sahip olmalısın.',
+      ephemeral: true,
+    });
+  }
+
   await interaction.deferReply({ ephemeral: true });
 
   const rejectReason = interaction.fields.getTextInputValue('reject_reason').trim();
   const safeReason = escapeEmbedText(rejectReason, 480);
   const activeApp = database.getActiveApplication(applicantId);
-  const applicantMember = await interaction.guild.members.fetch(applicantId).catch(() => null);
+  const mainGuild = resolveMainGuildForInteraction(interaction);
+  const applicantMember = mainGuild
+    ? await mainGuild.members.fetch(applicantId).catch(() => null)
+    : null;
 
   database.removeActiveApplication(applicantId);
   database.setRejectedApplication(applicantId, {
@@ -1362,12 +1460,16 @@ async function handleRejectModalSubmit(interaction, applicantId) {
     games: activeApp ? activeApp.games : [],
   });
 
-  // 1. Yetkili Kartını Kırmızıya Çevir ve Sebebi Ekle
+  // 1. Yetkili Kartını Kırmızıya Çevir ve Sebebi Ekle (kart yönetim sunucusunda olabilir)
   try {
     if (activeApp && activeApp.staffChannelId && activeApp.staffMessageId) {
-      const staffChannel = await interaction.guild.channels
-        .fetch(activeApp.staffChannelId)
-        .catch(() => null);
+      const staffChannel =
+        (interaction.client?.channels
+          ? await interaction.client.channels.fetch(activeApp.staffChannelId).catch(() => null)
+          : null) ||
+        (interaction.guild
+          ? await interaction.guild.channels.fetch(activeApp.staffChannelId).catch(() => null)
+          : null);
       if (staffChannel) {
         const staffMsg = await staffChannel.messages
           .fetch(activeApp.staffMessageId)
@@ -1379,7 +1481,7 @@ async function handleRejectModalSubmit(interaction, applicantId) {
             .addFields(
               {
                 name: '👮 Reddeden Yetkili',
-                value: `<@${interaction.user.id}> (\`${interaction.user.tag}\`)`,
+                value: formatStaffCardActor(interaction),
                 inline: true,
               },
               {
@@ -1416,8 +1518,8 @@ async function handleRejectModalSubmit(interaction, applicantId) {
           .join(' • ')
       : '';
 
-  if (activeApp && activeApp.threadId) {
-    const threadRef = await interaction.guild.channels.fetch(activeApp.threadId).catch(() => null);
+  if (activeApp && activeApp.threadId && mainGuild) {
+    const threadRef = await mainGuild.channels.fetch(activeApp.threadId).catch(() => null);
     if (threadRef) {
       const rejectedThreadEmbed = new EmbedBuilder()
         .setTitle(
@@ -1449,7 +1551,7 @@ async function handleRejectModalSubmit(interaction, applicantId) {
 
       setTimeout(async () => {
         try {
-          const t = await interaction.guild.channels.fetch(activeApp.threadId).catch(() => null);
+          const t = await mainGuild.channels.fetch(activeApp.threadId).catch(() => null);
           if (t) {
             await t.delete('Kayıt başvurusu reddedildi (5 dakika süre doldu)');
           }

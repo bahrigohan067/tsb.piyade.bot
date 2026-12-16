@@ -4,6 +4,28 @@ Bu bot, **Piyade** oyuncu topluluğu için geliştirilmiş; **Roblox**, **CS2**,
 
 ---
 
+## 🏛️ Yönetim Sunucusu Mimarisi (`MANAGEMENT_GUILD_ID`)
+
+Bot aynı anda **Ana Sunucu** (`1559313292651008040`) ve **Yönetim Sunucusu** (`1581738878061256948`) üzerinde tam yetkili olarak çalışır. Üyelerle ilgili tüm herkese açık kanallar, kayıt kanalı ve özel thread'ler ana sunucuda kalırken; 5 iç yetkili/yönetim/bildirim kanalı `config.STAFF_CHANNELS` üzerinden yönetim sunucusunda toplanmıştır:
+
+| Görev (`config.STAFF_CHANNELS`) | Yönetim Sunucusu Kanalı | Eski Ana Sunucu Kanalı (`LEGACY_STAFF_CHANNELS`) |
+| :--- | :--- | :--- |
+| `REGISTRATION_APPLICATIONS` | `1581741748294779021` (**Kayıt Onay**) | `1559621928187199488` *(Kayıt Başvuru)* |
+| `WARNING_PANEL` | `1581742664708137161` (**Uyarı Panel**) | `1563923294602666125` *(Uyarı Panel)* |
+| `BANNED_WORDS_LOG` | `1581742056806547628` (**Yasaklı kelime**) | `1563911595590156361` *(Uygunsuz Kelime)* |
+| `AUDIT_LOG` | `1582445776217448499` (**Denetim logları**) | `1570045724580913152` *(Denetim Logu)* |
+| `STORE_NOTIFICATIONS` | `1581743616634654801` (**Genel — Mağaza Bildirimleri**) | `1581069366231834744` *(Mağaza Bildirimi)* |
+
+### Çift Sunucu Güvenlik Kuralları (K1–K5)
+* **K1 — Ana Sunucu İşlemleri:** Yönetim sunucusundan basılan tüm onay/red, uyarı, `/kayıt-düzenle`, `/dil-sifirla`, `/ses-aktarma` ve `/veri-sifirla` işlemleri daima ana sunucu nesnesi (`getMainGuild`) üzerinden yürütülür; üye ana sunucuda yoksa işlem reddedilir.
+* **K2 — Ana Sunucu Yetki Doğrulaması:** Buton/modal ve yetkili komutlarının yetki kontrolleri tıklayan kişinin **ana sunucudaki** rolleri üzerinden (`userHasAnyMainRole` / `getMainMember`) yapılır; yönetim sunucusundaki roller veya yöneticilik tek başına sayılmaz.
+* **K3 — Cross-Guild Biçimlendirme:** Yönetim sunucusuna atılan kart ve loglarda ana sunucuya ait `<#kanal>` veya `<@&rol>` etiketleri bozuk görüneceği için bunların yerine tam kanal URL'si (`channelUrl`/`messageUrl`), düz rol adı ve üye için `<@id> (Görünen Ad (@kullanıcıadı) • ID)` yazılır. Uyarı Paneli'nde `UserSelectMenu` yerine **🔍 Üye Bul** butonu kullanılır.
+* **K4 — Tek Merkez:** Tüm yetkili kanalları `config.STAFF_CHANNELS` ve `src/utils/staffChannels.js` üzerinden okunur.
+* **K5 — Eski Kanal Güvenliği:** Eski 5 kanal silinse bile bot çökmez, kanalı yeniden açmaz ve ilk açılışta bekleyen (`pending`) Discord/Site kayıt kartlarını yedeğini (`.bak-yonetim-tasima`) alarak idempotent şekilde yeni kanala taşır.
+* **Not:** **Yetkili Kuralları** (`1563924740710727882`) ana sunucuda kalmaya devam eder. Mağaza/uyarı pingleri `config.MANAGEMENT_PING` (`STORE_MODE`, `STORE_ROLE_IDS`, `ALERT_ROLE_IDS`) üzerinden yönetilir.
+
+---
+
 ## 🚀 Başlıca Özellikler
 
 ### 1. 🎮 Oyun Bazlı Çoklu Kayıt Sistemi (TR / EN)
@@ -29,7 +51,7 @@ Bu bot, **Piyade** oyuncu topluluğu için geliştirilmiş; **Roblox**, **CS2**,
   - `/kayıt-düzenle` (İngilizce istemcide `/edit-registration`, yalnızca **Developer** rolü): Seçilen kayıtlı üyenin mevcut kayıt anketini (Ad/Takma ad + oyun kullanıcı adları) **ön dolu** olarak açar ve kaydedilen değişikliklere göre veritabanını, sunucu takma adını ve kayıt oyun rollerini günceller.
     - *5 Alan Sınırı:* Discord modal penceresi en fazla **5 alan** desteklediğinden (1 Ad/Takma ad + en fazla 4 oyun) **cinsiyet bu komutta düzenlenmez**.
     - *Oyun Alanını Boşaltmanın Etkisi:* Bir oyunun alanı tamamen boş bırakılırsa o oyun üyenin kaydından kaldırılır ve ilgili kayıt oyun rolü geri alınır (en az 1 oyun dolu kalmalıdır; Roblox boşaltılırsa `robloxId` / `robloxProfileUrl` / `robloxUsername` temizlenir ve takma ad `<Ad>` biçimine döner; oyun aktiflik rollerine dokunulmaz).
-    - *Bildirimler ve Denetim Logu:* Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (herkese açık, etiketsiz) gider; tüm detaylı değişiklikler (eski → yeni değerler, Roblox doğrulaması, rol değişiklikleri ve kısmi uyarılar) **`1570045724580913152`** (`CHANNELS.REGISTRATION_EDIT_LOG`) denetim kanalına etiketsiz mor embed olarak düşer. Hedef üyeye DM atılmaz; veritabanında düzenleme geçmişi saklanmaz (yalnızca `lastEditedAt` ve `lastEditedBy`).
+    - *Bildirimler ve Denetim Logu:* Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (herkese açık, etiketsiz) gider; tüm detaylı değişiklikler (eski → yeni değerler, Roblox doğrulaması, rol değişiklikleri ve kısmi uyarılar) yönetim sunucusundaki **`1582445776217448499`** (`STAFF_CHANNELS.AUDIT_LOG`) denetim kanalına etiketsiz mor embed olarak düşer. Hedef üyeye DM atılmaz; veritabanında düzenleme geçmişi saklanmaz (yalnızca `lastEditedAt` ve `lastEditedBy`).
   - `/kayit-sifirla`: Belirtilen üyenin kaydını ve tüm rollerini sıfırlar, Kayıtsız rolü verir.
 
 ---
@@ -166,12 +188,12 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
   - Varsayılan olarak **kapalıdır** (`AI_IMAGE_ENABLED=false`); yalnızca Developer `/ai gorsel ac` ile açabilir. Görseller diske kaydedilmez. Görsel modeli ücretli kota gerektirir; 429 / limit 0 / yetkisiz hatasında özellik 60 dk otomatik kapanır ve `/ai durum` ekranında `⚠️` uyarısı görünür.
   - Günlük kimliksiz token bütçesi (`GLOBAL_DAILY_TOKEN_BUDGET = 1.500.000`), kişi başı saatlik (`20`) / günlük (`80`) limitler, 4 eşzamanlı istek kuyruğu ve sıkılaştırılmış bağlam/bilgi tabanı sınırları (`CONTEXT_MESSAGES = 16`, `CONTEXT_CHAR_BUDGET = 20000`, bilgi tabanı en çok `3` parça / `4500` karakter, `MAX_OUTPUT_TOKENS = 1100`) maliyeti ve hızı dengeler.
 * **Dayanıklılık, Model Zinciri ve Otomatik Keşif (`src/ai/modelChain.js`, `src/ai/generate.js`):**
-  - **Model Zinciri ve Keşif:** Açılışta ve her **6 saatte** `listModels` ile `generateContent` destekleyen, kapatılmamış (deprecated olmayan) ve `AI_MODEL_ALLOW_REGEX` *(varsayılan `^gemini-[0-9.]+-flash(-lite)?(-[a-z0-9-]+)?$`)* içine uyan Flash/Flash-Lite modelleri keşfedilir. Sıra: (1) kullanıcının birincil seçimi (`AI_CHAT_MODEL`), (2) kararlı (GA) en yeni Flash, (3) kararlı Flash-Lite, (4) kalan izinli modeller (`AI_PREVIEW_LAST=true` iken önizleme modeller sonda). `AI_MODEL_CHAIN` (virgülle ayrılmış) verilirse tam sıra olarak önceliklidir. Keşif başarısız olursa son bilinen kimliksiz model listesi (bellek + `database.json > ai.modelChainCache`) korunur.
+  - **Model Zinciri ve Keşif:** Açılışta ve her **6 saatte** `listModels` ile `generateContent` destekleyen, kapatılmamış (deprecated olmayan) ve `AI_MODEL_ALLOW_REGEX` *(varsayılan `^gemini-[0-9.]+-flash(-lite)?(-[a-z0-9-]+)?$`)* içine uyan Flash/Flash-Lite modelleri keşfedilir. Sıra: (1) kullanıcının birincil seçimi (`AI_CHAT_MODEL`), (2) kararlı (GA) en yeni Flash, (3) kararlı Flash-Lite, (4) kalan izinli modeller (`AI_PREVIEW_LAST=true` iken önizleme modeller sonda). `AI_MODEL_CHAIN` (virgülle ayrılmış) verilirse tam sıra olarak önceliklidir. Google'ın canlı model listesinde **artık bulunmayan** modeller (ör. kapatılan eski sürümler) keşifte zincirden sessizce çıkarılır (`[PİYADE AI] Zincirden çıkarıldı (Google'da yok): ...`, Discord uyarısı atılmaz); sabit bir varsayılan modele bağlı kalmadan güncel Flash modelleri otomatik seçilir. Keşif başarısız olursa son bilinen kimliksiz model listesi (bellek + `database.json > ai.modelChainCache`) korunur.
   - **Model Başına Devre Kesici (Eski Global Kesici Kaldırıldı):** Her modelin son 20 denemedeki sağlık puanı ve kendi devre kesicisi ayrı tutulur (ardışık 3 `OVERLOADED`/zaman aşımı -> yalnızca o model 20 sn `OPEN`, ardından hızlı `HALF_OPEN` deneme). Hiçbir model sağlıklı görünmese bile istek **asla önceden reddedilmez**; en az yakın zamanda hata alan model denenir. Yalnızca sağlıksız (açık) modellere 60 sn'de bir 1-token hafif sağlık yoklaması yapılır; sağlıklı modellere ping atılmaz.
   - **Hızlı Geçiş (Failover), Hedging ve Zaman Aşımları:** `FIRST_TOKEN_TIMEOUT_MS=9000`, `INTER_CHUNK_STALL_MS=12000`, `TOTAL_TIMEOUT_MS=60000`. 503/ağ/uzun 429 hatalarında beklemeden sıradaki modele geçilir. İlk **4 sn** (`AI.HEDGE_AFTER_MS=4000`) içinde ilk token gelmezse sıradaki sağlıklı modele paralel 2. istek (en çok 2 paralel, saatte en çok `AI.HEDGE_MAX_PER_HOUR=120` bütçe; küfür filtresi aktifken hedging duraklar) açılır; ilk tokenı veren kazanır, diğeri `AbortController` ile iptal edilir. Akış ortasında 12 sn duraksama (`STALLED_STREAM`) olursa mevcut deneme iptal edilip sıradaki modelde cevap temiz şekilde baştan üretilir.
   - **Hız ve Düşünme (`AI_THINKING`):** Varsayılan `'off'` (`'off' | 'low' | 'default'`). Model ailesine göre `thinkingBudget` veya `thinkingLevel` gönderilir; desteklemeyen modelde gönderilmez veya HTTP 400'de bir kez kapatılıp bellekte önbelleğe alınır. İstemde değişmeyen bölümler (kimlik, kurallar, çekirdek bilgi) hep en başta tutularak örtük önbellekleme (implicit caching) desteklenir.
   - **Donmayan Kullanıcı Deneyimi ve Otomatik Yeniden Deneme:** Mesaj alındığında `<= 1 sn` içinde `💭 Düşünüyorum…` yer tutucusu ve 8 sn'de bir yenilenen typing gösterilir. İlk tur tamamen başarısızsa yer tutucu `⏳ Google'ın yapay zeka servisi yavaş yanıt veriyor, otomatik olarak yeniden deniyorum… (2/4)` biçiminde dürüstçe güncellenir ve en çok `AUTO_RETRY_ROUNDS=4` tur / `AUTO_RETRY_TOTAL_SEC=90 sn` tek uçuşta (çift cevap olmadan) denenir. Hepsi tükenirse yalnızca thread sahibinin 5 dk boyunca kullanabileceği **`🔄 Tekrar Dene`** düğmesi (`ai_retry:...`) sunulur ve başarılı denemede kalkar. `Yeni Konu` / `Sohbeti Bitir` butonları ve (açıksa) `AI_NEW_MESSAGE_CANCELS_PENDING=true` aktif üretimi anında iptal eder.
-  - **Hata Sınıfları ve Dürüst Mesajlar (`src/ai/errors.js`):** Hatalar `OVERLOADED`, `RATE_LIMITED`, `TIMEOUT_FIRST_TOKEN`, `TIMEOUT_TOTAL`, `STALLED_STREAM`, `SAFETY_BLOCK`, `BAD_REQUEST`, `AUTH_OR_CONFIG`, `NETWORK` ve `UNKNOWN` olarak ayrılır. `AUTH_OR_CONFIG` (401/403/404) ve `BAD_REQUEST` (400) kullanıcıya **asla** sunucu yoğunluğu demez (`"Piyade AI şu an yapılandırma sorunu yaşıyor, yetkililere haber verildi"` der ve saatte bir kimliksiz yetkili uyarısı düşer; 404 model zincirden çıkarılır). `SAFETY_BLOCK` yeniden denenmez ve model sağlığına sayılmaz. Gerçek Google kesintisinde `"Google'ın yapay zeka servisi şu an yanıt vermiyor"`, 429'da kalan dakika bilgisi gösterilir.
+  - **Hata Sınıfları ve Dürüst Mesajlar (`src/ai/errors.js`):** Hatalar `OVERLOADED`, `RATE_LIMITED`, `TIMEOUT_FIRST_TOKEN`, `TIMEOUT_TOTAL`, `STALLED_STREAM`, `SAFETY_BLOCK`, `BAD_REQUEST`, `AUTH_OR_CONFIG`, `NETWORK` ve `UNKNOWN` olarak ayrılır. `AUTH_OR_CONFIG` içinde tekil model **404 (model yok)** hatası o modeli **6 saatliğine** (bir sonraki keşfe kadar) zincirden sessizce düşürür ve yetkili uyarısı atmaz; **`⚠️ [PİYADE AI YAPILANDIRMA UYARISI]`** yalnızca **(a) 401/403 anahtar sorunu** veya **(b) zincirde hiç kullanılabilir model kalmaması** hâlinde (saatte en fazla 1 kez) gönderilir. `SAFETY_BLOCK` yeniden denenmez ve model sağlığına sayılmaz. Gerçek Google kesintisinde `"Google'ın yapay zeka servisi şu an yanıt vermiyor"`, 429'da kalan dakika bilgisi gösterilir.
   - **Discord 10062 Koruması ve Telemetri:** Tüm Piyade AI butonları ve `/ai` alt komutları herhangi bir ağ/DB işinden önce `deferReply({ flags: MessageFlags.Ephemeral })` / `deferUpdate()` çağırır; `10062`/`40060`/`10008` hataları sessizce yutulup kimliksiz sayaçta izlenir. Saatlik kimliksiz konsol özeti ve `/ai durum` ekranı model zinciri, sağlık puanları, devre kesiciler, son 1 saat başarı oranı, p50/p95 gecikme, aktif otomatik deneme, anahtar ayrımı uyarısı ve son 10 kimliksiz hata satırını gösterir.
 * **🔑 Anahtar / Proje Ayrımı ve Faturalandırma Notu:**
   - Gemini API kotaları (RPM/TPM/RPD) anahtara değil **Google Cloud projesine** bağlıdır. `AI_CHAT_API_KEY` tanımlı değilse veya küfür filtresinin kullandığı `GEMINI_API_KEY` ile aynıysa iki sistem aynı proje kotasını paylaşır ve açılışta + `/ai durum` ekranında `⚠️` uyarısı görünür.
@@ -198,9 +220,18 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 
 ---
 
-### 8. 🎨 İsim Rengi Paneli & Moderasyon
+### 8. 🎨 İsim Rengi Paneli, Rol Dayanıklılığı & Moderasyon
 * `/renk_paneli_kur`: 6 renk seçimi, tek renk kuralı, 10 sn cooldown ve İngilizce rehber.
-* Küfür filtresi (yerel + Gemini yapay zeka), sadece medya kanalı koruması, `!lock` / `!unlock`, `/temizle` / `!temizle`, `/veri-sifirla`, `/rols`.
+* **Küfür filtresi (`src/utils/profanityFilter.js`, `src/utils/aiGate.js`):**
+  - 1. katman yerel akıllı filtre her zaman ücretsiz ve anında çalışır; mesaj yerel filtrede zaten yakalandıysa yapay zekaya gönderilmez.
+  - 2. katman yapay zeka (Gemini) ortak **`AiGate`** katmanı üzerinden çalışır (`8 sn` zaman aşımı, en çok `2` eşzamanlı istek / `30` kuyruk sınırı, `10 dk` önbellek ve aynı anda gelen aynı istekleri birleştirme). Bot mesajları, 3 karakterden kısa/emoji/noktalama/bağlantı-only metinler elenir.
+  - HTTP `429` geldiğinde `Retry-After` başlığı (`30–300 sn`, yoksa `60 sn`) boyunca yapay zeka beklemede kalır ve bu sürede yerel filtre tek başına koruma sağlar. Hatalar satır satır konsola basılmaz; `AiGate` dakikada 1 kez kimliksiz özet yazar (`[YZ FİLTRE] son 1 dk: başarılı=... hata=...`).
+* **Rol Hata Dayanıklılığı:**
+  - Yeni üye girişinde (`guildMemberAdd.js`) `Kayıtsız` rolü önce kimliğiyle, yoksa Türkçe ad aramasıyla (önbellek `fetch()` yenilemesi dahil) bulunur; rol otomatik oluşturulmaz, kimlik değiştiyse veya rol yoksa saatte 1 kez uyarır (denetim kanalına etiketsiz kısa not düşer).
+  - Piyade AI açılış kontrolü (`src/ai/registry.js`) eksik rolü sabit adı ve kimliğiyle birlikte raporlar (`Bulunamayan rol: AI.STAFF_ROLE_IDS[...] = ...`).
+  - Oyun etkinliği rol işlemleri (`activityTracker.js`) Discord kodlarını sınıflandırır: `10007` (üye sunucuda yok) sessizce atlanır; `10011` rol kimliğiyle saatte 1 uyarır; `50001/50013` rol+kod bazlı saatte 1 net hiyerarşi/`Rolleri Yönet` uyarısı verir.
+* **Günlük ve Periyodik Özet Logları:** Her alt sistem konsolu tekil hata spam'iyle doldurmaz; YZ Filtre 1 dakikalık, Oyun Etkinliği / Piyade AI / Shopier sistemleri ise saatlik (ve gece `00:00` / aylık dönüşlerde) kullanıcı kimliği ve kişisel veri içermeyen toplu özet satırları üretir.
+* Sadece medya kanalı koruması, `!lock` / `!unlock`, `/temizle` / `!temizle`, `/veri-sifirla`, `/rols`.
 
 ---
 
@@ -222,7 +253,7 @@ Yeni bir slash komutu eklemeden yalnızca ses lobisi ve buton/menü/modal etkile
 | `/dil-sifirla` | Developer & Yönetim | Hedef kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. |
 | `/kayit-paneli` | Yönetici | TR/EN kayıt panelini günceller (yoksa yeni oluşturur). |
 | `/kayit-bilgi` | Kayıt Yetkilisi & Yönetim | Üyenin kayıt, oyun, Roblox ve (varsa) son düzenleme detaylarını sorgular. |
-| `/kayıt-düzenle` (`/edit-registration`) | Sadece Developer | Seçilen kayıtlı üyenin ad ve oyun bilgilerini ön dolu formla düzenler; takma ad ve oyun rollerini günceller, `1570045724580913152` kanalına detaylı log düşer. |
+| `/kayıt-düzenle` (`/edit-registration`) | Sadece Developer | Seçilen kayıtlı üyenin ad ve oyun bilgilerini ön dolu formla düzenler; takma ad ve oyun rollerini günceller, yönetim sunucusundaki `1582445776217448499` kanalına detaylı log düşer. |
 | `/kayit-sifirla` | Developer & Community Official | Belirtilen üyenin kaydını ve rollerini sıfırlar, Kayıtsız rolü verir. |
 | `/veri-sifirla` | Developer & Sunucu Sahibi | Güvenli yedek alarak Uyarılar, Kayıtlar veya Hepsi için verileri sıfırlar. |
 | `/uyari-panel` | Developer & Yönetim | Disiplin & Uyarı Verme Panelini kurar. |
@@ -254,7 +285,7 @@ Bot aynı Node.js sürecinde Express ile REST API sunar. `/api/health` dışınd
     - Başarıda `201 { applicationId, status: "pending", createdAt, expiresAt }` döner. Yetkili kanalına yazılamazsa `503 STAFF_CHANNEL_UNAVAILABLE` döner ve kayıt + yeni claim geri alınır.
   - **`GET /api/site-applications/:id`** & **`GET /api/site-applications?ids=a,b,c`** *(120/dk, toplu sorguda en çok 50 kimlik)*: Yalnızca `{ id, status, decidedAt, reason (yalnızca rejected; sanitize), expiresAt }` döndürür; yetkili Discord kimliği veya adı **asla** dönmez. Bilinmeyen kimlikte tekil uç `404 { error, code: "UNKNOWN_APPLICATION" }` verir.
   - **`POST /api/site-applications/:id/withdraw`** *(30/dk)*: `pending` durumundaki başvuruyu `withdrawn` yapar, yetkili kartını `↩️ Başvuru Geri Çekildi` durumuna günceller (butonları kaldırır) ve Roblox claim'ini bırakır. Zaten karara bağlanmışsa `409` döner.
-  - **Yetkili Kartı ve Durum Geçişleri (`1559621928187199488`):**
+  - **Yetkili Kartı ve Durum Geçişleri (Yönetim Sunucusu — `1581741748294779021`):**
     - Kart mavi tonlu (`#1D9BF0`) ve belirgin `"🌐 Bu kişi Google hesabıyla giriş yaptı; Discord hesabı YOK"` etiketiyle gönderilir; Discord rolü verilmez, DM atılmaz, thread açılmaz ve ping (`allowedMentions: { parse: [] }`) atılmaz.
     - **Kişisel veri azaltma:** Google e-postası, Google gerçek adı ve IP adresi karta konmaz ve veritabanında saklanmaz; konsola yalnızca kimliksiz sayaçlar yazılır.
     - **Durum geçişleri:** `pending` → `approved` (yeşil kart, butonlar kalkar, Roblox claim kalır) | `rejected` (kırmızı kart, `5-300` karakter zorunlu & temizlenmiş red sebebi, Roblox claim bırakılır) | `withdrawn` (geri çekildi, Roblox claim bırakılır) | `expired` (30 gün dolunca otomatik düşer, Roblox claim bırakılır). Başvuru bazlı bellek kilidi eş zamanlı çift kararı engeller; kart mesajı silinmişse karar uçları yeni kart atmadan kaydı günceller.
@@ -567,7 +598,7 @@ Tek bir belirsiz sayı yerine iki ayrı, kimliksiz ölçü hesaplanır:
 
 ## 🛍️ Shopier Sipariş Bildirimi Sistemi (`config/integrations.config.js`, `src/integrations/shopier/`)
 
-Mağazaya (Shopier) yeni sipariş geldiği anda **`1581069366231834744`** kanalına **sarı (`#F1C40F`)** bildirim kartı gönderen ve 5 yetkili/yönetim rolünü (`1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353`) etiketleyen yüksek güvenilirlikli bildirim entegrasyonudur.
+Mağazaya (Shopier) yeni sipariş geldiği anda yönetim sunucusundaki **`1581743616634654801`** (**Genel**) kanalına **sarı (`#F1C40F`)** bildirim kartı gönderen (`MANAGEMENT_PING.STORE_MODE`: `'everyone'` veya yönetim rol listesi `'roles'`) yüksek güvenilirlikli bildirim entegrasyonudur. Buton yetkileri yine ana sunucudaki 5 rol + Developer üzerinden doğrulanır.
 
 ### 1. İki Katmanlı Mimari (Webhook + 30 sn Yoklama Yedeği)
 - **Katman 1 — Anlık Webhook (`POST /webhooks/shopier`):**
@@ -596,8 +627,8 @@ Mağazaya (Shopier) yeni sipariş geldiği anda **`1581069366231834744`** kanal�
    - *(İsteğe bağlı: özel alan adı kullanmak isterseniz tam adresi `SHOPIER_WEBHOOK_URL` değişkenine yazabilirsiniz. Genel alan adı yoksa bot çökmez; webhook devre dışı kalır ve 30 saniyelik yoklama yedeği tek başına çalışmaya devam eder.)*
 
 ### 3. Rol Etiketleme ve Kanal İzinleri
-- **Kanal (`1581069366231834744`) İzinleri:** Botun `Kanalı Görüntüle`, `Mesaj Gönder`, `Bağlantı Yerleştir (Embed Links)` ve `Harici Emoji Kullan (Use External Emojis)` izinleri açık olmalıdır.
-- **5 Rolün Etiketlenebilirliği:** `1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353` rollerinin gerçekten bildirim (ping) verebilmesi için ya her rol ayarında **"Bu rolden herkesin bahsetmesine izin ver"** seçeneği açık olmalı ya da botun bu kanalda **`@everyone`, `@here` ve tüm rollerden bahset (`MentionEveryone`)** izni bulunmalıdır. Eksik varsa açılışta uyarı loglanır ve `/entegrasyon shopier durum` ekranında `⚠️` ile gösterilir.
+- **Kanal (`1581743616634654801` — Yönetim Sunucusu) İzinleri:** Botun `Kanalı Görüntüle`, `Mesaj Gönder`, `Bağlantı Yerleştir (Embed Links)` ve `Harici Emoji Kullan (Use External Emojis)` izinleri açık olmalıdır.
+- **Yönetim Sunucusu Bildirimleri & Bot İzinleri:** `MANAGEMENT_PING.STORE_MODE` `'everyone'` iken bildirim atılabilmesi için botun yönetim sunucusundaki bu kanalda **`@everyone`, `@here` ve tüm rollerden bahset (`MentionEveryone`)** izni açık olmalıdır; `'roles'` kipinde `MANAGEMENT_PING.STORE_ROLE_IDS` içindeki roller etiketlenir. Eksik varsa açılışta uyarı loglanır ve `/entegrasyon shopier durum` ekranında `⚠️` ile gösterilir. Buton yetkilendirmesi ana sunucudaki 5 rol + Developer (`1575999147834605588`, `1573063215582023824`, `1559567065130737664`, `1568543109720317992`, `1561777507223601353`) üzerinden yapılır.
 - Kullanıcıdan gelen müşteri notu, ürün adı vb. alanlardaki tüm `@everyone`, `@here`, `<@...>`, `discord.gg`, URL ve markdown ifadeleri etkisizleştirilir (`allowedMentions` yalnızca bu 5 rolle sınırlıdır).
 
 ### 4. `/entegrasyon` (`/integrations`) Komutu Kullanımı (Sadece Developer)
@@ -626,12 +657,12 @@ Tüm yanıtlar yalnızca kullanan Developer'a görünür (**ephemeral**); token 
 Piyade World YouTube kanalına ([@Piyade_world](https://www.youtube.com/@Piyade_world)) yeni video yüklenince **`1581055280693907627`** kanalına **açık kırmızı (`#FF6B6B`)** embed duyurusu gönderir.
 
 ### 1. Nasıl Çalışır?
-- **RSS yoklama (anahtar gerekmez):** Bot her **180 saniyede** `https://www.youtube.com/feeds/videos.xml?channel_id=<KANAL_ID>` adresini okur. YouTube RSS'i bazen geç güncellediği için duyuru videonun yayınından **birkaç dakika (genelde ~3 dk, nadiren daha fazla)** sonra gelebilir.
+- **Çoklu kaynak yoklaması (`src/integrations/youtubeSource.js`, ±%20 rastgele sapmalı 180 sn aralık):** Bot her yoklamada sırasıyla (1) `YOUTUBE_API_KEY` varsa resmi `playlistItems` API'si, (2) kanal RSS'i (`feeds/videos.xml?channel_id=...`), (3) yükleme listesi RSS'i (`feeds/videos.xml?playlist_id=UU...`) kaynaklarını dener ve ilk çalışan kaynağı kullanır (RSS 503 verse bile diğer kaynaklarla sürer). API anahtarı olmadan yalnızca RSS ile çalışır; RSS bazen geç güncellediğinden duyuru birkaç dakika (~3 dk) sonra gelebilir. `/entegrasyon youtube durum` çıktısı son çalışan kaynağı (`api` / `channel-rss` / `playlist-rss`) ve son hatayı gösterir.
 - **Tekrar duyuru yok:** Her video `videoId` ile kalıcı olarak kaydedilir (`database.json > youtubeState`); başlık sonradan değişse bile tekrar duyurulmaz. Kayıtlar 180 gün sonra silinir.
 - **Çok eski video asla duyurulmaz:** `MAX_AGE_HOURS = 72` saatten eski video (kanal eski bir videoyu geri getirse bile) duyurulmaz. Bir yoklamada en çok `3` duyuru gider, kalanı sonraki yoklamaya kalır.
 - **Shorts ayrımı:** `https://www.youtube.com/shorts/<id>` adresine `HEAD` isteği atılır (`200` = Shorts, `3xx` = normal video, ağ hatası = video). Shorts için ayrı 3 şablon vardır; `ANNOUNCE_SHORTS: false` yapılırsa Shorts duyurulmaz.
 - **Gönderim kalıcı kuyrukla yapılır:** Discord hatasında geri çekilmeyle **5 deneme** yapılır; hâlâ olmazsa yetkili log kanalına (kimliksiz) uyarı düşer. Bot yeniden başlarsa kuyruk korunur; bot kapalıyken yayınlanan videolar 72 saat sınırı içinde sonraki yoklamada duyurulur.
-- **RSS ulaşılamazsa:** Sessizce üstel geri çekilmeyle yeniden denenir; **30 dakika** üst üste başarısızsa tek uyarı gider (3 saat cooldown).
+- **Tüm kaynaklar ulaşılamazsa:** Üstel geri çekilmeyle sessizce yeniden denenir; **3 saat (180 dk)** kesintisiz hata sonrasında ve **12 saatte bir** tek uyarı gider (`YouTube kaynakları ulaşılamıyor (detay: ...)`). Bağlantı düzeldiğinde ekstra bilgi mesajı atılmaz.
 
 ### 2. İlk Kurulum Davranışı
 Bot ilk kez çalıştığında kanaldaki **mevcut tüm videolar sessizce "görüldü" yapılır, hiçbiri duyurulmaz** (`BASELINE_ON_FIRST_RUN: true`). Yalnızca bundan sonra yüklenen videolar duyurulur.
@@ -653,7 +684,7 @@ Yer tutucular: `{EMOJI_YT}`, `{EMOJI_PIYADE}`, `{kind}`. Video başlığı otoma
 Açılışta `https://www.youtube.com/@Piyade_world` sayfasından canonical kanal kimliği okunup `CHANNEL_ID` (`UC-EPl_1ZtyhpGoseS404sPw`) ile karşılaştırılır. **Uyuşmazlıkta yapılandırmaya güvenilmez:** sayfadan çözülen kimlik kullanılır, konsola ve `/entegrasyon youtube durum` ekranına net uyarı yazılır. Sayfa okunamazsa yapılandırılmış kimlik kullanılır ve bu durum uyarı olarak gösterilir.
 
 ### 6. İsteğe Bağlı `YOUTUBE_API_KEY`
-Tanımlıysa YouTube Data API ile **video süresi** ve **canlı yayın / prömiyer** durumu alınır (canlı yayın için `🔴 Canlı Yayındayız!`, prömiyer için ayrı şablon). Anahtar yanlış, kotasız ya da API kapalıysa bot **sessizce yalnızca RSS ile** devam eder. Anahtar loglara, durum çıktısına veya mesajlara asla yazılmaz.
+Tanımlıysa hem video listesinde **birincil kaynak (`api`, `playlistItems` uç noktası — RSS 503 sorunlarını aşmak için)** hem de **video süresi** ve **canlı yayın / prömiyer** tespiti için kullanılır (canlı yayın için `🔴 Canlı Yayındayız!`, prömiyer için ayrı şablon). Anahtar yoksa, yanlışsa veya kotası dolarsa bot **sessizce kanal RSS'ine ve ardından yükleme listesi (`UU...`) RSS'ine** geçer (çökmez). Anahtar loglara, durum çıktısına veya mesajlara asla yazılmaz.
 
 ### 7. YouTube Emojileri Notu
 `<:881969youtube:1581059525023371497>` ve `<:Gemini_Generated_Image_aa1vj7aa1:1581062566426181814>` emojileri açılışta **sunucudaki emojilerle kimlik ve ad olarak doğrulanır**. Sunucuda yoksa veya başka sunucuya aitse `📺` / `👑` yedek emojileri kullanılır ve `/entegrasyon youtube durum` ekranında uyarı çıkar. Özel emojiler yalnızca embed başlığı/açıklaması ve düğme emojisinde kullanılır; alt bilgi ve yazar adında Discord özel emojiyi göstermediği için düz metin yazılır. Botun duyuru kanalında **Harici Emoji Kullan** izni olmalıdır.
@@ -679,13 +710,14 @@ Tanımlıysa YouTube Data API ile **video süresi** ve **canlı yayın / prömiy
 | Değişken | Zorunlu mu? | Varsayılan | Açıklama |
 |---|---|---|---|
 | `DISCORD_TOKEN` / `TSB_TOKEN` | **Evet** | - | Discord Bot Tokeni |
-| `GUILD_ID` | Hayır | `1559313292651008040` | Sunucu ID'si |
+| `GUILD_ID` | Hayır | `1559313292651008040` | Ana Discord Sunucu ID'si |
+| `MANAGEMENT_GUILD_ID` | Hayır | `1581738878061256948` | Yönetim Sunucusu Discord ID'si (`config.STAFF_CHANNELS` barındırıcısı) |
 | `BRAND_NAME` | Hayır | `Piyade` | Topluluk marka adı |
 | `API_SECRET` | **Evet (API için)** | - | REST API Bearer gizli anahtarı |
 | `PORT` | Hayır | `3000` | Express REST API portu |
 | `DATA_DIR` | Hayır | `./data` | Kalıcı veritabanı klasörü |
 | `RAILWAY_VOLUME_MOUNT_PATH` / `ECONOMY_DATA_DIR` | Hayır | `${VOLUME}/economy` | Pi_COİN defter, yedek ve denetim kayıtları klasörü |
-| `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1570045724580913152` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı |
+| `ECONOMY_LOG_CHANNEL_ID` | Hayır | `1582445776217448499` | Pi_COİN şüpheli transfer ve yönetici denetim bildirim kanalı (yönetim sunucusu) |
 | `MARKET_NEWS_CHANNEL_ID` | Hayır | `1579253490583085076` | Kurgusal borsa haber ve küresel olay embed'lerinin gönderileceği Discord kanalı (boş bırakılırsa yalnız komut/API'de görünür) |
 | `ECONOMY_GAMES_REQUIRE_ROLE_ID` | Hayır | `null` | Doluysa şans oyunları yalnızca bu role sahip üyelere açılır |
 | `FEEDBACK_CHANNEL_ID` | Hayır | `1570061735665078392` | Web sitesi geri bildirim kanalı |

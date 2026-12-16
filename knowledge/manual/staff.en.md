@@ -3,14 +3,16 @@ title: Piyade World Staff Channels, Rules, and Panels (EN)
 tags: staff, staff rules, y1, y2, y3, y4, y5, registration applications, warning panel, profanity log, staff warning, management panel
 lang: en
 audience: staff
-updated: 2026-12-04
+updated: 2026-12-16
 ---
 
 ## Staff-Only Discord Channels
-- **Staff Rules (Yetkili Kuralları)** (<#1563924740710727882>): Contains the staff disciplinary rules (Y1–Y5).
-- **Registration Applications (Kayıt Başvuru Kanalı)** (<#1559621928187199488>): Incoming registration forms appear here; approve when complete, or enter a rejection reason when rejecting.
-- **Warning Panel (Uyarı Panel)** (<#1563923294602666125>): Discord-side warning panel where warnings can be issued.
-- **Inappropriate Words Log (Uygunsuz Kelime)** (<#1563911595590156361>): Receives automatic logs whenever inappropriate words are detected anywhere on the server.
+- **Staff Rules (Yetkili Kuralları)** (<#1563924740710727882>): Contains the staff disciplinary rules (Y1–Y5) on the main server.
+- **Management Server Note:** Kayıt Onay, Uyarı Panel, Yasaklı kelime, and Store Notifications reside on the dedicated **management server**; permissions for buttons and commands are still verified via main-server roles.
+- **Kayıt Onay (Registration Approval)** (https://discord.com/channels/{{MGMT_GUILD}}/1581741748294779021): Located on the management server; incoming Discord and Google (site) registration applications appear here for approval or rejection with a reason.
+- **Uyarı Panel (Warning Panel)** (https://discord.com/channels/{{MGMT_GUILD}}/1581742664708137161): Located on the management server; Discord-side warning panel where warnings can be issued.
+- **Yasaklı kelime (Banned Words Log)** (https://discord.com/channels/{{MGMT_GUILD}}/1581742056806547628): Located on the management server; receives automatic profanity/banned-word logs from the main server.
+- **Genel (Store Notifications)** (https://discord.com/channels/{{MGMT_GUILD}}/1581743616634654801): Located on the management server; Shopier store order and refund notifications arrive here.
 
 ## Staff Rules (Y1–Y5)
 | Code | Violation | Sanction |
@@ -25,4 +27,4 @@ updated: 2026-12-04
 - **Staff Warning Tiers:** Staff warnings progress through **Yetkili Uyarı 1**, **Yetkili Uyarı 2**, and **Yetkili Uyarı 3**. Reaching 3 staff warnings or violating **Y1** removes all staff roles.
 - **Web Warning Panel ({{SITE}}/yonetim/uyari):** Warnings can be issued here, and **issuing warnings from this web panel is recommended**. *(Access note: in the current website codebase, `/yonetim/*` routes require the Yönetmenlik or Developer role; contact management if a general Staff account cannot open the page.)*
 - **Web Members Panel ({{SITE}}/yonetim/uyeler):** Displays detailed information about registered members *(requires Yönetmenlik or Developer on the website)*.
-- **Management-Only Note:** The Audit Log channel and the Memories admin panel are management-only areas (Yönetmenlik / Developer) and do not concern general staff.
+- **Management-Only Note:** The Audit Logs channel (Denetim logları on the management server) and the Memories admin panel are management-only areas (Yönetmenlik / Developer) and do not concern general staff.

@@ -304,7 +304,7 @@ function createMockEnv({ slowThreadCreateMs = 0, slowChannelFetchMs = 0, clock =
   channelsCache.set(entryChannel.id, entryChannel);
 
   const auditChannel = {
-    id: config.CHANNELS.WEB_AUDIT_LOG,
+    id: config.STAFF_CHANNELS.AUDIT_LOG,
     name: 'web-audit',
     send: async (payload) => {
       auditMessages.push(payload);
@@ -968,12 +968,13 @@ test('5. Hata sınıfları: 429 kısa/uzun Retry-After, 400/401/403/404 (yoğunl
   const msg429 = thread.messagesList[thread.messagesList.length - 1].content;
   assert.match(msg429, /Kullanım sınırına ulaşıldı, 2 dk sonra/i);
 
-  // 404 model yok -> zincirden hemen çıkarılır, 2. modelle yanıt verir, Developer uyarısı gider
+  // 404 model yok -> zincirden hemen çıkarılır, 2. modelle yanıt verir, Developer uyarısı GİTMEZ (yalnızca 401/403 ve boş zincir uyarır)
+  const auditBefore404 = env.auditMessages.length;
   mode = '404_primary';
   await mgr.handleMessageCreate(thread.pushUserMessage(user, '404 testi', clock.nowFn() + 2000));
   assert.equal(thread.messagesList[thread.messagesList.length - 1].content, '404 sonrası 2. model');
   assert.equal(mgr.modelChain.getChain().includes('gemini-2.5-flash'), false, '404 veren model zincirden çıkarılmalı');
-  assert.ok(env.auditMessages.length >= 1, '404 için Developer uyarısı yazılmalı');
+  assert.equal(env.auditMessages.length, auditBefore404, '404 için Developer uyarısı yazılmamalı');
 
   // 401 AUTH_OR_CONFIG -> yoğunluk YOK, yapılandırma mesajı + Developer uyarısı
   mode = '401_auth';

@@ -330,7 +330,7 @@ function sanitizeAiOutput(
     return `<\u200B${prefix}${id}>`;
   });
 
-  // 3b. <#kanalId> etiketleri: registry varsa doğrula (izinliyse koru, değilse kaldır/düz ad yaz)
+  // 3b. <#kanalId> etiketleri: registry varsa doğrula (izinliyse koru, yönetim sunucusundaysa tam linke çevir, değilse kaldır/düz ad yaz)
   text = text.replace(/<#(\d+)>/g, (full, channelId) => {
     if (!registry || typeof registry.validateChannelLinkForViewer !== 'function') {
       mentionsNeutralized += 1;
@@ -341,6 +341,13 @@ function sanitizeAiOutput(
       visibilityMap,
     });
     if (check.allowed) {
+      const expectedGid =
+        typeof registry.getExpectedGuildIdForChannel === 'function'
+          ? registry.getExpectedGuildIdForChannel(channelId)
+          : registry.getGuildIdValue();
+      if (String(expectedGid) !== String(registry.getGuildIdValue())) {
+        return `**${check.name}** (${registry.getChannelUrl(channelId)})`;
+      }
       return full;
     }
     linksRemovedByValidation += 1;
@@ -376,7 +383,11 @@ function sanitizeAiOutput(
         return { allowed: false, byValidation: false };
       }
       const [, gid, cid] = discordChMatch;
-      if (String(gid) !== String(registry.getGuildIdValue())) {
+      const expectedGid =
+        typeof registry.getExpectedGuildIdForChannel === 'function'
+          ? registry.getExpectedGuildIdForChannel(cid)
+          : registry.getGuildIdValue();
+      if (String(gid) !== String(expectedGid)) {
         return { allowed: false, byValidation: true };
       }
       const check = registry.validateChannelLinkForViewer(cid, { viewerAccess, visibilityMap });

@@ -266,7 +266,7 @@ function isChunkAudiencePermitted(audience, viewerAccess = null) {
   return false;
 }
 
-function resolveKbPlaceholders(text, { siteBaseUrl = null, guildId = null } = {}) {
+function resolveKbPlaceholders(text, { siteBaseUrl = null, guildId = null, managementGuildId = null } = {}) {
   const base = String(
     siteBaseUrl ||
       config.AI?.SITE_BASE_URL ||
@@ -278,9 +278,11 @@ function resolveKbPlaceholders(text, { siteBaseUrl = null, guildId = null } = {}
     .trim()
     .replace(/\/+$/, '');
   const gid = String(guildId || config.GUILD_ID || '1559313292651008040').trim();
+  const mgmtGid = String(managementGuildId || config.MANAGEMENT_GUILD_ID || '1581738878061256948').trim();
   return String(text || '')
     .replace(/\{\{SITE\}\}/g, base)
-    .replace(/\{\{GUILD\}\}/g, gid);
+    .replace(/\{\{GUILD\}\}/g, gid)
+    .replace(/\{\{MGMT_GUILD\}\}/g, mgmtGid);
 }
 
 /**
@@ -404,6 +406,7 @@ class KnowledgeBase {
     this.knowledgeDir = options.knowledgeDir || DEFAULT_KNOWLEDGE_DIR;
     this.getSiteBaseUrl = options.getSiteBaseUrl || null;
     this.getGuildId = options.getGuildId || null;
+    this.getManagementGuildId = options.getManagementGuildId || null;
     this.chunks = [];
     this.coreChunks = [];
     this.searchableChunks = [];
@@ -418,6 +421,8 @@ class KnowledgeBase {
     return {
       siteBaseUrl: override.siteBaseUrl || (this.getSiteBaseUrl ? this.getSiteBaseUrl() : null),
       guildId: override.guildId || (this.getGuildId ? this.getGuildId() : null),
+      managementGuildId:
+        override.managementGuildId || (this.getManagementGuildId ? this.getManagementGuildId() : null),
     };
   }
 
@@ -537,7 +542,7 @@ class KnowledgeBase {
   /**
    * "Tüm kuralları listele" sorularında kurallar dosyasının tamamını sırasıyla döndürür.
    */
-  getFullRulesChunks({ lang = 'tr', maxChars = 6500, siteBaseUrl = null, guildId = null } = {}) {
+  getFullRulesChunks({ lang = 'tr', maxChars = 6500, siteBaseUrl = null, guildId = null, managementGuildId = null } = {}) {
     if (this.chunks.length === 0) {
       this.load();
     }
@@ -552,7 +557,7 @@ class KnowledgeBase {
         .sort((a, b) => a.order - b.order);
     }
 
-    const ph = this._placeholderOpts({ siteBaseUrl, guildId });
+    const ph = this._placeholderOpts({ siteBaseUrl, guildId, managementGuildId });
     const selected = [];
     let totalChars = 0;
 
@@ -594,13 +599,14 @@ class KnowledgeBase {
       lang = null,
       siteBaseUrl = null,
       guildId = null,
+      managementGuildId = null,
     } = {}
   ) {
     if (this.chunks.length === 0) {
       this.load();
     }
 
-    const ph = this._placeholderOpts({ siteBaseUrl, guildId });
+    const ph = this._placeholderOpts({ siteBaseUrl, guildId, managementGuildId });
 
     // "Tüm kuralları listele" özel modu -> tam kurallar tablosunu getir
     if (includeFullRules) {
@@ -609,6 +615,7 @@ class KnowledgeBase {
         maxChars,
         siteBaseUrl: ph.siteBaseUrl,
         guildId: ph.guildId,
+        managementGuildId: ph.managementGuildId,
       });
     }
 

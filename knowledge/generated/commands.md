@@ -3,7 +3,7 @@ title: Discord Slash Komutları
 tags: komut, slash, profilim, aktivitem, oyun, dil, kayit, temizle, commands, profile, activity, game, language
 lang: tr,en
 audience: public
-updated: 2026-12-09
+updated: 2026-12-16
 ---
 ## Discord Slash Komutları (TR)
 Sunucuda aktif olan slash komutları şunlardır:
@@ -13,6 +13,7 @@ Sunucuda aktif olan slash komutları şunlardır:
 - `/dil` *(Yetki: Herkes)*: Bot dilini seç: Türkçe, English veya otomatik 🌐 — Seçenekler: `tercih`
 - `/dil-sifirla` *(Yetki: Developer ve Yönetim)*: Bir kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. (Yetkili) — Seçenekler: `kullanici`
 - `/ekonomi` *(Yetki: Yalnızca Developer)*: Yalnızca Developer rolüne özel yönetim komutudur.
+- `/entegrasyon` *(Yetki: Yetkili / Sistem)*: Entegrasyonları yönet (sadece Developer) 🔌 — Seçenekler: `shopier`, `youtube`
 - `/kayit-bilgi` *(Yetki: Kayıt Yetkilisi ve Yönetim)*: Bir kullanıcının kayıt, oyun ve Roblox bilgilerini sorgular. — Seçenekler: `kullanici`, `roblox_id`
 - `/kayıt-düzenle` *(Yetki: Yalnızca Developer)*: Yalnızca Developer rolüne özel yönetim komutudur.
 - `/kayit-paneli` *(Yetki: Yönetici)*: Kayıt kanalında mevcut kayıt panelini günceller veya yoksa yeni panel gönderir. — Seçenekler: `kanal`
@@ -26,7 +27,7 @@ Sunucuda aktif olan slash komutları şunlardır:
 - `/ses-aktarma` *(Yetki: Yalnızca Developer)*: Yalnızca Developer rolüne özel yönetim komutudur.
 - `/temizle` *(Yetki: Mesajları Yönet yetkisi)*: Belirtilen miktarda mesajı kanaldan siler. — Seçenekler: `sayi`
 - `/uyari-iptal` *(Yetki: Developer ve Yönetim)*: Verilen bir uyarıyı (puan, rol, timeout, askıda veya ban dahil) tamamen geri alır. — Seçenekler: `uyari_id`
-- `/uyari-panel` *(Yetki: Developer ve Yönetim)*: Sunucu Uyarı Panelini kurar ve uyarı kademe rollerini oluşturur. (Sadece Developer) — Seçenekler: `kanal`
+- `/uyari-panel` *(Yetki: Developer ve Yönetim)*: Yönetim sunucusundaki Uyarı Panelini kurar/günceller ve uyarı rollerini hazırlar. (Sadece Developer)
 - `/veri-sifirla` *(Yetki: Developer ve Sunucu Sahibi)*: Geliştirici için güvenli veri sıfırlama (Uyarılar, Kayıtlar veya Hepsi). — Seçenekler: `kapsam`
 
 ## Discord Slash Commands (EN)
@@ -37,6 +38,7 @@ Active slash commands on the server:
 - `/language` *(Permission: Everyone)*: Choose the bot language: Turkish, English or automatic 🌐 — Options: `preference`
 - `/dil-sifirla` *(Permission: Developer & Management)*: Bir kullanıcının kayıtlı dil tercihini ve English rolünü sıfırlar. (Yetkili) — Options: `kullanici`
 - `/economy` *(Permission: Developer only)*: Developer-only administrative command.
+- `/integrations` *(Permission: Staff / System)*: Manage integrations (Developer only) 🔌 — Options: `shopier`, `youtube`
 - `/kayit-bilgi` *(Permission: Registration Staff & Management)*: Bir kullanıcının kayıt, oyun ve Roblox bilgilerini sorgular. — Options: `kullanici`, `roblox_id`
 - `/edit-registration` *(Permission: Developer only)*: Developer-only administrative command.
 - `/kayit-paneli` *(Permission: Administrator)*: Kayıt kanalında mevcut kayıt panelini günceller veya yoksa yeni panel gönderir. — Options: `kanal`
@@ -50,5 +52,5 @@ Active slash commands on the server:
 - `/voice-transfer` *(Permission: Developer only)*: Developer-only administrative command.
 - `/temizle` *(Permission: Manage Messages permission)*: Belirtilen miktarda mesajı kanaldan siler. — Options: `sayi`
 - `/uyari-iptal` *(Permission: Developer & Management)*: Verilen bir uyarıyı (puan, rol, timeout, askıda veya ban dahil) tamamen geri alır. — Options: `uyari_id`
-- `/uyari-panel` *(Permission: Developer & Management)*: Sunucu Uyarı Panelini kurar ve uyarı kademe rollerini oluşturur. (Sadece Developer) — Options: `kanal`
+- `/uyari-panel` *(Permission: Developer & Management)*: Yönetim sunucusundaki Uyarı Panelini kurar/günceller ve uyarı rollerini hazırlar. (Sadece Developer)
 - `/veri-sifirla` *(Permission: Developer & Server Owner)*: Geliştirici için güvenli veri sıfırlama (Uyarılar, Kayıtlar veya Hepsi). — Options: `kapsam`

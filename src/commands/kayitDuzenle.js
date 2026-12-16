@@ -6,7 +6,7 @@
  *   fark (diff) hesabı, atomik veritabanı güncellemesi, sunucu takma adı güncellemesi,
  *   rol kuyruğu üzerinden oyun rolü ekleme/alma ve önbellek temizliği yapılır.
  * - Komutun kullanıldığı kanala en çok 2 satırlık kısa mor bilgi kartı (ephemeral DEĞİL, etiketsiz) gider.
- * - Detaylı değişiklik raporu config.CHANNELS.REGISTRATION_EDIT_LOG (1570045724580913152) kanalına
+ * - Detaylı değişiklik raporu yönetim sunucusundaki STAFF_CHANNELS.AUDIT_LOG kanalına
  *   etiketsiz mor embed olarak gönderilir. Hedef üyeye DM ATILMAZ.
  */
 
@@ -45,6 +45,22 @@ const {
   escapeEmbedText,
   neutralizeMentions,
 } = require('../utils/inputSanitizer');
+const { channelUrl, getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
+
+/**
+ * K1: Yönetim sunucusundan tetiklenen /kayıt-düzenle akışlarında ANA sunucuyu çözümler.
+ */
+function resolveMainGuildForEdit(interaction) {
+  const cachedMain = interaction?.client?.guilds?.cache
+    ? getMainGuild(interaction.client, config.GUILD_ID)
+    : null;
+  if (cachedMain) return cachedMain;
+  if (interaction?.guild && String(interaction.guild.id) === String(config.GUILD_ID)) {
+    return interaction.guild;
+  }
+  return null;
+}
 
 // Modal ve "Tekrar dene" önekleri / sınırları
 const MODAL_ID_PREFIX = 'ke_form:';
@@ -56,6 +72,8 @@ const MAX_EMBED_TOTAL_LEN = 6000;
 
 // Hata sonrası "Tekrar dene" için girilen modal verileri (anahtar: `${developerId}:${targetId}`)
 const editRetryDraftCache = new Map();
+const EDIT_LOG_WARN_INTERVAL_MS = 60 * 60 * 1000;
+let lastMissingEditLogWarnAt = 0;
 
 /**
  * Kullanıcının YALNIZCA Developer rolüne (config.ROLES.DEVELOPER) sahip olup olmadığını doğrular.
@@ -67,6 +85,24 @@ function hasDeveloperRole(member) {
   const roleCache = member?.roles?.cache;
   if (!roleCache || typeof roleCache.has !== 'function') return false;
   return Boolean(roleCache.has(devRoleId));
+}
+
+/**
+ * K2: /kayıt-düzenle ve buton/modal akışlarında Developer rolünü ANA sunucudan doğrular.
+ */
+async function hasMainDeveloperRole(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return hasDeveloperRole(interaction?.member);
 }
 
 /**
@@ -590,7 +626,7 @@ function buildShortChannelEmbed({ targetPlainName, editorPlainName, lang = 'tr' 
 }
 
 /**
- * REGISTRATION_EDIT_LOG (1570045724580913152) kanalına gönderilecek DETAYLI mor denetim embed'ini üretir.
+ * Yönetim sunucusundaki AUDIT_LOG (Denetim logları) kanalına gönderilecek DETAYLI mor denetim embed'ini üretir.
  * - Asla kullanıcı/rol ping'i (<@...>, <@&...>) içermez.
  * - Tüm alanlar <= 1024 ve toplam karakter <= 6000 sınırında tutulur.
  */
@@ -600,6 +636,7 @@ function buildDetailedAuditLogEmbed({
   targetPlainName,
   targetId,
   channelId,
+  guildId = config.GUILD_ID,
   diff,
   nicknameResult,
   resolvedRobloxUser,
@@ -672,7 +709,8 @@ function buildDetailedAuditLogEmbed({
       },
       {
         name: '📍 Komut Kanalı',
-        value: channelId ? `<#${String(channelId)}>` : '`Bilinmiyor`',
+        // K3: Ana sunucu kanalı yönetim sunucusunda tıklanabilmesi için tam URL olarak yazılır
+        value: channelId ? channelUrl(guildId || config.GUILD_ID, channelId) : '`Bilinmiyor`',
         inline: true,
       },
       {
@@ -732,14 +770,14 @@ function buildDetailedAuditLogEmbed({
 }
 
 /**
- * Açılışta kayıt düzenleme denetim log kanalının (config.CHANNELS.REGISTRATION_EDIT_LOG)
+ * Açılışta kayıt düzenleme denetim log kanalının (STAFF_CHANNELS.AUDIT_LOG)
  * varlığını ve botun Mesaj Gönder + Embed Bağlantıları izinlerini doğrular.
  * Sorun varsa tek satır uyarı loglar; botu asla çökertmez.
  */
 async function checkRegistrationEditLogChannelOnStartup(guild) {
-  const channelId = config.CHANNELS?.REGISTRATION_EDIT_LOG;
+  const channelId = config.STAFF_CHANNELS?.AUDIT_LOG;
   if (!channelId) {
-    console.warn('[KAYIT DÜZENLE LOG UYARI] config.CHANNELS.REGISTRATION_EDIT_LOG tanımlı değil.');
+    console.warn('[KAYIT DÜZENLE LOG UYARI] config.STAFF_CHANNELS.AUDIT_LOG tanımlı değil.');
     return { ok: false, reason: 'MISSING_CHANNEL_ID' };
   }
 
@@ -749,19 +787,18 @@ async function checkRegistrationEditLogChannelOnStartup(guild) {
   }
 
   try {
-    const channel =
-      guild.channels?.cache?.get?.(channelId) ||
-      (await guild.channels?.fetch?.(channelId).catch(() => null));
+    const channel = await resolveAuditLogChannel(guild.client, guild, { warnIfMissing: false });
 
     if (!channel || (typeof channel.isTextBased === 'function' && !channel.isTextBased())) {
-      console.warn(`[KAYIT DÜZENLE LOG UYARI] Kayıt düzenleme log kanalı (${channelId}) sunucuda bulunamadı veya metin kanalı değil.`);
+      console.warn(`[KAYIT DÜZENLE LOG UYARI] Kayıt düzenleme log kanalı (${channelId}) bulunamadı veya metin kanalı değil.`);
       return { ok: false, reason: 'CHANNEL_NOT_FOUND' };
     }
 
+    const permGuild = channel.guild || guild;
     const me =
-      guild.members?.me ||
-      (typeof guild.members?.fetchMe === 'function'
-        ? await guild.members.fetchMe().catch(() => null)
+      permGuild.members?.me ||
+      (typeof permGuild.members?.fetchMe === 'function'
+        ? await permGuild.members.fetchMe().catch(() => null)
         : null);
 
     if (me && typeof channel.permissionsFor === 'function') {
@@ -792,20 +829,21 @@ async function handleEditRetryButton(interaction) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  // Yetkiyi yeniden kontrol et (buton açıkken Developer rolü alınmış olabilir)
-  if (!hasDeveloperRole(interaction.member)) {
+  // Yetkiyi yeniden kontrol et (buton açıkken Developer rolü alınmış olabilir — K2: ana sunucudan)
+  if (!(await hasMainDeveloperRole(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '❌ Only Developers can use this command.'
-        : '❌ Bu komutu sadece Developer kullanabilir.',
+        ? '❌ Only Developers on the main server can use this command.'
+        : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
   }
 
-  if (!interaction.guild) {
+  const mainGuild = resolveMainGuildForEdit(interaction);
+  if (!mainGuild) {
     return interaction.reply({
-      content: isEn ? '❌ This command can only be used in a server.' : '❌ Bu komut yalnızca sunucuda kullanılabilir.',
+      content: isEn ? '❌ Main server is unavailable.' : '❌ Ana sunucuya ulaşılamadı.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -820,10 +858,10 @@ async function handleEditRetryButton(interaction) {
     });
   }
 
-  const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+  const targetMember = await mainGuild.members.fetch(targetId).catch(() => null);
   if (!targetMember) {
     return interaction.reply({
-      content: isEn ? '❌ The selected user is no longer in this server.' : '❌ Seçilen kullanıcı artık sunucuda bulunamadı.',
+      content: isEn ? '❌ The selected user is no longer in the main server.' : '❌ Bu üye ana sunucuda bulunamadı.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -880,20 +918,21 @@ async function handleEditModalSubmit(interaction) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  // 1. Yetkiyi modal gönderiminde YENİDEN kontrol et (modal açıkken Developer rolü alınmış olabilir)
-  if (!hasDeveloperRole(interaction.member)) {
+  // 1. Yetkiyi modal gönderiminde YENİDEN kontrol et (K2: ana sunucudan)
+  if (!(await hasMainDeveloperRole(interaction))) {
     return interaction.reply({
       content: isEn
-        ? '❌ Only Developers can use this command.'
-        : '❌ Bu komutu sadece Developer kullanabilir.',
+        ? '❌ Only Developers on the main server can use this command.'
+        : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
   }
 
-  if (!interaction.guild) {
+  const mainGuild = resolveMainGuildForEdit(interaction);
+  if (!mainGuild) {
     return interaction.reply({
-      content: isEn ? '❌ This command can only be used in a server.' : '❌ Bu komut yalnızca sunucuda kullanılabilir.',
+      content: isEn ? '❌ Main server is unavailable.' : '❌ Ana sunucuya ulaşılamadı.',
       flags: MessageFlags.Ephemeral,
       allowedMentions: { parse: [] },
     });
@@ -946,11 +985,11 @@ async function handleEditModalSubmit(interaction) {
   }
 
   try {
-    // 2. Ön kontrolleri yeniden doğrula
-    const targetMember = await interaction.guild.members.fetch(targetId).catch(() => null);
+    // 2. Ön kontrolleri yeniden doğrula (ana sunucudaki üye)
+    const targetMember = await mainGuild.members.fetch(targetId).catch(() => null);
     if (!targetMember) {
       return interaction.editReply({
-        content: isEn ? '❌ The selected user is not in this server.' : '❌ Seçilen kullanıcı sunucuda bulunamadı.',
+        content: isEn ? '❌ This member was not found in the main server.' : '❌ Bu üye ana sunucuda bulunamadı.',
         components: [],
         allowedMentions: { parse: [] },
       });
@@ -1224,7 +1263,7 @@ async function handleEditModalSubmit(interaction) {
         continue;
       }
 
-      const guildRole = interaction.guild.roles?.cache?.get?.(item.roleId) || null;
+      const guildRole = mainGuild.roles?.cache?.get?.(item.roleId) || null;
       if (!guildRole) {
         const msg = 'Rol sunucuda bulunamadı';
         roleResults.push({ action: 'add', roleId: item.roleId, roleName: gameLabel, gameLabel, ok: false, error: msg });
@@ -1256,7 +1295,7 @@ async function handleEditModalSubmit(interaction) {
         continue;
       }
 
-      const guildRole = interaction.guild.roles?.cache?.get?.(item.roleId) || null;
+      const guildRole = mainGuild.roles?.cache?.get?.(item.roleId) || null;
       if (!guildRole) {
         const msg = 'Rol sunucuda bulunamadı';
         roleResults.push({ action: 'remove', roleId: item.roleId, roleName: gameLabel, gameLabel, ok: false, error: msg });
@@ -1281,7 +1320,7 @@ async function handleEditModalSubmit(interaction) {
 
     // (4) Rehber (directory) ve ilgili istatistik önbelleklerini geçersiz kıl
     if (typeof directoryRoutes.clearDirectoryCache === 'function') {
-      directoryRoutes.clearDirectoryCache(interaction.guild.id);
+      directoryRoutes.clearDirectoryCache(mainGuild.id);
     }
     if (typeof statsRoutes.clearSummaryCache === 'function') {
       statsRoutes.clearSummaryCache();
@@ -1301,15 +1340,16 @@ async function handleEditModalSubmit(interaction) {
       neutralizeMentions(sanitizeTextInput(cleanDisplayName)) ||
       getPlainActorName(targetMember, targetMember.user);
 
-    // 7. Detaylı denetim log embed'ini REGISTRATION_EDIT_LOG (1570045724580913152) kanalına gönder
+    // 7. Detaylı denetim log embed'ini yönetim sunucusundaki AUDIT_LOG kanalına gönder
     let logFailed = false;
-    const logChannelId = config.CHANNELS?.REGISTRATION_EDIT_LOG;
+    const logChannelId = config.STAFF_CHANNELS?.AUDIT_LOG;
     const auditEmbed = buildDetailedAuditLogEmbed({
       editorPlainName,
       editorId: interaction.user.id,
       targetPlainName,
       targetId,
       channelId: interaction.channelId,
+      guildId: interaction.guildId || config.GUILD_ID,
       diff,
       nicknameResult,
       resolvedRobloxUser,
@@ -1319,19 +1359,20 @@ async function handleEditModalSubmit(interaction) {
     });
 
     try {
-      const logChannel =
-        (logChannelId && interaction.guild.channels?.cache?.get?.(logChannelId)) ||
-        (logChannelId
-          ? await interaction.guild.channels?.fetch?.(logChannelId).catch(() => null)
-          : null);
+      const logChannel = await resolveAuditLogChannel(interaction.client, interaction.guild, { warnIfMissing: false });
 
       if (!logChannel || (typeof logChannel.isTextBased === 'function' && !logChannel.isTextBased()) || typeof logChannel.send !== 'function') {
         logFailed = true;
-        console.warn(`[KAYIT DÜZENLE LOG UYARI] Log kanalı (${logChannelId}) bulunamadı veya metin kanalı değil.`);
+        if (Date.now() - lastMissingEditLogWarnAt >= EDIT_LOG_WARN_INTERVAL_MS) {
+          lastMissingEditLogWarnAt = Date.now();
+          console.warn(`[KAYIT DÜZENLE LOG UYARI] Yönetim denetim kanalı (${logChannelId}) bulunamadı veya erişilemiyor.`);
+        }
       } else {
+        const alertMentions = resolveManagementAlertMentions(config);
         await logChannel.send({
+          content: alertMentions.prefix ? alertMentions.prefix.trim() : undefined,
           embeds: [auditEmbed],
-          allowedMentions: { parse: [] },
+          allowedMentions: alertMentions.allowedMentions,
         });
       }
     } catch (logErr) {
@@ -1453,23 +1494,24 @@ module.exports = {
     const lang = resolveLang(interaction);
     const isEn = lang === 'en';
 
-    // 1. Sadece sunucuda çalışır (DM kapalı)
-    if (!interaction.guild) {
+    // 1. Ana sunucu mevcut olmalı (yönetim sunucusundan da tetiklenebilir)
+    const mainGuild = resolveMainGuildForEdit(interaction);
+    if (!mainGuild) {
       return interaction.reply({
         content: isEn
-          ? '❌ This command can only be used inside a server.'
-          : '❌ Bu komut yalnızca sunucu içinde kullanılabilir.',
+          ? '❌ Main server is unavailable.'
+          : '❌ Ana sunucuya ulaşılamadı.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
     }
 
-    // 2. Yetki kontrolü: YALNIZCA Developer rolü
-    if (!hasDeveloperRole(interaction.member)) {
+    // 2. Yetki kontrolü: YALNIZCA ANA sunucudaki Developer rolü (K2)
+    if (!(await hasMainDeveloperRole(interaction))) {
       return interaction.reply({
         content: isEn
-          ? '❌ Only Developers can use this command.'
-          : '❌ Bu komutu sadece Developer kullanabilir.',
+          ? '❌ Only Developers on the main server can use this command.'
+          : '❌ Bu komutu sadece Developer kullanabilir. (Ana sunucuda Developer rolüne sahip olmalısın.)',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });
@@ -1498,12 +1540,12 @@ module.exports = {
       });
     }
 
-    const targetMember = await interaction.guild.members.fetch(targetUser.id).catch(() => null);
+    const targetMember = await mainGuild.members.fetch(targetUser.id).catch(() => null);
     if (!targetMember) {
       return interaction.reply({
         content: isEn
-          ? '❌ The selected user is not in this server.'
-          : '❌ Seçilen kullanıcı sunucuda bulunamadı.',
+          ? '❌ This member was not found in the main server.'
+          : '❌ Bu üye ana sunucuda bulunamadı.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       });

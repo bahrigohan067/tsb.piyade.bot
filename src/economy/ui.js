@@ -20,6 +20,7 @@ const rootConfig = require('../../config');
 const economyConfig = require('../../config/economy.config');
 const { resolveLang } = require('../utils/i18n');
 const { escapeEmbedText } = require('../utils/inputSanitizer');
+const { userHasAnyMainRole } = require('../utils/crossGuild');
 const { formatNumber, formatPi, formatSignedPi, toBigIntStrict } = require('./money');
 const { formatBankruptMessage } = require('./responsible');
 const {
@@ -628,11 +629,21 @@ async function handleEconomyButton(interaction, { service = defaultEconomyServic
 
   // 7. Developer İki Adımlı Bakiye Düzeltme Onayı: eco_adm_ok:<token>
   if (customId.startsWith('eco_adm_ok:')) {
-    if (!isStrictEconomyDeveloper(interaction.member)) {
+    const devRoleId = economyConfig.DEVELOPER_ROLE_ID || rootConfig.ROLES?.DEVELOPER;
+    const clientObj = interaction?.client || interaction?.guild?.client || null;
+    let isDev = false;
+    if (clientObj?.guilds?.cache && devRoleId && interaction?.user?.id) {
+      isDev = await userHasAnyMainRole(clientObj, rootConfig.GUILD_ID, interaction.user.id, [String(devRoleId)]);
+    } else if (interaction?.guild && String(interaction.guild.id) === String(rootConfig.MANAGEMENT_GUILD_ID)) {
+      isDev = false;
+    } else {
+      isDev = isStrictEconomyDeveloper(interaction.member);
+    }
+    if (!isDev) {
       return interaction.reply({
         content: isEn
-          ? '⛔ This action is restricted strictly to the **Developer** role.'
-          : '⛔ Bu işlem yalnızca **Developer** rolüne özeldir.',
+          ? '⛔ This action is restricted strictly to the **Developer** role on the main server.'
+          : '⛔ Bu işlem yalnızca ana sunucudaki **Developer** rolüne özeldir.',
         flags: MessageFlags.Ephemeral,
       });
     }

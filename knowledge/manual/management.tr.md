@@ -3,11 +3,11 @@ title: Piyade World Yönetim Bölümleri (Yönetmenlik / Developer) (TR)
 tags: yonetim, denetim logu, anilar paneli, yonetim anilar, bildirimler, sunucular yonetimi, kvkk yonetimi, sohbet moderasyon, management, audit log
 lang: tr
 audience: management
-updated: 2026-12-04
+updated: 2026-12-16
 ---
 
-## Üst Yönetime Özel Discord Kanalı
-- **Denetim Logu** (<#1570045724580913152>): Sunucunun denetim logları buraya düşer. Genel yetkilileri ilgilendirmez; yalnızca **Yönetmenlik** ve **Developer** erişimine yöneliktir.
+## Üst Yönetime Özel Discord Kanalı (Yönetim Sunucusu)
+- **Denetim logları** (https://discord.com/channels/{{MGMT_GUILD}}/1582445776217448499): Yönetim sunucusundadır; ana sunucu ve yönetim paneli denetim logları buraya düşer. Genel yetkilileri ilgilendirmez; yalnızca **Yönetmenlik** ve **Developer** erişimine yöneliktir.
 
 ## Üst Yönetime Özel Web Panelleri
 - **Anılar Yönetimi ({{SITE}}/yonetim/anilar):** Anasayfadaki Anılarımız fotoğraf/video şeridinin yönetimi buradan yapılır. Genel yetkilileri ilgilendirmez; yalnızca **Yönetmenlik** ve **Developer** kullanımındadır.

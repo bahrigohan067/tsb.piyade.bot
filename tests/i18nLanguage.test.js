@@ -40,7 +40,7 @@ function createMockGuildEnvironment() {
 
   const membersMap = new Collection();
 
-  const auditChannelId = config.CHANNELS.WEB_AUDIT_LOG || config.CHANNELS.WARNING_LOG;
+  const auditChannelId = config.STAFF_CHANNELS.AUDIT_LOG;
   const auditChannel = {
     id: auditChannelId,
     send: async (payload) => {

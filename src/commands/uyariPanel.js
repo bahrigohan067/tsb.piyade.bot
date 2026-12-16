@@ -1,57 +1,54 @@
-const { SlashCommandBuilder, ChannelType } = require('discord.js');
+const { SlashCommandBuilder } = require('discord.js');
 const {
   isDeveloper,
-  ensureWarningRoles,
-  createWarningPanel,
+  upsertWarningPanelMessage,
 } = require('../utils/warningManager');
+const {
+  getMainGuild,
+  userHasAnyMainRole,
+  channelUrl,
+} = require('../utils/crossGuild');
 const config = require('../../config');
 
 module.exports = {
   data: new SlashCommandBuilder()
     .setName('uyari-panel')
-    .setDescription('Sunucu Uyarı Panelini kurar ve uyarı kademe rollerini oluşturur. (Sadece Developer)')
-    .addChannelOption((option) =>
-      option
-        .setName('kanal')
-        .setDescription('Panelin kurulacağı kanal (Boş bırakılırsa varsayılan uyarı paneli kanalı kullanılır)')
-        .addChannelTypes(ChannelType.GuildText)
-        .setRequired(false)
-    ),
+    .setDescription('Yönetim sunucusundaki Uyarı Panelini kurar/günceller ve uyarı rollerini hazırlar. (Sadece Developer)'),
 
   async execute(interaction) {
-    // Sadece <@&1561777507223601353> Developer rolü kullanabilir
-    if (!isDeveloper(interaction.member)) {
+    // K2: Developer yetkisini her zaman ana sunucudaki roller üzerinden doğrula
+    const mainGuild = getMainGuild(interaction.client, config.GUILD_ID);
+    const hasDevPerm = mainGuild
+      ? await userHasAnyMainRole(interaction.client, config.GUILD_ID, interaction.user.id, [config.ROLES.DEVELOPER])
+      : String(interaction.guildId || '') === String(config.GUILD_ID) && isDeveloper(interaction.member);
+
+    if (!hasDevPerm) {
       return interaction.reply({
-        content: `❌ Bu komutu yalnızca <@&${config.ROLES.DEVELOPER}> rolüne sahip kişiler kullanabilir!`,
+        content: '❌ Bu işlem için ana sunucuda yetkili (Developer) rolüne sahip olmalısın.',
         ephemeral: true,
       });
     }
 
     await interaction.deferReply({ ephemeral: true });
 
-    const targetChannel =
-      interaction.options.getChannel('kanal') ||
-      interaction.guild.channels.cache.get(config.CHANNELS.WARNING_PANEL) ||
-      (await interaction.guild.channels.fetch(config.CHANNELS.WARNING_PANEL).catch(() => null)) ||
-      interaction.channel;
-
-    if (!targetChannel) {
-      return interaction.editReply({
-        content: '❌ Hedef uyarı paneli kanalı bulunamadı!',
-      });
-    }
-
     try {
-      // Uyarı 1-5 ve Yetkili Uyarı 1-3 rollerini otomatik kontrol et / oluştur
-      await ensureWarningRoles(interaction.guild);
+      const res = await upsertWarningPanelMessage(interaction.client, mainGuild || interaction.guild);
+      if (!res.ok) {
+        return interaction.editReply({
+          content: '❌ Yönetim sunucusundaki Uyarı Paneli kanalı bulunamadı veya erişilemiyor!',
+        });
+      }
 
-      const panelPayload = createWarningPanel();
-      await targetChannel.send(panelPayload);
+      const panelLink = channelUrl(config.MANAGEMENT_GUILD_ID, res.channel.id);
+      const statusText =
+        res.action === 'updated'
+          ? 'mevcut mesaj düzenlenerek güncellendi (ikinci kopya açılmadı)'
+          : 'kuruldu';
 
       return interaction.editReply({
         content:
-          `✅ **Sunucu Uyarı Paneli** başarıyla <#${targetChannel.id}> kanalına kuruldu!\n` +
-          `🛡️ Katılımcı (\`Uyarı 1-5\`, \`Yasaklı\`) ve Yetkili (\`Yetkili Uyarı 1-3\`) kademe rolleri otomatik olarak hazırlandı.`,
+          `✅ **Sunucu Uyarı Paneli** ${panelLink} kanalında ${statusText}!\n` +
+          `🛡️ Katılımcı (\`Uyarı 1-5\`, \`Yasaklı\`) ve Yetkili (\`Yetkili Uyarı 1-3\`) kademe rolleri ana sunucuda otomatik olarak hazırlandı.`,
       });
     } catch (err) {
       console.error('[UYARI PANELİ KURULUM HATASI]:', err);

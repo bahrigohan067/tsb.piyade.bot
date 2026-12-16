@@ -234,8 +234,8 @@ test.before(async () => {
       { id: config.CHANNELS.REGISTER, threads: { create: async () => mockThread } },
     ],
     [
-      config.CHANNELS.STAFF_APPROVAL,
-      { id: config.CHANNELS.STAFF_APPROVAL, send: async () => ({ id: 'staff_msg_1' }) },
+      config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS,
+      { id: config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS, send: async () => ({ id: 'staff_msg_1' }) },
     ],
   ]);
 
@@ -262,6 +262,10 @@ test.before(async () => {
     isReady: () => true,
     user: { id: 'bot_1', tag: 'PiyadeBot#0001' },
     guilds: { cache: new Collection([[config.GUILD_ID, mockGuild]]) },
+    channels: {
+      cache: channelMap,
+      fetch: async (id) => channelMap.get(String(id)) || null,
+    },
   };
 
   resetState();

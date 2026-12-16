@@ -25,13 +25,16 @@ class ShopierEmojiResolver {
   /**
    * Sunucu emojileri içinden para emojisini çözer ve sonucu önbelleğe alır.
    */
-  async resolve(guild) {
+  async resolve(guildOrGuilds) {
     const targetName = String(this.config.EMOJI_NAME || '808643flyingmoney').trim().toLowerCase();
     const fallback = String(this.config.EMOJI_FALLBACK || '💸');
     const checkedAt = this.now();
+    const guilds = (Array.isArray(guildOrGuilds) ? guildOrGuilds : [guildOrGuilds]).filter(Boolean);
 
     let foundEmoji = null;
-    try {
+    for (const guild of guilds) {
+      if (foundEmoji) break;
+      try {
       const cache = guild?.emojis?.cache;
       if (cache && typeof cache.find === 'function') {
         foundEmoji = cache.find((e) => String(e?.name || '').toLowerCase() === targetName) || null;
@@ -52,6 +55,7 @@ class ShopierEmojiResolver {
       }
     } catch {
       foundEmoji = null;
+    }
     }
 
     if (foundEmoji && foundEmoji.id && foundEmoji.name) {

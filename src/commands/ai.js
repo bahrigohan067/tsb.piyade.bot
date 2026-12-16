@@ -18,6 +18,8 @@ const database = require('../utils/database');
 const { resolveLang } = require('../utils/i18n');
 const aiManager = require('../ai/aiManager');
 const { safeDeferReply, safeRespond } = require('../ai/interactionSafety');
+const { resolveAuditLogChannel, resolveManagementAlertMentions } = require('../api/utils/auditLogger');
+const { getMainGuild, userHasAnyMainRole } = require('../utils/crossGuild');
 
 const BAN_DURATIONS_MS = Object.freeze({
   '1h': { ms: 60 * 60 * 1000, tr: '1 saat', en: '1 hour' },
@@ -36,18 +38,35 @@ function isStrictDeveloper(interaction) {
 }
 
 /**
- * Yasaklama veya kapatma eylemleri için mevcut yetkili log kanalına içeriksiz kısa tek satır yazar.
+ * K2: /ai komutu için Developer rolünü her zaman ANA sunucudan doğrular.
  */
-async function logStaffActionWithoutContent(guild, text) {
-  if (!guild || !text) return;
-  const logChId = config.CHANNELS?.WEB_AUDIT_LOG || config.CHANNELS?.REGISTRATION_EDIT_LOG || null;
-  if (!logChId) return;
-  const ch = guild.channels?.cache?.get?.(String(logChId)) || null;
+async function isMainStrictDeveloper(interaction) {
+  const devRoleId = config.ROLES?.DEVELOPER ? String(config.ROLES.DEVELOPER) : null;
+  if (!devRoleId) return false;
+  const clientObj = interaction?.client || interaction?.guild?.client || null;
+  if (clientObj?.guilds?.cache) {
+    const uid = interaction?.user?.id || interaction?.member?.id;
+    if (!uid) return false;
+    return userHasAnyMainRole(clientObj, config.GUILD_ID, uid, [devRoleId]);
+  }
+  if (interaction?.guild && String(interaction.guild.id) === String(config.MANAGEMENT_GUILD_ID)) {
+    return false;
+  }
+  return isStrictDeveloper(interaction);
+}
+
+/**
+ * Yasaklama veya kapatma eylemleri için yönetim denetim log kanalına içeriksiz kısa tek satır yazar.
+ */
+async function logStaffActionWithoutContent(guild, text, client = null) {
+  if (!text) return;
+  const ch = await resolveAuditLogChannel(client || guild?.client, guild);
   if (!ch || typeof ch.send !== 'function') return;
+  const alertMentions = resolveManagementAlertMentions(config);
   await ch
     .send({
-      content: text,
-      allowedMentions: { parse: [] },
+      content: `${alertMentions.prefix}${text}`,
+      allowedMentions: alertMentions.allowedMentions,
     })
     .catch(() => {});
 }
@@ -266,13 +285,13 @@ async function execute(interaction, deps = {}) {
   const lang = resolveLang(interaction);
   const isEn = lang === 'en';
 
-  if (!isStrictDeveloper(interaction)) {
+  if (!(await isMainStrictDeveloper(interaction))) {
     return safeRespond(
       interaction,
       {
         content: isEn
-          ? '❌ Only **Developer** role members can use `/ai`.'
-          : '❌ `/ai` komutunu yalnızca **Developer** rolündeki yetkililer kullanabilir.',
+          ? '❌ Only **Developer** role members on the main server can use `/ai`.'
+          : '❌ `/ai` komutunu yalnızca ana sunucudaki **Developer** rolündeki yetkililer kullanabilir.',
         flags: MessageFlags.Ephemeral,
         allowedMentions: { parse: [] },
       },
@@ -282,7 +301,9 @@ async function execute(interaction, deps = {}) {
 
   const sub = interaction.options.getSubcommand();
   const actorId = String(interaction.user.id);
-  const guild = interaction.guild;
+  const guild =
+    (interaction.client?.guilds?.cache && getMainGuild(interaction.client, config.GUILD_ID)) ||
+    interaction.guild;
 
   if (sub === 'durum') {
     const st = mgr.getStatusSnapshot();
@@ -307,7 +328,8 @@ async function execute(interaction, deps = {}) {
     if (!enable) {
       await logStaffActionWithoutContent(
         guild,
-        `🛡️ [Piyade AI] Genel anahtar Developer tarafından **KAPATILDI**.`
+        `🛡️ [Piyade AI] Genel anahtar Developer tarafından **KAPATILDI**.`,
+        interaction.client
       );
     }
 
@@ -372,7 +394,8 @@ async function execute(interaction, deps = {}) {
 
     await logStaffActionWithoutContent(
       guild,
-      `🚫 [Piyade AI] Bir üye için AI erişimi kısıtlandı (süre: **${dur.tr}**).`
+      `🚫 [Piyade AI] Bir üye için AI erişimi kısıtlandı (süre: **${dur.tr}**).`,
+      interaction.client
     );
 
     return safeRespond(

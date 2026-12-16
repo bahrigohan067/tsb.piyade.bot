@@ -196,7 +196,7 @@ function createMockGuildEnv({
   };
 
   const staffApprovalChannel = {
-    id: config.CHANNELS.STAFF_APPROVAL,
+    id: config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS,
     send: async (payload) => {
       const mId = `staff_msg_${staffMessages.length + 1}`;
       const msg = {
@@ -221,13 +221,19 @@ function createMockGuildEnv({
 
   const channelsMap = new Collection([
     [config.CHANNELS.REGISTER, registerChannel],
-    [config.CHANNELS.STAFF_APPROVAL, staffApprovalChannel],
+    [config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS, staffApprovalChannel],
   ]);
 
   const guild = {
     id: config.GUILD_ID,
     ownerId: '99999',
-    client: { user: { id: 'bot_999', tag: 'Piyade#0001' } },
+    client: {
+      user: { id: 'bot_999', tag: 'Piyade#0001' },
+      channels: {
+        cache: channelsMap,
+        fetch: async (id) => channelsMap.get(String(id)) || null,
+      },
+    },
     roles: {
       cache: guildRoles,
       fetch: async () => guildRoles,
