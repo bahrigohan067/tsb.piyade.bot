@@ -1,0 +1,54 @@
+# Yönetim Sunucusu Kanal Taşıma Envanteri
+
+- **Ana Sunucu (`GUILD_ID`):** `1559313292651008040` *(değişmez; tüm üye/rol/takma ad/kayıt/uyarı verisi burada kalır)*
+- **Yönetim Sunucusu (`MANAGEMENT_GUILD_ID`):** `1581738878061256948` *(yetkili kartları, paneller, loglar ve mağaza bildirimleri)*
+
+## 1. Taşınan Yetkili Kanalları Eşlemesi
+
+| Özelliğin Adı | Eski Kanal (Ana Sunucu) | Yeni Anahtar (`STAFF_CHANNELS`) | Yeni Kanal (Yönetim Sunucusu) |
+|---|---|---|---|
+| Kayıt Başvurusu | `1559621928187199488` (`STAFF_APPROVAL`) | `REGISTRATION_APPLICATIONS` | `1581741748294779021` (Kayıt Onay) |
+| Uyarı Paneli | `1563923294602666125` (`WARNING_PANEL`) | `WARNING_PANEL` | `1581742664708137161` (Uyarı Panel) |
+| Uygunsuz Kelime Logu | `1563911595590156361` (`PROFANITY_LOG`) | `BANNED_WORDS_LOG` | `1581742056806547628` (Yasaklı kelime) |
+| Denetim Logu / Sistem Uyarıları | `1570045724580913152` (`WEB_AUDIT_LOG`, `REGISTRATION_EDIT_LOG`, `ECONOMY_LOG_CHANNEL_ID`, `ALERT_CHANNEL_ID`) | `AUDIT_LOG` | `1582445776217448499` (Denetim logları) |
+| Mağaza Bildirimi (Shopier) | `1581069366231834744` (`SHOPIER.CHANNEL_ID`) | `STORE_NOTIFICATIONS` | `1581743616634654801` (Genel) |
+
+> **Dokunulmayan Kanal:** **"Yetkili Kuralları"** (`1563924740710727882`) yalnızca `knowledge/manual/staff.tr.md`, `knowledge/manual/staff.en.md`, `knowledge/registry/channels.json` ve `tests/aiKnowledgeAndVisibility.test.js` içinde geçer; taşınmıyor ve değiştirilmiyor.  
+> **Site Reposu (`..\piyade.team.site`):** Eski 5 kanal ID'sinden hiçbiri site reposunda **yok** (`0` eşleşme). Yalnızca yasal metinlerde genel `WARNING_LOG` / `REGISTRATION_EDIT_LOG` / `WEB_AUDIT_LOG` kavram adları geçiyor; somut kanal ID'si barındırmıyor.
+
+---
+
+## 2. Eski Kanal Kimliği ve Sabit Referans Envanteri
+
+| Dosya : Satır | Ne Yapıyor? | Hangi Adımda Değişecek? |
+|---|---|---|
+| `config.js:25,29,31,35,37` | `CHANNELS` içinde 5 eski yetkili/log/panel kanal kimliği | Adım 1 (`MANAGEMENT_GUILD_ID`, `STAFF_CHANNELS`, `LEGACY_STAFF_CHANNELS`, `MANAGEMENT_PING`) |
+| `config/economy.config.js:132-133` | Ekonomi şüpheli transfer / yönetici denetim `LOG_CHANNEL_ID` | Adım 2d |
+| `config/integrations.config.js:96-100,112,217` | Shopier `CHANNEL_ID`, Shopier `ALERT_CHANNEL_ID`, YouTube `ALERT_CHANNEL_ID` | Adım 2d, 2e |
+| `src/services/registrationService.js:765-766` | Discord kayıt başvurusu yetkili kartı gönderimi (`STAFF_APPROVAL`) | Adım 2a, 3, 4 |
+| `src/services/siteApplicationService.js:408-413` | Google/Site kayıt başvurusu yetkili kartı & durum denetimi | Adım 2a, 3, 4 |
+| `src/events/interactionCreate.js` *(onay/ret/panel/düğme)* | Kayıt onay/ret buton ve modalı; `guild` kullanımları | Adım 2a, 3, 4 |
+| `src/api/routes/capabilities.js:79` | Site başvuru yetenek kontrolü (`STAFF_APPROVAL`) | Adım 2a |
+| `src/commands/uyariPanel.js:34-35` | `/uyari-panel` komutu hedef kanal seçimi (`WARNING_PANEL`) | Adım 2b, 3, 4 |
+| `src/utils/warningManager.js:367,1181-1872,1993,2040-2043` | Uyarı paneli kurma/güncelleme, hedef üye seçimi, yetki & ceza uygulaması, log/uyarılar (`WARNING_LOG` ana sunucuda kalır) | Adım 2b, 3, 4 |
+| `src/utils/moderationManager.js:230,271-275` | Küfür / yasaklı kelime tespit logu (`PROFANITY_LOG`) | Adım 2c, 3 |
+| `src/commands/kayitDuzenle.js:9,593,735-742,1304-1306` | `/kayıt-düzenle` detaylı denetim logu (`REGISTRATION_EDIT_LOG`) | Adım 2d |
+| `src/api/utils/auditLogger.js:5,10` | Web sitesi yönetim denetim logları (`WEB_AUDIT_LOG`) | Adım 2d |
+| `src/commands/dilSifirla.js:68` | `/dil-sifirla` denetim logu gönderimi | Adım 2d |
+| `src/commands/ai.js:43` | `/ai` Developer komutları denetim logu | Adım 2d |
+| `src/ai/aiManager.js:2305` | Piyade AI saatlik yapılandırma uyarısı | Adım 2d |
+| `src/economy/economyService.js:377` | Ekonomi yönetim ve şüpheli transfer log kanalı | Adım 2d |
+| `src/events/guildMemberAdd.js:33` | `Kayıtsız` rolü eksik uyarısı | Adım 2d |
+| `src/integrations/youtube/index.js:374` | YouTube RSS/gönderim sistem sağlık uyarısı | Adım 2d |
+| `src/integrations/shopier/index.js:558,596,615` + `notifier.js:8,145,157` + `commands/entegrasyon.js` | Shopier sipariş/iade/uyarı kanalı, para emojisi ve ping modu (`STORE_NOTIFICATIONS`, `AUDIT_LOG`) | Adım 2d, 2e, 3, 4 |
+| `src/integrations/shopier/format.js` | Sipariş embed'inde etiket/kanal/yönetim rolü biçimi | Adım 2e |
+| `src/events/channelDelete.js` & `src/utils/privateRoomManager.js` | Kanal silinme olayı (eski kanallar silinirse uyarı/yeniden kurma yok) | Adım 6 |
+| `src/events/ready.js` | Açılış doğrulamaları + bekleyen kartların taşınması | Adım 1c, 5 |
+| `knowledge/registry/channels.json`, `knowledge/manual/staff.*.md`, `knowledge/manual/management.*.md`, `knowledge/generated/*`, `src/ai/registry.js`, `src/ai/security.js`, `scripts/*` | Piyade AI bilgi tabanı, `guildId: 1581738878061256948`, tam URL görünürlük ve çıktı izin listesi | Adım 7 |
+| `README.md`, `tests/*.test.js` (`aiKnowledgeAndVisibility`, `kayitDuzenle`, `shopierIntegration`, `siteApplications`, `googleMemberApi`, `multiGameRegistration`, `piyadeAi`, `aiResilience`, `i18nLanguage`, `errorFixes`, `apiSmoke`, `economy*`) | Dokümantasyon ve test ortamı sahte kanal kimlikleri / iki sunucu testleri | Adım 7, 8 |
+
+---
+
+## 3. Adım 3 & Adım 4 Uygulama Değişiklik İzi *(Adım 3 sırasında doldurulacaktır)*
+
+*(Bu bölüm Adım 3 ve Adım 4 uygulandıkça güncellenir.)*
