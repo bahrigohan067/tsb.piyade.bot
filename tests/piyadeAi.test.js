@@ -354,8 +354,8 @@ function createMockGuildEnv({
   channelsCache.set(auditChannel.id, auditChannel);
 
   const profanityChannel = {
-    id: config.CHANNELS.PROFANITY_LOG,
-    name: 'profanity-log',
+    id: config.STAFF_CHANNELS.BANNED_WORDS_LOG,
+    name: 'yasakli-kelime',
     send: async (payload) => {
       apiLog.profanityLogMessages.push(payload);
       return { id: `prof_${apiLog.profanityLogMessages.length}` };
@@ -366,7 +366,13 @@ function createMockGuildEnv({
   const guild = {
     id: config.GUILD_ID,
     name: 'Piyade World',
-    client: { user: { id: BOT_ID } },
+    client: {
+      user: { id: BOT_ID },
+      channels: {
+        cache: channelsCache,
+        fetch: async (id) => channelsCache.get(String(id)) || null,
+      },
+    },
     channels: {
       cache: channelsCache,
       fetch: async (id) => channelsCache.get(String(id)) || null,
