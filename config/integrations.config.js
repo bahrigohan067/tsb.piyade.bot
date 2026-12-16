@@ -111,10 +111,10 @@ const SHOPIER = {
   HTTP_TIMEOUT_MS: 10_000, // Tüm Shopier API istekleri için 10 sn zaman aşımı
   HTTP_MAX_RETRIES: 3,     // 5xx ve geçici ağ hatalarında en çok 3 deneme
 
-  // Sipariş bildirimlerinin düşeceği Discord kanalı
-  CHANNEL_ID: cleanEnvValue(process.env.SHOPIER_CHANNEL_ID) || '1581069366231834744',
+  // Sipariş bildirimlerinin düşeceği yönetim sunucusu kanalı (STORE_NOTIFICATIONS)
+  CHANNEL_ID: cleanEnvValue(process.env.SHOPIER_CHANNEL_ID) || rootConfig.STAFF_CHANNELS?.STORE_NOTIFICATIONS || '',
 
-  // Yeni sipariş ve iade bildiriminde etiketlenecek 5 yetkili/yönetim rolü
+  // Yeni sipariş/iade düğme yetkisi için ANA sunucu rolleri (yönetim sunucusunda etiketlenmez; ping MANAGEMENT_PING.STORE_MODE iledir)
   PING_ROLE_IDS: [
     '1575999147834605588',
     '1573063215582023824',

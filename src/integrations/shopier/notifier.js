@@ -12,6 +12,7 @@
 
 const { EmbedBuilder, MessageFlags } = require('discord.js');
 const rootConfig = require('../../../config');
+const { getMainGuild, getMainMember, userHasAnyMainRole } = require('../../utils/crossGuild');
 const { SHOPIER: defaultShopierConfig } = require('../../../config/integrations.config');
 const { getOrder } = require('./orders');
 const { parseShopierDateMs } = require('./orders');
@@ -120,10 +121,12 @@ class ShopierNotifier {
   async _resolveMemberDisplayName(userId) {
     if (!userId) return null;
     const uid = String(userId);
-    if (!this._guild) return 'Yetkili';
-    let member = this._guild.members?.cache?.get?.(uid) || null;
-    if (!member && typeof this._guild.members?.fetch === 'function') {
-      member = await this._guild.members.fetch(uid).catch(() => null);
+    const clientObj = this._client || this._guild?.client || null;
+    const mainGuild = (clientObj && getMainGuild(clientObj, rootConfig.GUILD_ID)) || this._guild;
+    if (!mainGuild) return 'Yetkili';
+    let member = mainGuild.members?.cache?.get?.(uid) || null;
+    if (!member && typeof mainGuild.members?.fetch === 'function') {
+      member = await mainGuild.members.fetch(uid).catch(() => null);
     }
     return member?.displayName || member?.user?.globalName || member?.user?.username || 'Yetkili';
   }
@@ -331,7 +334,19 @@ class ShopierNotifier {
     const order = await this._resolveOrderObject(item.orderId, { preferFreshApi: false });
     if (!order) return;
 
-    const channel = await this._resolveChannel(rec.channelId || this.config.CHANNEL_ID);
+    let channel = await this._resolveChannel(rec.channelId || this.config.CHANNEL_ID);
+    if (!channel && rec.channelId && String(rec.channelId) !== String(this.config.CHANNEL_ID)) {
+      // Eski ana sunucu kanalı silindiyse state güncellenir ama sonsuz hata döngüsüne girilmez
+      const currentCh = await this._resolveChannel(this.config.CHANNEL_ID);
+      if (currentCh) {
+        this.state.upsertOrderRecord(item.orderId, {
+          status: order.status ? String(order.status) : rec.status,
+          paymentStatus: order.paymentStatus ? String(order.paymentStatus) : rec.paymentStatus,
+          fromPayload: false,
+        });
+        return;
+      }
+    }
     if (!channel) {
       const e = new Error('Sipariş kanalı bulunamadı.');
       e.code = 'CHANNEL_NOT_FOUND';
@@ -433,7 +448,11 @@ class ShopierNotifier {
       };
     }
 
-    const channel = await this._resolveChannel(rec?.channelId || this.config.CHANNEL_ID);
+    let channel = await this._resolveChannel(rec?.channelId || this.config.CHANNEL_ID);
+    if (!channel && rec?.channelId && String(rec.channelId) !== String(this.config.CHANNEL_ID)) {
+      // Eski sipariş kanalı silinmişse iade bildirimini yeni STORE_NOTIFICATIONS kanalına düşür
+      channel = await this._resolveChannel(this.config.CHANNEL_ID);
+    }
     if (!channel) {
       const e = new Error('Sipariş kanalı bulunamadı.');
       e.code = 'CHANNEL_NOT_FOUND';
@@ -543,20 +562,44 @@ class ShopierNotifier {
       });
     }
 
-    if (!this._isAuthorizedStaff(interaction.member)) {
+    // K1 & K2: Yönetim sunucusundaki düğme yetkisi ve kullanıcı bilgisi ANA sunucudan okunur
+    const userId = String(interaction.user?.id || '');
+    const clientObj = interaction.client || this._client || this._guild?.client || null;
+    const allowedRoleIds = [
+      ...(this.config.PING_ROLE_IDS || []).map(String),
+      ...(rootConfig.ROLES?.DEVELOPER ? [String(rootConfig.ROLES.DEVELOPER)] : []),
+    ];
+    const hasMainGuild = Boolean(clientObj && getMainGuild(clientObj, rootConfig.GUILD_ID));
+    let mainMember = null;
+    let authorized = false;
+    let isDev = false;
+
+    if (hasMainGuild) {
+      mainMember = await getMainMember(clientObj, rootConfig.GUILD_ID, userId);
+      if (mainMember) {
+        authorized = await userHasAnyMainRole(clientObj, rootConfig.GUILD_ID, userId, allowedRoleIds);
+        const devId = rootConfig.ROLES?.DEVELOPER ? String(rootConfig.ROLES.DEVELOPER) : null;
+        isDev = Boolean(devId && (await userHasAnyMainRole(clientObj, rootConfig.GUILD_ID, userId, [devId])));
+      }
+    } else if (String(interaction.guild?.id || '') !== String(rootConfig.MANAGEMENT_GUILD_ID)) {
+      // Tek sunuculu eski birim testleri için geriye dönük uyumlu yol
+      authorized = this._isAuthorizedStaff(interaction.member);
+      isDev = this._isDeveloper(interaction.member);
+    }
+
+    if (!authorized) {
       return interaction.reply({
-        content: '❌ Bu düğmeyi yalnızca sipariş bildirim yetkisine sahip roller kullanabilir.',
+        content: '❌ Bu işlem için ana sunucuda yetkili rolüne sahip olmalısın.',
         flags: MessageFlags.Ephemeral,
       });
     }
 
-    const userId = String(interaction.user?.id || '');
     const displayName =
+      mainMember?.displayName ||
       interaction.member?.displayName ||
       interaction.user?.globalName ||
       interaction.user?.username ||
       'Yetkili';
-    const isDev = this._isDeveloper(interaction.member);
 
     return this.state.withOrderLock(orderId, async () => {
       const rec = this.state.getOrderRecord(orderId);

@@ -813,11 +813,11 @@ test('9-10. Ödeme unpaid->paid düzenleme (yeni ping yok + pingsiz onay yanıt�
   svc.state.markInitialized(Date.now() - 60_000);
 
   try {
-    // 1) İlk bildirim (unpaid)
+    // 1) İlk bildirim (unpaid) -> yönetim sunucusu STORE_MODE ('everyone' varsayılan) ile etiketler
     await svc.poller.pollOnce({ manual: true });
     assert.equal(orderCh.sent.length, 1);
     const mainMsg = orderCh.sent[0];
-    assert.equal(mainMsg.allowedMentions.roles.length, 5);
+    assert.deepEqual(mainMsg.allowedMentions, { parse: ['everyone'] });
 
     // 2) Ödeme paid oldu -> mesaj DÜZENLENİR (yeni ping yok) + pingsiz "✅ Ödeme alındı" yanıtı
     currentOrder = { ...currentOrder, paymentStatus: 'paid', status: 'fulfilled' };
@@ -829,7 +829,7 @@ test('9-10. Ödeme unpaid->paid düzenleme (yeni ping yok + pingsiz onay yanıt�
     assert.equal(mainMsg.replies[0].content, '✅ Ödeme alındı');
     assert.deepEqual(mainMsg.replies[0].allowedMentions.roles, []);
 
-    // 3) İade olayı (refund.requested) -> orijinal mesaja turuncu yanıt + 5 rol pingi
+    // 3) İade olayı (refund.requested) -> orijinal mesaja turuncu yanıt + yönetim etiketi
     const refundPayload = {
       id: 'RF-77',
       orderId: 'ORD-UPD-1',
@@ -843,7 +843,7 @@ test('9-10. Ödeme unpaid->paid düzenleme (yeni ping yok + pingsiz onay yanıt�
     assert.equal(mainMsg.replies.length, 2);
     const rfReply = mainMsg.replies[1];
     assert.equal(rfReply.embeds[0].toJSON().color, integrationsConfig.SHOPIER.REFUND_COLOR);
-    assert.equal(rfReply.allowedMentions.roles.length, 5);
+    assert.deepEqual(rfReply.allowedMentions, { parse: ['everyone'], repliedUser: false });
     assert.ok(!JSON.stringify(rfReply.embeds[0].toJSON()).includes('@everyone'));
 
     // Aynı refundId tekrar gelirse çift bildirim YOK
@@ -895,9 +895,7 @@ test('11-15. Ping güvenliği, metin temizliği, embed sınırları, para biçim
   assert.equal(ej.color, 0xF1C40F);
   assert.equal(ej.footer.text, 'Piyade World • Shopier Sipariş');
   assert.deepEqual(payload.allowedMentions, {
-    roles: integrationsConfig.SHOPIER.PING_ROLE_IDS,
-    users: [],
-    parse: [],
+    parse: ['everyone'],
   });
   const prodField = ej.fields.find((f) => f.name.includes('Ürünler'));
   assert.match(prodField.value, /\+12 ürün daha/);
@@ -1429,11 +1427,11 @@ test('20-21. /entegrasyon komutu (Developer yetki, durum, test, yoklama, webhook
     assert.equal(testMsg1.components[0].components[0].data.disabled, true);
     assert.equal(Object.keys(db.getShopierState().orders).length, beforeTracked);
 
-    // 20e. /entegrasyon shopier test (etiketle: true -> 5 rol etiketlenir, düğme hâlâ devre dışı)
+    // 20e. /entegrasyon shopier test (etiketle: true -> yönetim mağaza kipine göre etiketlenir, düğme hâlâ devre dışı)
     const testWithPing = makeSlashInteraction({ sub: 'test', roleIds: [rootConfig.ROLES.DEVELOPER], etiketle: true });
     await entegrasyonCmd.execute(testWithPing, { shopierService: svc });
     const testMsg2 = orderCh.sent[orderCh.sent.length - 1];
-    assert.equal(testMsg2.allowedMentions.roles.length, 5);
+    assert.deepEqual(testMsg2.allowedMentions, { parse: ['everyone'] });
     assert.equal(testMsg2.components[0].components[0].data.disabled, true);
 
     // 20f. /entegrasyon shopier yoklama

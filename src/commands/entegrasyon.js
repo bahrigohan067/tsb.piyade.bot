@@ -12,6 +12,7 @@ const config = require('../../config');
 const { shopierService: defaultShopierService } = require('../integrations/shopier');
 const { youtubeService: defaultYoutubeService } = require('../integrations/youtube');
 const { validateManagementChannelsOnStartup } = require('../events/ready');
+const { channelUrl } = require('../utils/crossGuild');
 const { formatShopierMoney, describePaymentStatus, describeOrderStatus } = require('../integrations/shopier/format');
 
 /**
@@ -177,10 +178,11 @@ function buildShopierStatusEmbed(report) {
     ? `✅ Bulundu: ${report.emoji.formatted} (\`${report.emoji.name}\`${report.emoji.animated ? ', animasyonlu' : ''})`
     : `⚠️ Bulunamadı (\`${report.emoji?.name || '808643flyingmoney'}\`) → yedek: ${report.emoji?.formatted || '💸'}`;
 
+  const storeChannelUrl = channelUrl(config.MANAGEMENT_GUILD_ID, report.channel?.channelId);
   const channelText = report.channel?.found
     ? report.channel.ok
-      ? `✅ <#${report.channel.channelId}> (4/4 izin tam)`
-      : `⚠️ <#${report.channel.channelId}> — Eksik izin: ${report.channel.missingPermissions.join(', ')}`
+      ? `✅ ${storeChannelUrl} (4/4 izin tam)`
+      : `⚠️ ${storeChannelUrl} — Eksik izin: ${report.channel.missingPermissions.join(', ')}`
     : `❌ Kanal bulunamadı (\`${report.channel?.channelId}\`)`;
 
   // 5 Rolün Etiketlenebilirlik Durumu
@@ -277,8 +279,9 @@ async function handleShopierGroup(interaction, { shopierService }) {
         allowedMentions: { parse: [] },
       });
     }
+    const storeChanUrl = channelUrl(config.MANAGEMENT_GUILD_ID, res.channelId);
     return interaction.editReply({
-      content: `✅ <#${res.channelId}> kanalına sarı **🧪 TEST** bildirimi gönderildi (${pingRoles ? '5 rol etiketlendi' : 'etiketsiz'}, düğmeler devre dışı, gerçek sipariş kaydı oluşturulmadı).`,
+      content: `✅ ${storeChanUrl} kanalına sarı **🧪 TEST** bildirimi gönderildi (${pingRoles ? 'yönetim etiketi atıldı' : 'etiketsiz'}, düğmeler devre dışı, gerçek sipariş kaydı oluşturulmadı).`,
       allowedMentions: { parse: [] },
     });
   }
