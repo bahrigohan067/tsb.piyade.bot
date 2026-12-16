@@ -436,3 +436,86 @@ test('A5-3. Oyun etkinliği rol hataları: 10007 sessiz, 10011 rol kimlikli saat
     activityTracker.errorLogTimestamps.clear();
   }
 });
+
+// ================================================================ ADIM 6: aiGate VE youtubeSource BİRİM TESTLERİ
+const { fetchLatestVideos, _parseRss } = require('../src/integrations/youtubeSource');
+
+test('A6-1. aiGate doğrudan birim testi: eşzamanlılık, aynı anda gelen aynı istek birleştirme (inflight) ve dakikalık özet', async () => {
+  const gate = new AiGate({ name: 'TEST_GATE', maxConcurrent: 2, maxQueue: 10, cacheTtlMs: 50 });
+  let running = 0;
+  let maxRunning = 0;
+  let executions = 0;
+  const delayTask = (val) => async () => {
+    executions += 1;
+    running += 1;
+    if (running > maxRunning) maxRunning = running;
+    await new Promise((r) => setTimeout(r, 15));
+    running -= 1;
+    return val;
+  };
+
+  // Aynı anahtarla eşzamanlı iki çağrı birleştirilir (yalnızca 1 kez çalışır)
+  const [a, b] = await Promise.all([gate.run('same', delayTask('sonuc')), gate.run('same', delayTask('sonuc'))]);
+  assert.equal(a, 'sonuc');
+  assert.equal(b, 'sonuc');
+  assert.equal(executions, 1);
+
+  // Farklı anahtarlarda maxConcurrent=2 sınırına uyulur
+  await Promise.all([gate.run('k1', delayTask(1)), gate.run('k2', delayTask(2)), gate.run('k3', delayTask(3))]);
+  assert.equal(maxRunning, 2);
+
+  // Dakikalık özet sıfırlama ve konsol çıktısı
+  const prevLog = console.log;
+  const logged = [];
+  console.log = (m) => logged.push(String(m));
+  try {
+    gate.noteError('http503');
+    gate.flushSummary();
+    assert.ok(logged.some((l) => l.includes('[TEST_GATE]') && l.includes('http503=1')));
+  } finally {
+    console.log = prevLog;
+  }
+});
+
+test('A6-2. youtubeSource doğrudan birim testi: Private/Deleted filtreleme, API->RSS->playlist yedeği ve toplam hata', async () => {
+  const sample = '<feed><entry><yt:videoId>abc12345678</yt:videoId><title>A &amp; B</title><published>2026-12-12T10:00:00Z</published><media:description><![CDATA[Detay &amp;]]></media:description></entry></feed>';
+  const parsed = _parseRss(sample);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].title, 'A & B');
+  assert.equal(parsed[0].description, 'Detay &');
+
+  const prevFetch = globalThis.fetch;
+  try {
+    // 1) API Private/Deleted videoları filtreler ve başarılı döner
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('playlistItems')) {
+        return {
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            items: [
+              { contentDetails: { videoId: 'priv0000001' }, snippet: { title: 'Private video' } },
+              { contentDetails: { videoId: 'del00000002' }, snippet: { title: 'Deleted video' } },
+              { contentDetails: { videoId: 'okVideo0003', videoPublishedAt: '2026-12-16T10:00:00Z' }, snippet: { title: 'Canlı Test' } },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 503, text: async () => '' };
+    };
+    const rApi = await fetchLatestVideos('UC1234567890123456789012', { apiKey: 'key1' });
+    assert.equal(rApi.source, 'api');
+    assert.equal(rApi.items.length, 1);
+    assert.equal(rApi.items[0].videoId, 'okVideo0003');
+
+    // 2) Hepsi başarısız -> kaynak=hata listesi fırlatır
+    globalThis.fetch = async () => ({ ok: false, status: 503, text: async () => '' });
+    await assert.rejects(
+      () => fetchLatestVideos('UC1234567890123456789012', {}),
+      (err) => err.message === 'channel-rss=HTTP_503,playlist-rss=HTTP_503' && Array.isArray(err.sources)
+    );
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});
