@@ -32,7 +32,7 @@ const { validateManagementChannelsOnStartup } = require('../src/events/ready');
 const { getStaffChannel } = require('../src/utils/staffChannels');
 const interactionHandler = require('../src/events/interactionCreate');
 const { SiteApplicationService, BTN_APPROVE_PREFIX } = require('../src/services/siteApplicationService');
-const { createRegistrationApplication } = require('../src/services/registrationService');
+const { createRegistrationApplication, resolveRegistrationPing } = require('../src/services/registrationService');
 const { migratePendingCardsToManagement } = require('../src/services/managementMigration');
 const warningManager = require('../src/utils/warningManager');
 const uyariPanelCmd = require('../src/commands/uyariPanel');
@@ -460,6 +460,17 @@ test('3. Kayıt Onay/Red (Discord & Site): yönetim sunucusu rolü yetmez (K2), 
 
   const regAppCh = env.mgmtChannels.get(config.STAFF_CHANNELS.REGISTRATION_APPLICATIONS);
   assert.equal(regAppCh.sent.length, 1);
+  // Kayıt Onay kanalında yönetim sunucusu yetkili rolü etiketlenmeli
+  assert.ok(config.MANAGEMENT_PING.REGISTRATION_ROLE_IDS.includes('1582154044053397656'));
+  assert.equal(regAppCh.sent[0].content, '<@&1582154044053397656>');
+  assert.deepEqual(regAppCh.sent[0].allowedMentions, {
+    parse: [],
+    roles: ['1582154044053397656'],
+  });
+  assert.deepEqual(resolveRegistrationPing({ MANAGEMENT_PING: { REGISTRATION_ROLE_IDS: [] } }), {
+    content: undefined,
+    allowedMentions: { parse: [], roles: [] },
+  });
   const cardMsg = regAppCh.messages.cache.first();
   const cardJson = cardMsg.embeds[0].toJSON();
   const discordField = cardJson.fields.find((f) => f.name.includes('Discord'));
@@ -739,6 +750,12 @@ test('5. Yasaklı kelime logu (K3 + yönetim sunucusu muafiyeti), alert ping ve 
     content: 'orospu çocuğu test',
   });
   assert.equal(bannedLogCh.sent.length, 1);
+  assert.ok(config.MANAGEMENT_PING.BANNED_WORDS_ROLE_IDS.includes('1582154044053397656'));
+  assert.ok(String(bannedLogCh.sent[0].content || '').includes('<@&1582154044053397656>'));
+  assert.deepEqual(bannedLogCh.sent[0].allowedMentions, {
+    parse: [],
+    roles: ['1582154044053397656'],
+  });
   const modEmbed = bannedLogCh.sent[0].embeds[0].toJSON();
   const chanField = modEmbed.fields.find((f) => f.name.includes('Kanal'));
   assert.ok(chanField.value.includes(`https://discord.com/channels/${config.GUILD_ID}/1559315565615521823`));

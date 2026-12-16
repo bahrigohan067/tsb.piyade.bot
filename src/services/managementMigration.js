@@ -16,7 +16,7 @@ const database = require('../utils/database');
 const { parseGenderInput } = require('../utils/i18n');
 const { getMainGuild, channelUrl } = require('../utils/crossGuild');
 const { getStaffChannel } = require('../utils/staffChannels');
-const { buildStaffApprovalEmbed } = require('./registrationService');
+const { buildStaffApprovalEmbed, resolveRegistrationPing } = require('./registrationService');
 const {
   buildSiteApplicationEmbed,
   buildSiteApplicationButtons,
@@ -126,19 +126,14 @@ async function resendDiscordPendingCard({ client, cfg, mainGuild, targetChannel,
     );
   }
 
-  const alertRoles = Array.isArray(cfg.MANAGEMENT_PING?.ALERT_ROLE_IDS)
-    ? cfg.MANAGEMENT_PING.ALERT_ROLE_IDS.map(String).filter(Boolean)
-    : [];
+  const pingPayload = resolveRegistrationPing(cfg);
 
   return targetChannel
     .send({
-      content: alertRoles.length > 0 ? alertRoles.map((r) => `<@&${r}>`).join(' ') : undefined,
+      content: pingPayload.content,
       embeds: [staffEmbed],
       components: [new ActionRowBuilder().addComponents(buttons)],
-      allowedMentions: {
-        parse: [],
-        roles: alertRoles,
-      },
+      allowedMentions: pingPayload.allowedMentions,
     })
     .catch(() => null);
 }

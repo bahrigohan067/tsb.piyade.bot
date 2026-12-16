@@ -30,15 +30,26 @@ async function resolveAuditLogChannel(client, guild = null, { warnIfMissing = tr
 }
 
 /**
+ * K3: Yönetim sunucusundaki bildirimlerde belirli MANAGEMENT_PING rol listesini çözer.
+ */
+function resolveManagementRoleMentions(cfg = config, fieldKey = 'ALERT_ROLE_IDS') {
+  const raw = Array.isArray(cfg?.MANAGEMENT_PING?.[fieldKey])
+    ? cfg.MANAGEMENT_PING[fieldKey]
+    : [];
+  const roles = Array.from(
+    new Set(raw.map((r) => String(r || '').trim()).filter((r) => /^\d{15,22}$/.test(r)))
+  );
+  const content = roles.length > 0 ? roles.map((r) => `<@&${r}>`).join(' ') : undefined;
+  const prefix = content ? `${content} ` : '';
+  const allowedMentions = roles.length > 0 ? { parse: [], roles } : { parse: [] };
+  return { roles, content, prefix, allowedMentions };
+}
+
+/**
  * K3: Yönetim sunucusunda denetim/sağlık mesajlarında kullanılacak MANAGEMENT_PING.ALERT_ROLE_IDS bilgisini döner.
  */
 function resolveManagementAlertMentions(cfg = config) {
-  const roles = Array.isArray(cfg?.MANAGEMENT_PING?.ALERT_ROLE_IDS)
-    ? cfg.MANAGEMENT_PING.ALERT_ROLE_IDS.map((r) => String(r).trim()).filter(Boolean)
-    : [];
-  const prefix = roles.length > 0 ? `${roles.map((r) => `<@&${r}>`).join(' ')} ` : '';
-  const allowedMentions = roles.length > 0 ? { parse: [], roles } : { parse: [] };
-  return { roles, prefix, allowedMentions };
+  return resolveManagementRoleMentions(cfg, 'ALERT_ROLE_IDS');
 }
 
 /** K3 üye biçimi: `<@id> (Görünen Ad (@kullanıcıadı) • ID)` */
@@ -104,5 +115,6 @@ async function sendWebAuditLog(guild, { actor, target = null, action, details = 
 module.exports = {
   sendWebAuditLog,
   resolveAuditLogChannel,
+  resolveManagementRoleMentions,
   resolveManagementAlertMentions,
 };

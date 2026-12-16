@@ -11,6 +11,7 @@ const { analyzeMessage } = require('./profanityFilter');
 const { resolveLang } = require('./i18n');
 const { channelUrl, messageUrl } = require('./crossGuild');
 const { getStaffChannel, isStaffChannelId } = require('./staffChannels');
+const { resolveManagementRoleMentions } = require('../api/utils/auditLogger');
 
 // Yönetim sunucusundaki yasaklı kelime log kanalı bulunamazsa saatlik uyarı sınırı
 const STAFF_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
@@ -223,17 +224,14 @@ function buildLogMessage(message, result, violationCount, dmStatus) {
       .setURL(message.url || fullMsgUrl)
   );
 
-  // K3: Ana sunucunun <@&rol> etiketi yönetim sunucusunda çalışmaz; yönetim alert rolleri varsa etiketle
-  const alertRoles = Array.isArray(config.MANAGEMENT_PING?.ALERT_ROLE_IDS)
-    ? config.MANAGEMENT_PING.ALERT_ROLE_IDS.map(String).filter(Boolean)
-    : [];
-  const pingPrefix = alertRoles.length > 0 ? `${alertRoles.map((r) => `<@&${r}>`).join(' ')} ` : '';
+  // K3: Ana sunucunun <@&rol> etiketi yönetim sunucusunda çalışmaz; Yasaklı kelime rolleri varsa etiketle
+  const ping = resolveManagementRoleMentions(config, 'BANNED_WORDS_ROLE_IDS');
 
   return {
-    content: `${pingPrefix}🚨 **Uygunsuz içerik bildirimi!** (Mesaj Denetimcisi)`,
+    content: `${ping.prefix}🚨 **Uygunsuz içerik bildirimi!** (Mesaj Denetimcisi)`,
     embeds: [embed],
     components: [row],
-    allowedMentions: { parse: [], roles: alertRoles },
+    allowedMentions: ping.allowedMentions,
   };
 }
 

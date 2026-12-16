@@ -19,6 +19,7 @@ const {
 } = require('../utils/inputSanitizer');
 const { getStaffChannel } = require('../utils/staffChannels');
 const { channelUrl } = require('../utils/crossGuild');
+const { resolveManagementRoleMentions } = require('../api/utils/auditLogger');
 
 // Saatlik kanal bulunamadı uyarı sınırı
 const STAFF_CH_WARN_INTERVAL_MS = 60 * 60 * 1000;
@@ -204,6 +205,17 @@ function resolveExpectedRolesInfo({ guild, genderInfo, selectedGames }) {
   }
 
   return lines.join('\n');
+}
+
+/**
+ * Kayıt Onay kanalında etiketlenecek yönetim sunucusu rollerini çözer (K3).
+ */
+function resolveRegistrationPing(cfg = config) {
+  const res = resolveManagementRoleMentions(cfg, 'REGISTRATION_ROLE_IDS');
+  return {
+    content: res.content,
+    allowedMentions: { parse: [], roles: res.roles },
+  };
 }
 
 /**
@@ -828,19 +840,14 @@ async function createRegistrationApplication({
 
     const buttonsRow = new ActionRowBuilder().addComponents(buttons);
 
-    // K3: Ana sunucu rolleri yönetim sunucusunda çalışmaz; yalnızca yönetim alert rolleri varsa etiketle
-    const alertRoles = Array.isArray(config.MANAGEMENT_PING?.ALERT_ROLE_IDS)
-      ? config.MANAGEMENT_PING.ALERT_ROLE_IDS.map(String).filter(Boolean)
-      : [];
+    // K3: Yönetim sunucusundaki Kayıt Onay kanalında yapılandırılmış yönetim rolünü etiketle
+    const pingPayload = resolveRegistrationPing(config);
     staffMessage = await staffChannel
       .send({
-        content: alertRoles.length > 0 ? alertRoles.map((r) => `<@&${r}>`).join(' ') : undefined,
+        content: pingPayload.content,
         embeds: [staffEmbed],
         components: [buttonsRow],
-        allowedMentions: {
-          parse: [],
-          roles: alertRoles,
-        },
+        allowedMentions: pingPayload.allowedMentions,
       })
       .catch(() => null);
   }
@@ -892,6 +899,7 @@ async function createRegistrationApplication({
 module.exports = {
   createRegistrationApplication,
   buildStaffApprovalEmbed,
+  resolveRegistrationPing,
   resolveExpectedRolesInfo,
   formatApprovedNickname,
   checkRegistrationRateLimit,
