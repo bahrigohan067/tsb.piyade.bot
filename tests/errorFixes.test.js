@@ -227,3 +227,108 @@ test('A3-3. YZ filtre: 429 Retry-After başlığı ile bekleme (min 30, max 300 
   await pf.detectWithAI('üçüncü mesaj bekleme sonrası', 'u3', { apiKey: 'k', gate, fetchImpl: rateFetch, nowFn: () => now });
   assert.equal(calls, 2);
 });
+
+// ================================================================ ADIM 4: YOUTUBE ÇOKLU KAYNAK VE DAYANIKLILIK
+const { Collection } = require('discord.js');
+const { YOUTUBE } = require('../config/integrations.config');
+const { createYoutubeService } = require('../src/integrations/youtube');
+const entegrasyonCmd = require('../src/commands/entegrasyon');
+const rootConfig = require('../config');
+
+function makeYtHarness({ apiKey = null } = {}) {
+  const sent = [];
+  const alerts = [];
+  const channels = new Collection();
+  channels.set('9000', { id: '9000', permissionsFor: () => ({ has: () => true }), send: async (p) => { sent.push(p); return { id: `m_${sent.length}` }; } });
+  channels.set('9001', { id: '9001', permissionsFor: () => ({ has: () => true }), send: async (p) => { alerts.push(p); return { id: `a_${alerts.length}` }; } });
+  const guild = { id: rootConfig.GUILD_ID, channels: { cache: channels }, emojis: { cache: new Collection() }, members: { me: { id: 'BOT' } } };
+  let st = require('../src/utils/database')._normalizeYoutubeState(null);
+  const db = { getYoutubeState: () => st, setYoutubeState: (s) => { st = s; return st; }, save: () => {} };
+  const clock = { now: Date.parse('2026-12-16T12:00:00Z') };
+  const routes = {};
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    const hit = Object.entries(routes).find(([pat]) => u.includes(pat));
+    if (hit) return hit[1](u);
+    return { ok: false, status: 404, headers: { get: () => null }, text: async () => '' };
+  };
+  const svc = createYoutubeService({
+    config: { ...YOUTUBE, DISCORD_CHANNEL_ID: '9000', ALERT_CHANNEL_ID: '9001' },
+    envObj: apiKey ? { YOUTUBE_API_KEY: apiKey } : {},
+    db,
+    fetchImpl,
+    nowFn: () => clock.now,
+    logger: { info: () => {}, warn: () => {}, error: () => {} },
+  });
+  svc._guild = guild;
+  svc.state.initializedAt = clock.now - 10_000;
+  return { svc, routes, sent, alerts, clock, guild };
+}
+
+test('A4-1. YouTube: kanal RSS 503 iken playlist RSS ile devam eder ve /entegrasyon durum son kaynağı gösterir', async () => {
+  const { svc, routes, sent, clock, guild } = makeYtHarness();
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><feed><entry><yt:videoId>vidPlaylist1</yt:videoId><title>Playlist Videosu</title><published>${new Date(clock.now - 60_000).toISOString()}</published><media:description>özet</media:description></entry></feed>`;
+  routes['channel_id='] = async () => ({ ok: false, status: 503, headers: { get: () => null }, text: async () => '' });
+  routes['playlist_id=UU'] = async () => ({ ok: true, status: 200, headers: { get: () => null }, text: async () => xml });
+  routes['/shorts/'] = async () => ({ ok: false, status: 303 });
+  routes['maxresdefault'] = async () => ({ ok: true, status: 200 });
+
+  const r = await svc.pollOnce({ manual: true });
+  assert.equal(r.ok, true);
+  assert.equal(r.source, 'playlist-rss');
+  assert.equal(r.newVideos, 1);
+  assert.equal(sent.length, 1);
+
+  const out = {};
+  await entegrasyonCmd.execute({
+    guild,
+    member: { id: 'dev1', roles: { cache: new Collection([[rootConfig.ROLES.DEVELOPER, { id: rootConfig.ROLES.DEVELOPER }]]) } },
+    options: { getSubcommandGroup: () => 'youtube', getSubcommand: () => 'durum', getInteger: () => null },
+    deferReply: async () => {},
+    editReply: async (p) => { out.edited = p; },
+  }, { youtubeService: svc });
+  assert.ok(JSON.stringify(out.edited).includes('Son kaynak: `playlist-rss`'));
+});
+
+test('A4-2. YouTube: API anahtarı varken api kullanılır, 403 verirse RSS e düşer; hepsi başarısızken 3 saat dolmadan uyarı yok', async () => {
+  const { svc, routes, sent, alerts, clock } = makeYtHarness({ apiKey: 'yt-key-123' });
+  let apiStatus = 200;
+  routes['googleapis.com/youtube/v3/playlistItems'] = async () => ({
+    ok: apiStatus === 200,
+    status: apiStatus,
+    headers: { get: () => null },
+    text: async () => JSON.stringify({
+      items: [{ contentDetails: { videoId: 'vidApi00001', videoPublishedAt: new Date(clock.now - 30_000).toISOString() }, snippet: { title: 'API Video' } }],
+    }),
+  });
+  routes['googleapis.com/youtube/v3/videos'] = async () => ({ ok: false, status: apiStatus });
+  routes['channel_id='] = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => `<?xml version="1.0" encoding="UTF-8"?><feed><entry><yt:videoId>vidRssFall2</yt:videoId><title>RSS Fallback</title><published>${new Date(clock.now - 20_000).toISOString()}</published></entry></feed>`,
+  });
+  routes['playlist_id=UU'] = async () => ({ ok: false, status: 503 });
+  routes['/shorts/'] = async () => ({ ok: false, status: 303 });
+  routes['maxresdefault'] = async () => ({ ok: true, status: 200 });
+
+  const rApi = await svc.pollOnce({ manual: true });
+  assert.equal(rApi.source, 'api');
+  assert.equal(sent.length, 1);
+
+  // API 403 -> channel-rss fallback!
+  apiStatus = 403;
+  const rRss = await svc.pollOnce({ manual: true });
+  assert.equal(rRss.source, 'channel-rss');
+  assert.equal(sent.length, 2);
+
+  // Hepsi başarısız: 2 saatte uyarı YOK, 3 saat sonra uyarı VAR
+  routes['channel_id='] = async () => ({ ok: false, status: 503 });
+  await svc.pollOnce({ manual: true });
+  clock.now += 120 * 60 * 1000;
+  await svc.pollOnce({ manual: true });
+  assert.equal(alerts.length, 0);
+  clock.now += 65 * 60 * 1000;
+  await svc.pollOnce({ manual: true });
+  assert.equal(alerts.length, 1);
+  assert.match(alerts[0].content, /api=HTTP_403,channel-rss=HTTP_503,playlist-rss=HTTP_503/);
+});

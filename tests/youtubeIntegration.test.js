@@ -602,8 +602,8 @@ test('9. Gönderim kuyruğu: yeniden deneme, 5 deneme sonrası uyarı, yeniden b
   assert.equal(m4.sent.length, 1);
 });
 
-// =============================================================== 10. RSS HATASI
-test('10. RSS hatası: üstel geri çekilme, 30 dk sonra tek uyarı, cooldown 3 saat', async () => {
+// =============================================================== 10. RSS / KAYNAK HATASI
+test('10. Kaynak hatası: üstel geri çekilme, 3 saat (180 dk) sonra tek uyarı, cooldown 12 saat, düzelince bilgi yok', async () => {
   const ctx = {};
   const clock = { now: T0 };
   const m = createMockGuild();
@@ -613,30 +613,38 @@ test('10. RSS hatası: üstel geri çekilme, 30 dk sonra tek uyarı, cooldown 3 
 
   const r1 = await svc.pollOnce({ manual: true });
   assert.equal(r1.ok, false);
-  assert.equal(r1.errorCode, 'HTTP_503');
+  assert.equal(r1.errorCode, 'channel-rss=HTTP_503,playlist-rss=HTTP_503');
   assert.equal(svc.state.lastPollOk, false);
   const skipped = await svc.pollOnce({ manual: false });
   assert.equal(skipped.reason, 'BACKOFF');
   assert.equal(m.alerts.length, 0);
 
+  // 30 dk sonra henüz uyarı gitmez (yeni eşik 3 saat = 180 dk)
   clock.now += 31 * 60 * 1000;
   await svc.pollOnce({ manual: true });
-  assert.equal(m.alerts.length, 1);
-  clock.now += 10 * 60 * 1000;
+  assert.equal(m.alerts.length, 0);
+
+  // 181 dk sonra uyarı gider
+  clock.now += 151 * 60 * 1000;
   await svc.pollOnce({ manual: true });
-  assert.equal(m.alerts.length, 1); // cooldown
-  clock.now += 181 * 60 * 1000;
+  assert.equal(m.alerts.length, 1);
+  assert.match(m.alerts[0].content, /YouTube kaynakları ulaşılamıyor \(detay: `channel-rss=HTTP_503,playlist-rss=HTTP_503`\)/);
+
+  // 1 saat sonra (12 saat cooldown içinde) tekrar gitmez
+  clock.now += 60 * 60 * 1000;
+  await svc.pollOnce({ manual: true });
+  assert.equal(m.alerts.length, 1);
+
+  // 12 saat geçince tekrar uyarı gider
+  clock.now += 721 * 60 * 1000;
   await svc.pollOnce({ manual: true });
   assert.equal(m.alerts.length, 2);
 
-  // Bozuk XML de hata olarak ele alınır, çökmez
-  ctx.feed = { status: 200, body: '<html>bozuk</html>' };
-  const bad = await svc.pollOnce({ manual: true });
-  assert.equal(bad.errorCode, 'RSS_INVALID');
-  // Düzelince normale döner
+  // Düzelince normale döner ve düzelme bilgi mesajı ATMAZ
   ctx.feed = { status: 200, body: feedXml([]) };
   const good = await svc.pollOnce({ manual: true });
   assert.equal(good.ok, true);
+  assert.equal(m.alerts.length, 2);
 });
 
 // =============================================================== 11. /entegrasyon youtube

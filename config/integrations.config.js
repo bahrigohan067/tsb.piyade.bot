@@ -212,8 +212,8 @@ const YOUTUBE = {
   // Dayanıklılık
   SEND_MAX_ATTEMPTS: 5,
   SEND_BACKOFF_MS: [2000, 5000, 15000, 60000, 180000],
-  FAIL_ALERT_AFTER_MIN: 30,   // 30 dk üst üste RSS başarısızsa tek uyarı
-  FAIL_ALERT_COOLDOWN_MIN: 180,
+  FAIL_ALERT_AFTER_MIN: 180,  // 3 saat (180 dk) kesintisiz hata sonrası tek uyarı
+  FAIL_ALERT_COOLDOWN_MIN: 720, // En çok 12 saatte bir uyarı
   ALERT_CHANNEL_ID: cleanEnvValue(process.env.SHOPIER_ALERT_CHANNEL_ID) || rootConfig.CHANNELS?.WEB_AUDIT_LOG || '1570045724580913152',
 };
 

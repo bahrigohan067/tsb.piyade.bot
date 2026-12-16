@@ -337,9 +337,13 @@ async function handleYoutubeGroup(interaction, { youtubeService }) {
           : `⚠️ UYUŞMAZLIK: yapılandırılan \`${v.configured}\` ≠ sayfa \`${v.resolved}\` → sayfadaki kimlik kullanılıyor`
         : `⚠️ Sayfadan okunamadı; kullanılan: \`${r.channelId}\``;
     const emo = (e) => (e ? (e.ok ? `✅ ${e.formatted}` : `⚠️ yedek ${e.formatted} (${e.reason})`) : '—');
-    const pollText = r.poll.lastPollAt
-      ? `${r.poll.lastPollOk ? '✅ Başarılı' : `⚠️ Hatalı (\`${r.poll.lastError || 'HATA'}\`)`} • ${ts(r.poll.lastPollAt)} • her ${r.poll.intervalSec} sn`
-      : '⏳ Henüz yoklama yapılmadı';
+    const pollText = [
+      r.poll.lastPollAt
+        ? `${r.poll.lastPollOk ? '✅ Başarılı' : `⚠️ Hatalı`} • ${ts(r.poll.lastPollAt)} • her ${r.poll.intervalSec} sn (±%20)`
+        : '⏳ Henüz yoklama yapılmadı',
+      `Son kaynak: \`${r.lastSource || 'henüz yok'}\``,
+      r.poll.lastError ? `Son hata: \`${r.poll.lastError.slice(0, 120)}\`` : null,
+    ].filter(Boolean).join('\n');
     const last = r.lastAnnounced
       ? `${String(r.lastAnnounced.title || '-').replace(/[`*_~|>\[\]\\@]/g, '')} • ${ts(r.lastAnnounced.at)}`
       : 'Henüz duyuru yok';

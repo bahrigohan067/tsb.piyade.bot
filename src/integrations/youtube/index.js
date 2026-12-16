@@ -13,6 +13,7 @@ const defaultDb = require('../../utils/database');
 const { YOUTUBE: defaultConfig } = require('../../../config/integrations.config');
 const { classifyDiscordError } = require('../shopier/notifier');
 const rss = require('./rss');
+const { fetchLatestVideos } = require('../youtubeSource');
 const { chooseTemplateIndex, templateCount, normalizeKind } = require('./templates');
 const { resolveEmojis, buildAnnouncementPayload } = require('./format');
 
@@ -41,6 +42,7 @@ class YoutubeIntegrationService {
     this._consecutiveErrors = 0;
     this._firstFailAt = null;
     this._timers = { poll: null, queue: null };
+    this._active = false;
 
     this._emojis = null;
     this._verification = { checked: false, configured: this.config.CHANNEL_ID, resolved: null, match: null, source: 'config', warning: null, checkedAt: null };
@@ -93,20 +95,37 @@ class YoutubeIntegrationService {
 
   _startTimers() {
     this._stopTimers();
-    this._timers.poll = setInterval(() => {
-      this.pollOnce({ manual: false }).catch(() => {});
-    }, Math.max(30, Number(this.config.POLL_SEC) || 180) * 1000);
+    this._active = true;
+    this._scheduleNextPoll();
     this._timers.queue = setInterval(() => {
       if (this.state.queue.length > 0) this.processQueue().catch(() => {});
     }, 10_000);
-    for (const t of Object.values(this._timers)) if (t?.unref) t.unref();
+    if (this._timers.queue?.unref) this._timers.queue.unref();
+  }
+
+  /**
+   * Bir sonraki yoklamayı ±%20 rastgele sapma (jitter) ile planlar (istek yığılmasını önler).
+   */
+  _scheduleNextPoll() {
+    if (!this._active) return;
+    const baseMs = Math.max(30, Number(this.config.POLL_SEC) || 180) * 1000;
+    const jitterMs = Math.round(baseMs * (0.8 + Math.random() * 0.4));
+    this._timers.poll = setTimeout(() => {
+      this.pollOnce({ manual: false })
+        .catch(() => {})
+        .finally(() => {
+          this._scheduleNextPoll();
+        });
+    }, jitterMs);
+    if (this._timers.poll?.unref) this._timers.poll.unref();
   }
 
   _stopTimers() {
-    for (const k of Object.keys(this._timers)) {
-      if (this._timers[k]) clearInterval(this._timers[k]);
-      this._timers[k] = null;
-    }
+    this._active = false;
+    if (this._timers.poll) clearTimeout(this._timers.poll);
+    if (this._timers.queue) clearInterval(this._timers.queue);
+    this._timers.poll = null;
+    this._timers.queue = null;
   }
 
   shutdown() {
@@ -199,8 +218,41 @@ class YoutubeIntegrationService {
 
   // ---- Yoklama ----
   /**
+   * Çoklu kaynak (API -> kanal RSS -> yükleme listesi RSS) ile son videoları getirir.
+   * Test ortamında fetchImpl verilmişse globalThis.fetch geçici olarak ona bağlanır.
+   */
+  async _fetchEntriesFromSources() {
+    const apiKey = this.apiKey !== undefined ? this.apiKey : (process.env.YOUTUBE_API_KEY || null);
+    let res;
+    if (this.fetchImpl && this.fetchImpl !== globalThis.fetch) {
+      const prevFetch = globalThis.fetch;
+      globalThis.fetch = this.fetchImpl;
+      try {
+        res = await fetchLatestVideos(this.channelId, { apiKey });
+      } finally {
+        globalThis.fetch = prevFetch;
+      }
+    } else {
+      res = await fetchLatestVideos(this.channelId, { apiKey });
+    }
+
+    const entries = (res.items || []).map((item) => {
+      const ms = typeof item.publishedAt === 'number' ? item.publishedAt : Date.parse(item.publishedAt || '');
+      return {
+        videoId: item.videoId,
+        title: item.title || '',
+        description: item.description || '',
+        publishedAt: Number.isFinite(ms) ? ms : null,
+        url: `https://www.youtube.com/watch?v=${item.videoId}`,
+      };
+    });
+    entries.sort((a, b) => (b.publishedAt || 0) - (a.publishedAt || 0));
+    return { source: res.source || null, entries };
+  }
+
+  /**
    * Tek yoklama turu. manual=true iken geri çekilme beklemesi atlanır.
-   * Dönüş: { ok, newVideos, baselined, ... }
+   * Dönüş: { ok, source, newVideos, baselined, ... }
    */
   async pollOnce({ manual = false } = {}) {
     if (!this.config.ENABLED) return { ok: false, errorCode: 'DISABLED', newVideos: 0 };
@@ -211,14 +263,10 @@ class YoutubeIntegrationService {
     this._running = true;
     try {
       this._stats.polls += 1;
-      const feed = await rss.fetchFeed(this.channelId, {
-        feedBase: this.config.FEED_BASE,
-        timeoutMs: this.config.HTTP_TIMEOUT_MS,
-        fetchImpl: this.fetchImpl,
-      });
+      const feed = await this._fetchEntriesFromSources();
 
       const st = this.state;
-      if (feed.channelName) st.channelName = feed.channelName;
+      st.lastSource = feed.source;
       const isFirstRun = !st.initializedAt;
       let newVideos = 0;
       let baselined = 0;
@@ -285,12 +333,12 @@ class YoutubeIntegrationService {
       this._nextPollAllowedAt = 0;
 
       await this.processQueue();
-      return { ok: true, skipped: false, firstRun: isFirstRun, newVideos, baselined, fetched: feed.entries.length };
+      return { ok: true, skipped: false, firstRun: isFirstRun, source: feed.source, newVideos, baselined, fetched: feed.entries.length };
     } catch (err) {
       this._stats.pollErrors += 1;
       this._consecutiveErrors += 1;
       if (!this._firstFailAt) this._firstFailAt = now;
-      const code = err?.code || 'POLL_ERROR';
+      const code = Array.isArray(err?.sources) ? err.message : (err?.code || err?.message || 'POLL_ERROR');
       const base = (Number(this.config.POLL_SEC) || 180) * 1000;
       const backoff = err?.retryAfterMs || Math.min(15 * 60 * 1000, base * 2 ** Math.min(this._consecutiveErrors - 1, 3));
       this._nextPollAllowedAt = now + backoff;
@@ -298,7 +346,7 @@ class YoutubeIntegrationService {
       const st = this.state;
       st.lastPollAt = now;
       st.lastPollOk = false;
-      st.lastError = String(code).slice(0, 120);
+      st.lastError = String(code).slice(0, 240);
       this.save();
       await this._maybeAlertFailure(now).catch(() => {});
       return { ok: false, skipped: false, errorCode: code, backoffMs: backoff, newVideos: 0 };
@@ -308,17 +356,17 @@ class YoutubeIntegrationService {
   }
 
   /**
-   * RSS 30 dk üst üste başarısızsa tek uyarı gönderir (cooldown 3 saat).
+   * Tüm YouTube kaynakları 3 saat (180 dk) üst üste başarısızsa 12 saatte bir tek uyarı gönderir (düzelince mesaj yok).
    */
   async _maybeAlertFailure(now) {
-    const failMs = (Number(this.config.FAIL_ALERT_AFTER_MIN) || 30) * 60 * 1000;
-    const coolMs = (Number(this.config.FAIL_ALERT_COOLDOWN_MIN) || 180) * 60 * 1000;
+    const failMs = (Number(this.config.FAIL_ALERT_AFTER_MIN) || 180) * 60 * 1000;
+    const coolMs = (Number(this.config.FAIL_ALERT_COOLDOWN_MIN) || 720) * 60 * 1000;
     if (!this._firstFailAt || now - this._firstFailAt < failMs) return;
     const st = this.state;
     if (st.lastFailAlertAt && now - st.lastFailAlertAt < coolMs) return;
     st.lastFailAlertAt = now;
     this.save();
-    await this._alert(`⚠️ YouTube RSS ${Math.round((now - this._firstFailAt) / 60000)} dakikadır okunamıyor (\`${st.lastError || 'HATA'}\`). Yeni video duyuruları gecikebilir.`);
+    await this._alert(`⚠️ YouTube kaynakları ulaşılamıyor (detay: \`${st.lastError || 'HATA'}\`). Yeni video duyuruları gecikebilir.`);
   }
 
   async _alert(text) {
@@ -427,11 +475,7 @@ class YoutubeIntegrationService {
 
   // ---- /entegrasyon youtube yardımcıları ----
   async _latestEntry() {
-    const feed = await rss.fetchFeed(this.channelId, {
-      feedBase: this.config.FEED_BASE,
-      timeoutMs: this.config.HTTP_TIMEOUT_MS,
-      fetchImpl: this.fetchImpl,
-    });
+    const feed = await this._fetchEntriesFromSources();
     return { feed, entry: feed.entries[0] || null };
   }
 
@@ -494,6 +538,7 @@ class YoutubeIntegrationService {
       verification: { ...this._verification },
       channelId: this.channelId,
       channelName: st.channelName,
+      lastSource: st.lastSource || null,
       poll: { intervalSec: this.config.POLL_SEC, lastPollAt: st.lastPollAt, lastPollOk: st.lastPollOk, lastError: st.lastError, initializedAt: st.initializedAt },
       seenCount: Object.keys(st.seen).length,
       announcedCount: Object.values(st.seen).filter((r) => r.announced).length,
