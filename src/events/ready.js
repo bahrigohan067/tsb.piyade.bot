@@ -1,5 +1,6 @@
 const { Events, ActivityType, PermissionFlagsBits } = require('discord.js');
 const config = require('../../config');
+const globalChat = require('../../globalchat');
 const { getStaffChannel } = require('../utils/staffChannels');
 const { validateGamesConfig } = require('../../games.config');
 const { ensureColorPanelMessage } = require('../utils/colorManager');
@@ -170,6 +171,9 @@ module.exports = {
     // Oyun yapılandırması doğrulaması (4+ oyun uyarısı ve alan limitleri)
     validateGamesConfig();
 
+    // Global Chat durumunu ve bağlı sunucu kanallarını belleğe yükle
+    globalChat.init();
+
     // Bot durumu ayarlama
     client.user.setPresence({
       activities: [
@@ -188,11 +192,23 @@ module.exports = {
         commandsData.push(command.data.toJSON());
       }
 
+      const globalChatJson = globalChat.commandData.toJSON();
+
       if (config.GUILD_ID) {
         const guild = client.guilds.cache.get(config.GUILD_ID);
         if (guild) {
           await deploySlashCommandsWithFallback(guild.commands, commandsData, client);
           console.log(`[SLASH KOMUTLAR] ${commandsData.length} komut '${guild.name}' sunucusuna başarıyla yüklendi.`);
+
+          // /globalchat komutunun tüm 9 sunucuda görünmesi için yalnızca bu komutu genel (global) kaydet
+          if (client.application?.commands?.set) {
+            try {
+              await client.application.commands.set([globalChatJson]);
+              console.log('[SLASH KOMUTLAR] /globalchat komutu tüm sunucular için genel (global) olarak kaydedildi.');
+            } catch (gcErr) {
+              console.warn('[SLASH KOMUTLAR UYARI] /globalchat genel kaydı başarısız:', gcErr?.message || gcErr);
+            }
+          }
 
           // Sunucu açılışında Kayıt Paneli, Renk Paneli, Uyarı Paneli, Dil Raporu, Log Kontrolleri ve Oyun Etkinliği sistemini başlat
           setTimeout(async () => {
@@ -241,14 +257,14 @@ module.exports = {
           }, 5000);
         } else {
           console.warn(`[SLASH KOMUTLAR] Guild ID (${config.GUILD_ID}) önbellekte bulunamadı. Genel (Global) olarak kaydediliyor...`);
-          await deploySlashCommandsWithFallback(client.application.commands, commandsData, client);
+          await deploySlashCommandsWithFallback(client.application.commands, [...commandsData, globalChatJson], client);
           checkFeedbackChannelOnStartup(null).catch(() => {});
           checkRegistrationEditLogChannelOnStartup(null).catch(() => {});
           privateRoomManager.validateConfigWithGuild(null);
         }
       } else {
-        await deploySlashCommandsWithFallback(client.application.commands, commandsData, client);
-        console.log(`[SLASH KOMUTLAR] ${commandsData.length} komut genel olarak kaydedildi.`);
+        await deploySlashCommandsWithFallback(client.application.commands, [...commandsData, globalChatJson], client);
+        console.log(`[SLASH KOMUTLAR] ${commandsData.length + 1} komut genel olarak kaydedildi.`);
         checkFeedbackChannelOnStartup(null).catch(() => {});
         checkRegistrationEditLogChannelOnStartup(null).catch(() => {});
         privateRoomManager.validateConfigWithGuild(null);

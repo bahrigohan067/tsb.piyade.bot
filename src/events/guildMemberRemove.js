@@ -1,4 +1,5 @@
 const { Events } = require('discord.js');
+const config = require('../../config');
 const activityTracker = require('../utils/activityTracker');
 const privateRoomManager = require('../utils/privateRoomManager');
 const aiManager = require('../ai/aiManager');
@@ -9,6 +10,10 @@ const directoryRoutes = require('../api/routes/directory');
 module.exports = {
   name: Events.GuildMemberRemove,
   execute(member) {
+    // Yalnızca ana sunucudan ayrılma olayında Piyade verilerini temizle (partner sunucudan çıkınca hesap silinmez)
+    if (config.GUILD_ID && member?.guild?.id && String(member.guild.id) !== String(config.GUILD_ID)) {
+      return;
+    }
     const memberId = member?.id || member?.user?.id || null;
     activityTracker.handleMemberRemove(member);
     privateRoomManager.handleMemberRemove(member).catch(() => {});

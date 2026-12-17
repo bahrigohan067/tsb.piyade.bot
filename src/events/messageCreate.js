@@ -1,5 +1,6 @@
 const { Events, PermissionFlagsBits, EmbedBuilder } = require('discord.js');
 const config = require('../../config');
+const globalChat = require('../../globalchat');
 const database = require('../utils/database');
 const aiManager = require('../ai/aiManager');
 const { moderateMessage } = require('../utils/moderationManager');
@@ -15,6 +16,18 @@ module.exports = {
   async execute(message) {
     // Botların mesajlarını ve DM'leri yoksay
     if (message.author.bot || !message.guild) return;
+
+    // Ana ve Yönetim sunucusu dışındaki sunucularda (Global Chat partnerleri) yalnızca Global Chat çalıştır
+    const guildIdStr = String(message.guild.id || '');
+    if (
+      config.GUILD_ID &&
+      guildIdStr &&
+      guildIdStr !== String(config.GUILD_ID) &&
+      guildIdStr !== String(config.MANAGEMENT_GUILD_ID || '')
+    ) {
+      globalChat.handleMessage(message, message.client);
+      return;
+    }
 
     // 0a. Kayıtlı Piyade AI özel sohbet alt başlıkları (kilit, medya, !temizle ve küfür filtresini bozmaz)
     if (database.isAiThread(message.channelId)) {
@@ -58,6 +71,9 @@ module.exports = {
     } catch (err) {
       console.error('[MEDYA KANALI DENETİM HATASI]:', err.message);
     }
+
+    // Global Chat mesaj aktarımı (mevcut mesaj akışını engellemeden ayrı çalışır)
+    globalChat.handleMessage(message, message.client);
 
     // Küfür / Argo kontrolü (mesaj silinmez; DM uyarısı + yetkili logu)
     moderateMessage(message).catch((err) =>

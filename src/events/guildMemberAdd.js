@@ -48,6 +48,11 @@ module.exports = {
   _resetRoleAlertStateForTests,
   async execute(member) {
     try {
+      // Yalnızca ana sunucuya yeni katılan üyelere Kayıtsız rolü ver (partner/yönetim sunucularına karışma)
+      if (config.GUILD_ID && member?.guild?.id && String(member.guild.id) !== String(config.GUILD_ID)) {
+        return;
+      }
+
       const unregisteredRoleId = config.ROLES.UNREGISTERED;
       if (!unregisteredRoleId || !member?.guild?.roles?.cache) return;
 
