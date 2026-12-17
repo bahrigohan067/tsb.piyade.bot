@@ -14,6 +14,7 @@ const {
 } = require('discord.js');
 
 const config = require('../../config');
+const globalChat = require('../../globalchat');
 const gamesConfig = require('../../games.config');
 const database = require('../utils/database');
 const { handleColorButton, createEnglishColorGuideEmbed } = require('../utils/colorManager');
@@ -532,6 +533,12 @@ module.exports = {
 
   async execute(interaction) {
     try {
+      // 0a. Global Chat slash komutu (tüm bağlı sunucularda sunucu veritabanından bağımsız çalışır)
+      if (interaction.isChatInputCommand() && interaction.commandName === 'globalchat') {
+        await globalChat.handleCommand(interaction, interaction.client);
+        return;
+      }
+
       // Kullanıcının Discord istemci dilini arka planda hatırla ve eski (legacy) Türkçe kayıtları iyileştir
       updateLocaleHintFromInteraction(interaction);
       await healLegacyLanguageOnInteraction(interaction);

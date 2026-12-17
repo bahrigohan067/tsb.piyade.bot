@@ -8,3 +8,5 @@ Thumbs.db
 data/database.backup-*.json
 data/database.legacy-*.json
 data/economy/
+data/globalchat.json
+data/globalchat.json.tmp
